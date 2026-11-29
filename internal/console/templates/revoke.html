@@ -1,0 +1,8 @@
+{{template "head" .}}<h1>Revoke an exception</h1>
+<table><tr><th>Consumer</th><td>{{.E.Scope}}</td></tr><tr><th>Digest</th><td class="mono">{{.E.SHA256}}</td></tr>
+<tr><th>Reference</th><td>{{.E.Ref}}</td></tr><tr><th>Granted by</th><td>{{.E.By}}</td></tr><tr><th>Ends</th><td>{{ts .E.Expires}}</td></tr></table>
+<form method="post" action="/exceptions/revoke">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="scope" value="{{.E.Scope}}"><input type="hidden" name="sha256" value="{{.E.SHA256}}">
+<label for="reason">Reason (optional)</label><textarea id="reason" name="reason" maxlength="500" rows="3"></textarea>
+<p><button type="submit">Revoke</button> <a href="/exceptions">Cancel</a></p></form>
+{{template "foot" .}}

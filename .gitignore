@@ -1,0 +1,4 @@
+/bin/
+*.test
+__pycache__/
+/chitonscan.exe

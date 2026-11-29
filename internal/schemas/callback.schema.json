@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chitonscan.io/schemas/callback.schema.json",
+  "title": "ChitonScan callback body",
+  "description": "The body of the callback request: findings (clean, infected, not fully scanned), a failure, or unsupported.",
+  "oneOf": [
+    {
+      "title": "Shape A: findings",
+      "type": "object",
+      "required": ["format", "findings"],
+      "properties": {
+        "format": { "const": "entrepot" },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+        "scannerVersion": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "title": "Shape B: failed",
+      "type": "object",
+      "required": ["error"],
+      "properties": { "error": { "type": "string", "minLength": 1, "maxLength": 500 } },
+      "additionalProperties": false
+    },
+    {
+      "title": "Shape C: unsupported",
+      "type": "object",
+      "required": ["unsupported"],
+      "properties": { "unsupported": { "const": true } },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["vulnId", "severity", "package", "title"],
+      "properties": {
+        "vulnId": { "type": "string", "minLength": 1 },
+        "severity": { "enum": ["critical", "high", "medium", "low", "info"] },
+        "package": { "type": "string" },
+        "installedVersion": { "type": "string" },
+        "fixedVersion": { "type": "string" },
+        "title": { "type": "string", "maxLength": 500 },
+        "url": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

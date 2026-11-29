@@ -1,0 +1,8 @@
+{{template "head" .}}<h1>Rejected archives</h1>
+<p class="muted">Password-protected archives that a worker rejected, newest first. A note is kept for 14 days after the last time one was seen.</p>
+{{if .Rows}}<table><tr><th>Consumer</th><th>Name</th><th>Repository</th><th>Format</th><th>Version</th><th>First encrypted entry</th><th>Digest</th><th>First seen</th><th>Last seen</th><th>Seen</th><th></th></tr>
+{{range .Rows}}<tr><td>{{.Scope}}</td><td>{{.Name}}</td><td>{{.Repository}}</td><td>{{.Format}}</td><td>{{.Version}}</td><td class="mono">{{.Entry}}</td>
+<td class="mono">{{.SHA256}}</td><td>{{ts .At}}</td><td>{{ts .Last}}</td><td>{{.Seen}}</td>
+<td>{{if .Excepted}}<span class="ok">accepted</span> {{end}}<a href="/rejected/{{path .Scope}}/{{.SHA256}}">Review</a></td></tr>{{end}}</table>
+{{else}}<p>No archive has been rejected recently.</p>{{end}}
+{{template "foot" .}}

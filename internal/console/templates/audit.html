@@ -1,0 +1,5 @@
+{{template "head" .}}<h1>Audit</h1>
+{{if .Rows}}<table><tr><th>When</th><th>Action</th><th>By</th><th>Consumer</th><th>Digest</th><th>Reference</th><th>Days</th><th>Reason</th></tr>
+{{range .Rows}}<tr><td>{{ts .At}}</td><td>{{.Action}}</td><td>{{.By}}</td><td>{{.Scope}}</td><td class="mono">{{.SHA256}}</td><td>{{.Ref}}</td><td>{{.Days}}</td><td>{{.Reason}}</td></tr>{{end}}</table>
+{{else}}<p>Nothing has been granted or revoked.</p>{{end}}
+{{template "foot" .}}

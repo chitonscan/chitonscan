@@ -1,0 +1,10 @@
+{{define "head"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChitonScan approval console</title><link rel="stylesheet" href="/static/console.css"></head>
+<body>
+<header><strong>ChitonScan approval console</strong>
+{{if .Who}}<a href="/rejected">Rejected archives</a><a href="/exceptions">Exceptions</a><a href="/audit">Audit</a>
+<span class="who">{{.Who}}
+<form method="post" action="/auth/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form></span>{{end}}
+</header><main>{{end}}
+{{define "foot"}}</main></body></html>{{end}}

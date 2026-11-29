@@ -1,0 +1,10 @@
+{{template "head" .}}<h1>Accept this archive</h1>
+{{if .Unticked}}<p class="err">Tick the box to accept the risk.</p>{{end}}
+<table><tr><th>Consumer</th><td>{{.F.Scope}}</td></tr><tr><th>Digest</th><td class="mono">{{.F.SHA256}}</td></tr>
+<tr><th>Reference</th><td>{{.F.Ref}}</td></tr><tr><th>Days</th><td>{{.F.Days}}</td></tr><tr><th>Reason</th><td>{{.F.Reason}}</td></tr></table>
+<form method="post" action="/exceptions">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="scope" value="{{.F.Scope}}"><input type="hidden" name="sha256" value="{{.F.SHA256}}">
+<input type="hidden" name="ref" value="{{.F.Ref}}"><input type="hidden" name="reason" value="{{.F.Reason}}"><input type="hidden" name="days" value="{{.F.Days}}"><input type="hidden" name="confirm" value="1">
+<div class="risk"><label><input type="checkbox" name="accept" value="{{.Version}}"> {{.Statement}}</label></div>
+<p><button type="submit">Accept the risk and grant the exception</button> <a href="/rejected/{{path .F.Scope}}/{{.F.SHA256}}">Cancel</a></p></form>
+{{template "foot" .}}

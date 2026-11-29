@@ -1,0 +1,88 @@
+# Publishes the image, and the chitonscan binaries, for a version. It is called by semantic-release.yml with the tag that
+# run created (a tag made with the workflow token does not start other workflows), and also runs when a version tag is
+# pushed by hand. The image: multi-arch (amd64 and arm64), with a
+# bill of materials and build provenance attached, scanned for known vulnerabilities before
+# the tag is accepted. Not run by anything else.
+#
+# Not yet exercised: the first release will be its first run.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: The version tag to publish, such as v1.2.3
+        required: true
+        type: string
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/chitond
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build one platform and scan it before anything is pushed
+        run: |
+          docker buildx build --platform linux/amd64 --load --build-arg VERSION="${TAG}" -t chitond:scan .
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+            --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed chitond:scan
+      - name: Build and push both platforms
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: mode=max
+          build-args: VERSION=${{ env.TAG }}
+          tags: |
+            ${{ env.IMAGE }}:${{ env.TAG }}
+      - name: Say the digest to pin in the manifests
+        run: echo "Pin ${IMAGE}@${{ steps.push.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+
+  # chitonscan for Linux, macOS and Windows on amd64 and arm64, with their checksums, attached to the release.
+  chitonscan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build every platform
+        run: |
+          mkdir dist
+          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os="${t%/*}"; arch="${t#*/}"; ext=""; [ "$os" = windows ] && ext=".exe"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist/chitonscan-${TAG}-${os}-${arch}${ext}" ./cmd/chitonscan
+          done
+          (cd dist && sha256sum * > SHA256SUMS)
+      - name: Attach them to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${TAG}" >/dev/null 2>&1 || gh release create "${TAG}" --title "${TAG}" --notes "Image: ghcr.io/${{ github.repository_owner }}/chitond:${TAG}"
+          gh release upload "${TAG}" dist/* --clobber

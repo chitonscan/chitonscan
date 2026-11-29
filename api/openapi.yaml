@@ -1,0 +1,813 @@
+openapi: 3.2.0
+info:
+  title: ChitonScan
+  version: "1"
+  summary: The HTTP interfaces of ChitonScan, a malware scanner for software artefacts.
+  description: |
+    ChitonScan receives scan jobs on a webhook, fetches the artefact, scans it and sends the outcome to
+    a callback address the job names. The webhook and the callback are the existing webhook scanner
+    protocol, which is fixed; they are described here as they are. Every process also serves four
+    operational endpoints.
+
+    This document is kept with the code, and a test (internal/app/openapi_test.go) fails when the code
+    and the document differ on a route, a status code or a field.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+tags:
+  - name: scan
+    description: The direct scan API, where a person or a pipeline sends a file and gets the verdict.
+  - name: webhook
+    description: The scan job, which ingress receives.
+  - name: operations
+    description: Health, readiness, status and metrics, served by every process.
+  - name: console
+    description: The approval console (a role of chitond, FR-30), where an approver accepts one password-protected archive on record.
+
+paths:
+  /v1/webhook:
+    post:
+      tags: [webhook]
+      operationId: receiveJob
+      summary: Receive a scan job, or a test message.
+      description: |
+        Served by ingress. The body is signed: the header carries the HMAC-SHA256 of the exact bytes of the
+        body, keyed with a consumer's shared secret. Per-scanner options are given in the query string:
+        `archives` (`open` or `skip`), `onlimit` (`warn`, `fail` or `ignore`), `lane` (a configured lane)
+        and `heavy` (`auto`, `always` or `never`). An unknown parameter or value is refused with 400, on a
+        `ping` as well as a `scan`.
+      security:
+        - entrepotSignature: []
+      parameters:
+        - name: archives
+          in: query
+          schema: {enum: [open, skip]}
+        - name: onlimit
+          in: query
+          schema: {enum: [warn, fail, ignore]}
+        - name: lane
+          in: query
+          schema: {type: string}
+        - name: heavy
+          in: query
+          schema: {enum: [auto, always, never]}
+        - name: X-Entrepot-Event
+          in: header
+          description: Repeats the body's `type`. Ignored.
+          schema: {enum: [scan, ping]}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Job"}
+      responses:
+        "200":
+          description: A `ping`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PingReply"}
+        "202":
+          description: Queued, or already queued or finished (a repeat of a `jobId` is not queued again).
+        "400":
+          description: Malformed or incomplete.
+          content:
+            text/plain:
+              schema:
+                description: One line naming the reason.
+                enum: [bad json, incomplete scan job, bad address, host not allowed, expired, bad expiry, bad option]
+        "401":
+          description: Authentication failed. The same text whatever was wrong.
+          content:
+            text/plain:
+              schema: {const: bad signature}
+        "413":
+          description: The body is over 1 MiB.
+          content:
+            text/plain:
+              schema: {const: too large}
+        "503":
+          description: |
+            The queue is full, the consumer's own share is used, the queue's memory is above its ceiling, or the
+            queue is unreachable. The text is the same for all of them.
+          headers:
+            Retry-After:
+              required: true
+              description: Seconds to wait.
+              schema: {type: integer}
+          content:
+            text/plain:
+              schema: {const: busy}
+
+  /v1/scan:
+    post:
+      tags: [scan]
+      operationId: directScan
+      summary: Scan a file sent in the request.
+      description: |
+        The direct scan API, served by a worker when `CHITOND_API_TOKENS_FILE` is set. The body is the file, as raw bytes, and
+        the request must say how long it is. The scan takes a slot of the worker that receives it, so a worker with none free
+        refuses with 503 and the client tries again. A large archive is scanned in inline mode: nothing is queued. A
+        synchronous reply stays open for as long as the scan takes; a client that cannot hold a connection that long uses `async=1`.
+      security:
+        - apiToken: []
+      parameters:
+        - name: name
+          in: query
+          description: A name for the file, up to 255 characters, used in findings and logs.
+          schema: {type: string, maxLength: 255}
+        - name: archives
+          in: query
+          schema: {enum: [open, skip]}
+        - name: onlimit
+          in: query
+          schema: {enum: [warn, fail, ignore]}
+        - name: async
+          in: query
+          description: "`1` answers 202 as soon as the body is staged and the result is fetched from `/v1/results/{id}`."
+          schema: {enum: ["0", "1"]}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        "200":
+          description: The scan is finished.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ScanResult"}
+        "202":
+          description: Accepted (`async=1`). The result is at the `Location`.
+          headers:
+            Location:
+              required: true
+              schema: {type: string}
+        "400":
+          description: An unknown or invalid parameter, or a body shorter than its Content-Length.
+          content:
+            text/plain:
+              schema: {type: string}
+        "401":
+          description: No valid token.
+          content:
+            text/plain:
+              schema: {const: unauthorised}
+        "411":
+          description: No Content-Length.
+          content:
+            text/plain:
+              schema: {type: string}
+        "413":
+          description: A synchronous scan over `CHITOND_API_SYNC_MAX` (`use async=1`), or a file over the total size limit.
+          content:
+            text/plain:
+              schema: {type: string}
+        "429":
+          description: The token already has its `concurrency` of scans running.
+          headers:
+            Retry-After:
+              required: true
+              schema: {type: integer}
+          content:
+            text/plain:
+              schema: {type: string}
+        "503":
+          description: This worker has no free slot for a direct scan, or too little room on its scratch volume, or is stopping, or its engine is out of reach.
+          headers:
+            Retry-After:
+              required: true
+              schema: {type: integer}
+          content:
+            text/plain:
+              schema: {type: string}
+
+  /v1/results/{id}:
+    get:
+      tags: [scan]
+      operationId: directScanResult
+      summary: The result of an asynchronous scan.
+      description: Any worker answers it, because the result is in the queue's Valkey, kept for `CHITOND_API_RESULT_TTL`. Only the token that made the scan can read it.
+      security:
+        - apiToken: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, pattern: "^[0-9a-f]{32}$"}
+      responses:
+        "200":
+          description: The scan is done.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ScanResult"}
+        "202":
+          description: Still running.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ScanRunning"}
+        "401":
+          description: No valid token.
+          content:
+            text/plain:
+              schema: {const: unauthorised}
+        "404":
+          description: Unknown, expired, or another token's.
+          content:
+            text/plain:
+              schema: {type: string}
+        "503":
+          description: The queue's Valkey did not answer.
+          headers:
+            Retry-After:
+              required: true
+              schema: {type: integer}
+          content:
+            text/plain:
+              schema: {type: string}
+
+  /healthz:
+    get:
+      tags: [operations]
+      operationId: liveness
+      summary: Liveness.
+      responses:
+        "200":
+          description: The process is running.
+          content:
+            text/plain:
+              schema: {const: ok}
+
+  /readyz:
+    get:
+      tags: [operations]
+      operationId: readiness
+      summary: Readiness.
+      description: |
+        Ready while the dependencies answer: for ingress, the queue; for a worker, the queue, the engine and a
+        loaded signature set, and while it is not stopping or draining.
+      responses:
+        "200":
+          description: Ready.
+          content:
+            text/plain:
+              schema: {const: ok}
+        "503":
+          description: Not ready. One line says why.
+          content:
+            text/plain:
+              schema: {type: string}
+
+  /status:
+    get:
+      tags: [operations]
+      operationId: status
+      summary: The process's state, as JSON. No authentication.
+      description: |
+        Ingress reports its queue figures, which the autoscaler reads (`queue.demand` and
+        `queue.oldestWaitSeconds`). A worker reports its engine, slots, limits and scratch space.
+      responses:
+        "200":
+          description: The state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Status"}
+
+  /metrics:
+    get:
+      tags: [operations]
+      operationId: metrics
+      summary: Prometheus metrics, in the text exposition format. No authentication.
+      responses:
+        "200":
+          description: The metrics.
+          content:
+            text/plain:
+              schema: {type: string}
+
+  /:
+    get:
+      tags: [console]
+      operationId: consoleHome
+      summary: The approval console's home, which is the list of rejected archives.
+      responses:
+        "303":
+          description: Redirects to `/rejected`.
+
+  /static/console.css:
+    get:
+      tags: [console]
+      operationId: consoleStyle
+      summary: The console's style sheet.
+      responses:
+        "200":
+          description: The style sheet.
+          content:
+            text/css:
+              schema: {type: string}
+
+  /auth/login:
+    get:
+      tags: [console]
+      operationId: consoleLogin
+      summary: Start a sign-in (OpenID Connect authorisation code with PKCE).
+      parameters:
+        - name: next
+          in: query
+          description: A path on this site to return to. Anything else is ignored.
+          schema: {type: string}
+        - name: reauth
+          in: query
+          description: "`1` asks the identity provider for a fresh sign-in, which a grant or a revocation needs."
+          schema: {enum: ["1"]}
+      responses:
+        "303":
+          description: Redirects to the identity provider, setting a short-lived cookie that holds the sign-in's state, nonce and PKCE verifier.
+
+  /auth/callback:
+    get:
+      tags: [console]
+      operationId: consoleCallback
+      summary: Where the identity provider returns to.
+      description: |
+        The person becomes an approver if the identity token's claim `CHITOND_APPROVER_CLAIM` holds `CHITOND_APPROVER_VALUE`; the name
+        on a record is the claim `CHITOND_APPROVER_NAME_CLAIM`. Anyone else is refused and gets no session.
+      parameters:
+        - name: code
+          in: query
+          schema: {type: string}
+        - name: state
+          in: query
+          schema: {type: string}
+      responses:
+        "303":
+          description: Signed in. A session cookie is set (signed, HTTP-only, secure, same-site strict) and the person is sent where they were going.
+        "400":
+          description: The sign-in was not started here, took too long, or its state does not match.
+          content:
+            text/html:
+              schema: {type: string}
+        "401":
+          description: The code could not be exchanged, or the identity token was not valid.
+          content:
+            text/html:
+              schema: {type: string}
+        "403":
+          description: The person is not an approver, or the provider refused the sign-in.
+          content:
+            text/html:
+              schema: {type: string}
+
+  /auth/logout:
+    post:
+      tags: [console]
+      operationId: consoleLogout
+      summary: Sign out.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {$ref: "#/components/schemas/ConsoleToken"}
+      responses:
+        "303":
+          description: The session cookie is cleared.
+        "401":
+          description: Not signed in.
+        "403":
+          description: The request did not carry the session's token, or came from another site.
+
+  /rejected:
+    get:
+      tags: [console]
+      operationId: consoleRejected
+      summary: The rejected archives, newest first.
+      responses:
+        "200":
+          description: The list.
+          content:
+            text/html:
+              schema: {type: string}
+        "303":
+          description: Not signed in, or the session has expired. Sent to `/auth/login`, which goes to the identity provider.
+
+  /rejected/{scope}/{sha}:
+    get:
+      tags: [console]
+      operationId: consoleReview
+      summary: One rejected archive, with the form to accept it.
+      parameters:
+        - {name: scope, in: path, required: true, schema: {type: string}}
+        - {name: sha, in: path, required: true, schema: {type: string, pattern: "^[0-9a-f]{64}$"}}
+      responses:
+        "200":
+          description: The archive and the form.
+          content:
+            text/html:
+              schema: {type: string}
+        "303":
+          description: Not signed in, or the session has expired. Sent to `/auth/login`, which goes to the identity provider.
+        "404":
+          description: Not a consumer and digest.
+          content:
+            text/html:
+              schema: {type: string}
+        "503":
+          description: The store did not answer.
+          content:
+            text/html:
+              schema: {type: string}
+
+  /exceptions:
+    get:
+      tags: [console]
+      operationId: consoleExceptions
+      summary: The exceptions in force.
+      responses:
+        "200":
+          description: The list.
+          content:
+            text/html:
+              schema: {type: string}
+        "303":
+          description: Not signed in, or the session has expired. Sent to `/auth/login`, which goes to the identity provider.
+    post:
+      tags: [console]
+      operationId: consoleGrant
+      summary: Grant an exception, in two steps.
+      description: |
+        Without `accept`, the fields are checked and the risk statement, version `v1`, is shown with the consumer, the days and the
+        reference filled in. With `accept=v1` (the box ticked) and a sign-in no older than `CHITOND_CONSOLE_FRESH_AUTH`, the exception and
+        its audit entry are written in one transaction. The server checks everything again.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {$ref: "#/components/schemas/ConsoleGrant"}
+      responses:
+        "200":
+          description: The risk statement, to be accepted.
+          content:
+            text/html:
+              schema: {type: string}
+        "303":
+          description: Granted, and sent to the list of exceptions; or the sign-in is too old and the person is sent to sign in again.
+        "400":
+          description: A field is missing or not valid.
+          content:
+            text/html:
+              schema: {type: string}
+        "401":
+          description: Not signed in.
+        "403":
+          description: The request did not carry the session's token, or came from another site.
+          content:
+            text/html:
+              schema: {type: string}
+        "503":
+          description: The store did not answer.
+          content:
+            text/html:
+              schema: {type: string}
+
+  /exceptions/revoke:
+    get:
+      tags: [console]
+      operationId: consoleConfirmRevoke
+      summary: Ask for confirmation of a revocation.
+      parameters:
+        - {name: scope, in: query, required: true, schema: {type: string}}
+        - {name: sha, in: query, required: true, schema: {type: string, pattern: "^[0-9a-f]{64}$"}}
+      responses:
+        "200":
+          description: The confirmation.
+          content:
+            text/html:
+              schema: {type: string}
+        "303":
+          description: Not signed in, or the session has expired. Sent to `/auth/login`, which goes to the identity provider.
+        "404":
+          description: There is no such exception.
+          content:
+            text/html:
+              schema: {type: string}
+    post:
+      tags: [console]
+      operationId: consoleRevoke
+      summary: Revoke an exception.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {$ref: "#/components/schemas/ConsoleRevoke"}
+      responses:
+        "303":
+          description: Revoked (or there was none), and sent to the list; or the sign-in is too old and the person is sent to sign in again.
+        "400":
+          description: A field is not valid.
+          content:
+            text/html:
+              schema: {type: string}
+        "401":
+          description: Not signed in.
+        "403":
+          description: The request did not carry the session's token, or came from another site.
+          content:
+            text/html:
+              schema: {type: string}
+        "503":
+          description: The store did not answer.
+          content:
+            text/html:
+              schema: {type: string}
+
+  /audit:
+    get:
+      tags: [console]
+      operationId: consoleAudit
+      summary: Every grant and revocation, newest first. Read only.
+      responses:
+        "200":
+          description: The audit.
+          content:
+            text/html:
+              schema: {type: string}
+        "303":
+          description: Not signed in, or the session has expired. Sent to `/auth/login`, which goes to the identity provider.
+
+webhooks:
+  callback:
+    post:
+      tags: [webhook]
+      operationId: sendCallback
+      summary: The outcome of a job, sent by ChitonScan to the job's `callbackUrl`.
+      description: |
+        The request is sent by ChitonScan, to the address the job named, with the job's token as a bearer
+        credential. A 2xx answer ends it. A 4xx answer is not retried and is counted as rejected. Any other
+        answer, and a connection that fails, is retried up to four times, one, two and four seconds apart.
+      security:
+        - jobToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Callback"}
+      responses:
+        2XX:
+          description: Delivered.
+        4XX:
+          description: Rejected by the sender. Not retried.
+        5XX:
+          description: Failed. Retried.
+
+components:
+  securitySchemes:
+    apiToken:
+      type: http
+      scheme: bearer
+      description: |
+        A token of the worker's tokens file (`cht_` and 43 characters of base64url), which holds only its SHA-256. A token has a
+        number of scans it may run at once.
+    entrepotSignature:
+      type: apiKey
+      in: header
+      name: X-Entrepot-Signature
+      description: |
+        `sha256=` followed by 64 lower-case hexadecimal characters: the HMAC-SHA256 of the raw request body,
+        keyed with the consumer's shared secret.
+    jobToken:
+      type: http
+      scheme: bearer
+      description: The token of the job, which the sender gave and which is sealed in the queue.
+
+  schemas:
+    Job:
+      description: A scan job, or a test message, as the body of a webhook request. Unknown fields are ignored.
+      type: object
+      required: [type, scanner]
+      properties:
+        type: {enum: [scan, ping]}
+        scanner: {type: string}
+        jobId: {type: string, minLength: 1, maxLength: 128}
+        repository: {type: string}
+        target: {enum: [package, image]}
+        component:
+          type: object
+          properties:
+            id: {type: string}
+            name: {type: string}
+            version: {type: string}
+            format: {type: string}
+            purl: {type: string}
+            image: {type: string}
+            digest: {type: string}
+        artifactUrl: {type: string, pattern: "^https?://"}
+        artefactUrl: {type: string, pattern: "^https?://"}
+        callbackUrl: {type: string, pattern: "^https?://"}
+        token: {type: string, minLength: 1, maxLength: 512}
+        expiresAt: {type: string, format: date-time}
+      if:
+        properties:
+          type: {const: scan}
+      then:
+        required: [jobId, callbackUrl, token, expiresAt]
+        anyOf:
+          - required: [artifactUrl]
+          - required: [artefactUrl]
+
+    ScanResult:
+      description: The result of a direct scan.
+      type: object
+      required: [outcome, findings, sha256, size, mode, chunks, scannerVersion]
+      properties:
+        outcome: {enum: [clean, infected, rejected, limit, failed, unsupported]}
+        findings:
+          type: array
+          items: {$ref: "#/components/schemas/Finding"}
+        error: {type: string, maxLength: 500}
+        sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+        size: {type: integer, minimum: 0}
+        mode: {enum: [whole, chunked, archive, cached]}
+        chunks: {type: integer, minimum: 0}
+        scannerVersion: {type: string}
+      additionalProperties: false
+
+    ScanRunning:
+      type: object
+      required: [state]
+      properties:
+        state: {const: running}
+      additionalProperties: false
+
+    PingReply:
+      type: object
+      required: [ok]
+      properties:
+        ok: {const: true}
+      additionalProperties: false
+
+    Callback:
+      description: |
+        The body of the callback: findings (clean, infected, rejected, or not fully scanned), a failure, or
+        unsupported.
+      oneOf:
+        - title: Shape A, findings
+          type: object
+          required: [format, findings]
+          properties:
+            format: {const: entrepot}
+            findings:
+              type: array
+              items: {$ref: "#/components/schemas/Finding"}
+            scannerVersion: {type: string}
+          additionalProperties: false
+        - title: Shape B, failed
+          type: object
+          required: [error]
+          properties:
+            error: {type: string, minLength: 1, maxLength: 500}
+          additionalProperties: false
+        - title: Shape C, unsupported
+          type: object
+          required: [unsupported]
+          properties:
+            unsupported: {const: true}
+          additionalProperties: false
+
+    Finding:
+      type: object
+      required: [vulnId, severity, package, title]
+      properties:
+        vulnId:
+          type: string
+          minLength: 1
+          description: |
+            A signature name, or `ChitonScan.ScanLimitExceeded` (a limit was hit), `ChitonScan.ContentNotOpened`
+            (content was not opened: a RAR, when no command opens it, or a zip or a 7z that did not fit) or `ChitonScan.EncryptedArchive` (a password-protected archive was rejected).
+        severity: {enum: [critical, high, medium, low, info]}
+        package:
+          type: string
+          description: The component's name; inside an archive, then `!` and the path of the entry.
+        installedVersion: {type: string}
+        fixedVersion: {type: string}
+        title: {type: string, maxLength: 500}
+        url: {type: string}
+      additionalProperties: false
+
+    ConsoleToken:
+      type: object
+      required: [csrf]
+      properties:
+        csrf: {type: string, description: The token of the session, against cross-site forgery.}
+    ConsoleGrant:
+      type: object
+      required: [csrf, scope, sha256, ref, reason, days]
+      properties:
+        csrf: {type: string}
+        scope: {type: string, description: The consumer's name, or `api:` and a direct-scan token's name.}
+        sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+        ref: {type: string, pattern: "^[A-Za-z0-9._:/#-]{1,128}$", description: The reference of the agreement or acceptance.}
+        reason: {type: string, minLength: 1, maxLength: 500}
+        days: {type: integer, minimum: 1, description: Up to `CHITOND_WAIVER_MAX_DAYS`.}
+        accept: {const: v1, description: The version of the risk statement accepted. Without it the statement is shown and nothing is written.}
+        confirm: {type: string}
+    ConsoleRevoke:
+      type: object
+      required: [csrf, scope, sha256]
+      properties:
+        csrf: {type: string}
+        scope: {type: string}
+        sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+        reason: {type: string, maxLength: 500}
+
+    Status:
+      type: object
+      required: [role, version, startedAt]
+      properties:
+        role: {enum: [ingress, worker, console]}
+        version: {type: string}
+        startedAt: {type: string, format: date-time}
+        valkey:
+          description: A worker's view of the queue's Valkey.
+          type: object
+          required: [up, lastOk]
+          properties:
+            up: {type: boolean}
+            lastOk: {type: string, format: date-time}
+          additionalProperties: false
+        cache:
+          type: object
+          required: [state]
+          properties:
+            state: {enum: [up, down, "off"]}
+          additionalProperties: false
+        engine:
+          type: object
+          required: [up, version, signatureVersion, databaseBuiltAt]
+          properties:
+            up: {type: boolean}
+            version: {type: string}
+            signatureVersion: {type: integer}
+            databaseBuiltAt: {type: string}
+          additionalProperties: false
+        slots:
+          type: object
+          required: [total, running, heavyTotal, heavyRunning]
+          properties:
+            total: {type: integer}
+            running: {type: integer}
+            heavyTotal: {type: integer}
+            heavyRunning: {type: integer}
+          additionalProperties: false
+        limits:
+          type: object
+          required: [maxFileBytes, chunkSize, chunkOverlap, maxTotalBytes, onLimit, onNotOpened]
+          properties:
+            maxFileBytes: {type: integer}
+            chunkSize: {type: integer}
+            chunkOverlap: {type: integer}
+            maxTotalBytes: {type: integer}
+            onLimit: {type: string}
+            onNotOpened: {type: string}
+          additionalProperties: false
+        workDir:
+          type: object
+          required: [freeBytes, sizeBytes]
+          properties:
+            freeBytes: {type: integer}
+            sizeBytes: {type: integer}
+          additionalProperties: false
+        spool:
+          description: The spool, on a pod that has one.
+          type: object
+          required: [configured, role, ok]
+          properties:
+            configured: {type: boolean}
+            role: {enum: [worker, unpacker]}
+            ok: {type: boolean, description: An unpacker's last call to the spool succeeded.}
+          additionalProperties: false
+        scratch:
+          description: The scratch ledger. A worker is low when the volume's real free space is below the floor.
+          type: object
+          required: [low, reservedBytes, totalBytes, floorBytes]
+          properties:
+            low: {type: boolean}
+            reservedBytes: {type: integer}
+            totalBytes: {type: integer}
+            floorBytes: {type: integer}
+          additionalProperties: false
+        stopping: {type: boolean}
+        draining: {type: boolean}
+        queue:
+          description: Ingress's figures, sampled every 15 seconds. The same whichever ingress pod answers.
+          type: object
+          required: [waiting, bundlesWaiting, running, unpackWaiting, unpackDemand, demand, oldestWaitSeconds, limit]
+          properties:
+            waiting: {type: integer, description: Jobs queued or delayed.}
+            bundlesWaiting: {type: integer, description: Bundle jobs of large archives that are waiting.}
+            running: {type: integer, description: Entries the workers have read and not finished.}
+            unpackWaiting: {type: integer, description: Archives in the unpack streams that no unpacker has read yet.}
+            unpackDemand: {type: integer, description: Archives waiting for an unpacker or being unpacked. The unpackers scale on it; it is not part of demand.}
+            demand: {type: integer, description: The three above added together.}
+            oldestWaitSeconds: {type: number, description: The age of the oldest job waiting to be taken.}
+            limit: {type: integer, description: The queue limit.}
+          additionalProperties: false
+      additionalProperties: false

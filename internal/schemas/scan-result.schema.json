@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chitonscan.io/schemas/scan-result.schema.json",
+  "title": "Direct scan API result",
+  "description": "The result of a direct scan, as returned by POST /v1/scan and GET /v1/results/{id}.",
+  "type": "object",
+  "required": ["outcome", "findings", "sha256", "size", "mode", "chunks", "scannerVersion"],
+  "properties": {
+    "outcome": { "enum": ["clean", "infected", "rejected", "limit", "failed", "unsupported"] },
+    "findings": { "type": "array", "items": { "$ref": "callback.schema.json#/$defs/finding" } },
+    "error": { "type": "string", "maxLength": 500 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "size": { "type": "integer", "minimum": 0 },
+    "mode": { "enum": ["whole", "chunked", "archive", "cached"] },
+    "chunks": { "type": "integer", "minimum": 0 },
+    "scannerVersion": { "type": "string" }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,239 @@
+package pipeline
+
+import (
+	"archive/zip"
+	"bytes"
+	"compress/flate"
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/engine"
+)
+
+// Bomb cases (testing.md): a decompression bomb is stopped cheaply, in inline mode and in unpack mode,
+// with the same outcome in each.
+
+func wantRejected(t *testing.T, res Result, pkg string) {
+	t.Helper()
+	want := `"vulnId":"ChitonScan.EncryptedArchive","severity":"critical","package":"` + pkg + `"`
+	if res.Outcome != Rejected || !strings.Contains(res.Body, want) || !strings.Contains(res.Body, `"title":"Rejected: password-protected archive"`) {
+		t.Fatalf("outcome %s, body %s\nwant rejected, naming %s", res.Outcome, res.Body, pkg)
+	}
+	if res.Verdict != nil {
+		t.Fatal("a rejection is never cached")
+	}
+}
+
+// entryZip writes an entry that is marked encrypted (its data is not, and is never read) or deflated.
+func entryZip(zw *zip.Writer, name string, data []byte, encrypted bool) {
+	if encrypted {
+		// Compressed as the original is, so that the nesting stays small; the flag is what marks it.
+		var c bytes.Buffer
+		fw, _ := flate.NewWriter(&c, flate.DefaultCompression)
+		_, _ = fw.Write(data)
+		_ = fw.Close()
+		w, _ := zw.CreateRaw(&zip.FileHeader{Name: name, Method: zip.Deflate, Flags: 1, CompressedSize64: uint64(c.Len()), UncompressedSize64: uint64(len(data)), CRC32: crc32.ChecksumIEEE(data)})
+		_, _ = w.Write(c.Bytes())
+		return
+	}
+	w, _ := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate})
+	_, _ = w.Write(data)
+}
+
+// bombZip has the shape of 42.zip: a zip of fan zips of fan zips, levels deep, and at the bottom fan
+// files of zeros. With encrypted set, every zip inside another is marked encrypted. pad is added to the
+// top zip so that it is larger than the whole-file limit.
+func bombZip(levels, fan, leaf int, encrypted bool, pad int) []byte {
+	build := func(es func(zw *zip.Writer)) []byte {
+		var b bytes.Buffer
+		zw := zip.NewWriter(&b)
+		es(zw)
+		_ = zw.Close()
+		return b.Bytes()
+	}
+	cur := build(func(zw *zip.Writer) {
+		for i := 0; i < fan; i++ {
+			entryZip(zw, fmt.Sprintf("f%d.bin", i), make([]byte, leaf), false)
+		}
+	})
+	for l := 2; l <= levels; l++ {
+		inner, top := cur, l == levels
+		cur = build(func(zw *zip.Writer) {
+			for i := 0; i < fan; i++ {
+				entryZip(zw, fmt.Sprintf("%d.zip", i), inner, encrypted)
+			}
+			if top && pad > 0 {
+				entryZip(zw, "pad.bin", filler(pad), false)
+			}
+		})
+	}
+	return cur
+}
+
+// overlapZip lists n entries over one compressed stream of zeros.
+func overlapZip(t *testing.T, n, zeros, pad int) []byte {
+	t.Helper()
+	z := zipOf(t, ent{name: "a", data: make([]byte, zeros)}, ent{name: "p", data: filler(pad)})
+	eocd := len(z) - 22
+	if string(z[eocd:eocd+4]) != "PK\x05\x06" {
+		t.Fatal("no end record")
+	}
+	cdOff := int(binary.LittleEndian.Uint32(z[eocd+16:]))
+	recLen := func(at int) int {
+		return 46 + int(binary.LittleEndian.Uint16(z[at+28:])) + int(binary.LittleEndian.Uint16(z[at+30:])) + int(binary.LittleEndian.Uint16(z[at+32:]))
+	}
+	rec0 := z[cdOff : cdOff+recLen(cdOff)]
+	rec1 := z[cdOff+len(rec0) : eocd]
+	var out bytes.Buffer
+	out.Write(z[:cdOff])
+	for i := 0; i < n; i++ {
+		out.Write(rec0)
+	}
+	out.Write(rec1)
+	end := append([]byte(nil), z[eocd:]...)
+	binary.LittleEndian.PutUint16(end[8:], uint16(n+1))
+	binary.LittleEndian.PutUint16(end[10:], uint16(n+1))
+	binary.LittleEndian.PutUint32(end[12:], uint32(n*len(rec0)+len(rec1)))
+	binary.LittleEndian.PutUint32(end[16:], uint32(cdOff))
+	out.Write(end)
+	return out.Bytes()
+}
+
+// A bomb's limits: roomy entry sizes, so that nested zips can be opened.
+func bombCfg(c *config.Worker) {
+	c.MaxFileBytes, c.StreamWholeMax, c.StreamChunk, c.ChunkOverlap = 256<<10, 128<<10, 32<<10, 1<<10
+	c.ArchiveRatioAfter, c.ArchiveRatio = 64<<10, 50
+	c.ArchiveEntries, c.ArchiveSize, c.ArchiveDepth = 100000, 1<<40, 6
+	c.BundleBytes, c.BundleEntries = 128<<10, 50
+}
+
+// mode runs a case in inline mode and in unpack mode.
+type mode struct {
+	name string
+	run  func(t *testing.T, mod func(*config.Worker), data []byte) (Result, int)
+}
+
+var modes = []mode{
+	{"inline", func(t *testing.T, mod func(*config.Worker), data []byte) (Result, int) {
+		f := archiveFixture(t, func(c *config.Worker) {
+			bombCfg(c)
+			if mod != nil {
+				mod(c)
+			}
+		})
+		res := f.archive("/bomb", data)
+		return res, int(counterValue(f.p.Metrics.ArchiveEntries))
+	}},
+	{"unpack", func(t *testing.T, mod func(*config.Worker), data []byte) (Result, int) {
+		f, q := unpackFixture(t, func(c *config.Worker) {
+			bombCfg(c)
+			if mod != nil {
+				mod(c)
+			}
+		})
+		res := f.unpackJob("/bomb", data, q)
+		return res, q.count()
+	}},
+}
+
+func eachMode(t *testing.T, fn func(t *testing.T, m mode)) {
+	for _, m := range modes {
+		t.Run(m.name, func(t *testing.T) { fn(t, m) })
+	}
+}
+
+// 42.zip, rebuilt small: every inner zip is marked encrypted, so the archive is rejected at its first
+// entry, with nothing expanded and nothing queued.
+func TestBomb42Encrypted(t *testing.T) {
+	data := bombZip(5, 16, 1<<20, true, 300<<10)
+	eachMode(t, func(t *testing.T, m mode) {
+		res, units := m.run(t, nil, data)
+		wantRejected(t, res, "lodash!0.zip")
+		if units != 0 {
+			t.Fatalf("%d entries were expanded or queued", units)
+		}
+	})
+}
+
+// The same without encryption is stopped by the first budget the walk reaches, depth first.
+func TestBomb42Unencrypted(t *testing.T) {
+	data := bombZip(5, 16, 1<<20, false, 300<<10)
+	tiny := bombZip(5, 16, 1, false, 300<<10)
+	t.Logf("the bomb is %d bytes", len(data))
+	eachMode(t, func(t *testing.T, m mode) {
+		res, _ := m.run(t, nil, data)
+		wantLimit(t, res, limRatio)
+		// With the real leaf size and a very high ratio it is the size budget that stops it.
+		res, _ = m.run(t, func(c *config.Worker) { c.ArchiveRatio, c.ArchiveSize = 1<<30, 64<<20 }, data)
+		wantLimit(t, res, limSize)
+		// With tiny leaves and a very high ratio, the number of entries is what stops it ...
+		res, _ = m.run(t, func(c *config.Worker) { c.ArchiveRatio, c.ArchiveEntries = 1<<30, 500 }, tiny)
+		wantLimit(t, res, limEntries)
+		// ... and with a depth budget of 3, the nesting.
+		res, _ = m.run(t, func(c *config.Worker) { c.ArchiveRatio, c.ArchiveDepth = 1<<30, 3 }, tiny)
+		wantLimit(t, res, limDepth)
+	})
+}
+
+// Many entries over one compressed stream each count their own expanded bytes.
+func TestBombOverlappingEntries(t *testing.T) {
+	data := overlapZip(t, 200, 1<<20, 300<<10)
+	eachMode(t, func(t *testing.T, m mode) {
+		res, _ := m.run(t, nil, data)
+		wantLimit(t, res, limRatio)
+	})
+}
+
+// A tar holding an encrypted zip is rejected, naming the first encrypted entry, at any depth.
+func TestBombEncryptedInsideATar(t *testing.T) {
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	entryZip(zw, "secret.txt", []byte("abcd"), true)
+	_ = zw.Close()
+	data := tarOf(t, ent{name: "fill.bin", data: filler(300 << 10)}, ent{name: "y.zip", data: b.Bytes()})
+	eachMode(t, func(t *testing.T, m mode) {
+		res, _ := m.run(t, nil, data)
+		wantRejected(t, res, "lodash!y.zip!secret.txt")
+	})
+}
+
+// An encrypted zip within the whole-file limit is reported by the engine, not opened by the extractor.
+func TestEncryptedWithinTheLimitIsRejected(t *testing.T) {
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	entryZip(zw, "secret.txt", []byte("abcd"), true)
+	_ = zw.Close()
+	f := newFixture(t, nil)
+	f.serve("/enc.zip", b.Bytes())
+	res := f.run("/enc.zip")
+	wantRejected(t, res, "lodash")
+	// A signature whose name merely contains the word is an ordinary detection.
+	if _, ok := enc("Win.Test.Encrypted-1"); ok {
+		t.Fatal("a name that merely contains Encrypted is a rejection")
+	}
+}
+
+// The real 42.zip, from a path the tester gives: never committed.
+func TestBomb42Real(t *testing.T) {
+	p := os.Getenv("CHITOND_TEST_42ZIP")
+	if p == "" {
+		t.Skip("CHITOND_TEST_42ZIP is not set")
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eachMode(t, func(t *testing.T, m mode) {
+		res, _ := m.run(t, func(c *config.Worker) { c.MaxFileBytes = 1 << 10 }, data)
+		if res.Outcome != Rejected && !(res.Outcome == Limit && res.Signature == limRatio) {
+			t.Fatalf("outcome %s, body %s", res.Outcome, res.Body)
+		}
+	})
+}
+
+func enc(sig string) (string, bool) { return engine.Encrypted(sig) }
