@@ -2,10 +2,14 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -19,6 +23,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/clamd/clamdtest"
 	"github.com/chitonscan/chitonscan/internal/frontdoor"
 	"github.com/chitonscan/chitonscan/internal/obs"
+	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/scanclient"
 	"github.com/chitonscan/chitonscan/internal/worker"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -359,10 +364,8 @@ func TestOpenAPIBodies(t *testing.T) {
 func TestOpenAPIDirectScan(t *testing.T) {
 	d := loadAPI(t)
 	e := newEnv(t)
-	token := "cht_" + strings.Repeat("c", 43)
-	sum := sha256.Sum256([]byte(token))
-	tokens := e.file("tokens.json", `[{"name":"ci","sha256":"`+hex.EncodeToString(sum[:])+`"}]`)
-	wk := e.start("worker", map[string]string{"CHITOND_API_TOKENS_FILE": tokens, "CHITOND_API_SYNC_MAX": "1M"})
+	token := e.apiKey("ci", `["team-a"]`)
+	wk := e.start("worker", map[string]string{"CHITOND_API": "on", "CHITOND_API_SYNC_MAX": "1M"})
 	eventually(t, "ready", 10*time.Second, func() bool { c, _ := wk.get("/readyz"); return c == 200 })
 
 	seen := map[string]bool{}
@@ -399,6 +402,7 @@ func TestOpenAPIDirectScan(t *testing.T) {
 
 	do("POST", "/v1/scan", "", []byte("x"))                              // 401
 	do("POST", "/v1/scan?bogus=1", token, []byte("x"))                   // 400
+	do("POST", "/v1/scan?group=team-b", token, []byte("x"))              // 403
 	code, b := do("POST", "/v1/scan?name=a.txt", token, []byte("hello")) // 200
 	if code != 200 {
 		t.Fatalf("scan: %d %s", code, b)
@@ -425,7 +429,7 @@ func TestOpenAPIDirectScan(t *testing.T) {
 		return code == 200
 	})
 	d.check(t, "ScanResult", string(b))
-	for _, want := range []string{"POST /v1/scan 200", "POST /v1/scan 202", "POST /v1/scan 400", "POST /v1/scan 401", "POST /v1/scan 413", "GET /v1/results/{id} 200", "GET /v1/results/{id} 404"} {
+	for _, want := range []string{"POST /v1/scan 200", "POST /v1/scan 202", "POST /v1/scan 400", "POST /v1/scan 401", "POST /v1/scan 403", "POST /v1/scan 413", "GET /v1/results/{id} 200", "GET /v1/results/{id} 404"} {
 		if !seen[want] {
 			t.Errorf("the test did not exercise %s", want)
 		}
@@ -435,10 +439,8 @@ func TestOpenAPIDirectScan(t *testing.T) {
 // chitonscan against a real worker: the exit codes of clamscan, a rejected archive being a find.
 func TestChitonscanAgainstAWorker(t *testing.T) {
 	e := newEnv(t)
-	token := "cht_" + strings.Repeat("d", 43)
-	sum := sha256.Sum256([]byte(token))
-	tokens := e.file("tokens.json", `[{"name":"cli","sha256":"`+hex.EncodeToString(sum[:])+`"}]`)
-	wk := e.start("worker", map[string]string{"CHITOND_API_TOKENS_FILE": tokens})
+	token := e.apiKey("cli", `[]`)
+	wk := e.start("worker", map[string]string{"CHITOND_API": "on"})
 	eventually(t, "ready", 10*time.Second, func() bool { c, _ := wk.get("/readyz"); return c == 200 })
 	dir := t.TempDir()
 	write := func(name string, b []byte) string {
@@ -448,7 +450,7 @@ func TestChitonscanAgainstAWorker(t *testing.T) {
 		}
 		return p
 	}
-	env := map[string]string{"CHITONSCAN_SERVER": "http://" + wk.addr, "CHITONSCAN_TOKEN": token}
+	env := map[string]string{"CHITONSCAN_SERVER": "http://" + wk.addr, "CHITONSCAN_KEY": token}
 	scan := func(args ...string) (int, string) {
 		var out, errOut bytes.Buffer
 		code := scanclient.Run(args, func(k string) string { return env[k] }, strings.NewReader(""), &out, &errOut)
@@ -463,8 +465,21 @@ func TestChitonscanAgainstAWorker(t *testing.T) {
 	if code, out := scan(write("locked.zip", encryptedZip())); code != 1 || !strings.Contains(out, "REJECTED") {
 		t.Fatalf("rejected: %d\n%s", code, out)
 	}
-	env["CHITONSCAN_TOKEN"] = "cht_wrong"
+	env["CHITONSCAN_KEY"] = "chk_wrong"
 	if code, out := scan(write("x", []byte("x"))); code != 2 || !strings.Contains(out, "401") {
 		t.Fatalf("a wrong token: %d\n%s", code, out)
 	}
+}
+
+// apiKey mirrors a new API key of a service account into Valkey, as the admin console would, and returns the key.
+func (e *env) apiKey(name, groups string) string {
+	e.t.Helper()
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	key := "chk_" + fmt.Sprintf("%08x", b[:4]) + "_" + base64.RawURLEncoding.EncodeToString(b)
+	sum := sha256.Sum256([]byte(key))
+	if err := e.admin.HSet(context.Background(), queue.APIKeyPrefix+hex.EncodeToString(sum[:]), "id", key[4:12], "name", name, "groups", groups).Err(); err != nil {
+		e.t.Fatal(err)
+	}
+	return key
 }

@@ -38,9 +38,10 @@ func groupOf(lane string) string {
 const SchemaVersion = 1
 
 // ACLRules are the rules of the queue's account `chitonscan`: only keys that
-// begin chiton:, and only these commands. Scripts run with the account's own
-// rights, so every command a script calls is on this list.
-const ACLRules = "~chiton:* &* -@all " +
+// begin chiton:, read-only access to the API-key mirror (chitona:), and only these
+// commands. Scripts run with the account's own rights, so every command a script
+// calls is on this list.
+const ACLRules = "~chiton:* %R~chitona:* &* -@all " +
 	"+xadd +xreadgroup +xack +xdel +xlen +xpending +xrange +xinfo|groups +xinfo|consumers +xgroup|create +xgroup|delconsumer " +
 	"+evalsha +script|load " +
 	"+set +get +exists +del +expire +pexpire +scan +ttl " +

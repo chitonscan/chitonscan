@@ -116,7 +116,7 @@ type run struct {
 func do(t *testing.T, f *fakeAPI, stdin string, args ...string) run {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	env := map[string]string{"CHITONSCAN_SERVER": f.srv.URL, "CHITONSCAN_TOKEN": token}
+	env := map[string]string{"CHITONSCAN_SERVER": f.srv.URL, "CHITONSCAN_KEY": token}
 	code := Run(args, func(k string) string { return env[k] }, strings.NewReader(stdin), &out, &errOut)
 	if strings.Contains(out.String()+errOut.String(), token) {
 		t.Fatalf("the token was printed:\n%s%s", out.String(), errOut.String())
@@ -282,7 +282,7 @@ func TestTokenHandling(t *testing.T) {
 	dir := files(t, map[string]string{"a": "hello", "token": token + "\n"})
 	var out, errOut bytes.Buffer
 	// From a file.
-	code := Run([]string{"--token-file", filepath.Join(dir, "token"), "--server", f.srv.URL, filepath.Join(dir, "a")}, func(string) string { return "" }, strings.NewReader(""), &out, &errOut)
+	code := Run([]string{"--key-file", filepath.Join(dir, "token"), "--server", f.srv.URL, filepath.Join(dir, "a")}, func(string) string { return "" }, strings.NewReader(""), &out, &errOut)
 	if code != 0 {
 		t.Fatalf("token file: %d %s", code, errOut.String())
 	}
@@ -297,7 +297,7 @@ func TestTokenHandling(t *testing.T) {
 	if code := Run([]string{"--server", f.srv.URL, filepath.Join(dir, "a")}, func(string) string { return "" }, strings.NewReader(""), &out, &errOut); code != 2 {
 		t.Fatalf("no token: %d", code)
 	}
-	env := map[string]string{"CHITONSCAN_SERVER": f.srv.URL, "CHITONSCAN_TOKEN": "cht_wrong"}
+	env := map[string]string{"CHITONSCAN_SERVER": f.srv.URL, "CHITONSCAN_KEY": "chk_wrong"}
 	out.Reset()
 	if code := Run([]string{filepath.Join(dir, "a")}, func(k string) string { return env[k] }, strings.NewReader(""), &out, &errOut); code != 2 || !strings.Contains(out.String(), "401") {
 		t.Fatalf("wrong token: %d %s", code, out.String())

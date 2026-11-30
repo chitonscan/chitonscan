@@ -99,6 +99,35 @@ func TestAccessRefusesOtherCommands(t *testing.T) {
 	if err := r.Set(ctx, "chiton:x", "x", time.Minute).Err(); err != nil {
 		t.Errorf("an allowed command on an allowed key: %v", err)
 	}
+	// The API-key mirror is read-only: a worker can check a key and never make one valid.
+	if err := r.HSet(ctx, queue.APIKeyPrefix+"x", "name", "evil").Err(); err == nil || !strings.Contains(err.Error(), "NOPERM") {
+		t.Errorf("writing the API-key mirror: %v, want NOPERM", err)
+	}
+	if err := r.HGetAll(ctx, queue.APIKeyPrefix+"x").Err(); err != nil {
+		t.Errorf("reading the API-key mirror: %v", err)
+	}
+}
+
+// The mirror of usable API keys, as the admin console writes it, read as the queue's account.
+func TestGetAPIKey(t *testing.T) {
+	a := admin(t)
+	reset(t, a)
+	ctx := context.Background()
+	q, _, err := queue.New(ctx, restrictedClient(t, a), queue.Options{Lanes: []string{"default"}, Lease: 90 * time.Second, ReapInterval: 15 * time.Second, MaxAttempts: 1, MaxYields: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.HSet(ctx, queue.APIKeyPrefix+"aa", "id", "k1234567", "name", "ci-main", "groups", `["team-a","security"]`, "user", "svc:ci-main", "concurrency", "3")
+	a.HSet(ctx, queue.APIKeyPrefix+"bb", "id", "k7654321", "name", "broken", "groups", "not json")
+	k, ok, err := q.GetAPIKey(ctx, "aa")
+	if err != nil || !ok || k.ID != "k1234567" || k.Name != "ci-main" || len(k.Groups) != 2 || k.Groups[1] != "security" || k.User != "svc:ci-main" || k.Concurrency != 3 {
+		t.Fatalf("%+v %v %v", k, ok, err)
+	}
+	for _, sum := range []string{"bb", "cc"} {
+		if _, ok, err := q.GetAPIKey(ctx, sum); ok || err != nil {
+			t.Errorf("%s: %v %v", sum, ok, err)
+		}
+	}
 }
 
 func TestLifetimes(t *testing.T) {

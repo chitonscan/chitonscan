@@ -59,12 +59,12 @@ Below `CHITOND_SCRATCH_FLOOR` of real free space a worker is
 A password-protected archive cannot be inspected, so it is rejected at its first encrypted entry, before anything in it is expanded.
 The decision is made in one place in the pipeline (the walker's `encrypted`), which a later version that handles such archives changes.
 
-**Direct scans.** A worker with `CHITOND_API_TOKENS_FILE` also takes files straight from a person or a pipeline
+**Direct scans.** A worker with `CHITOND_API=on` also takes files straight from a person or a pipeline
 (`POST /v1/scan` with the bytes as the body, synchronous for a small file and `async=1` for a large one, with a result to poll at
-`/v1/results/{id}`). A token is held by its SHA-256, has a number of scans it may run at once, and the worker has `CHITOND_API_SLOTS` slots for direct
+`/v1/results/{id}`). A request carries a service account's API key (`chk_…`), which the worker checks by its SHA-256 against the mirror of usable keys that the admin console keeps in Valkey (`chitona:`, read-only to workers). A service account has groups, which label its scans, and a number of scans it may run at once, and the worker has `CHITOND_API_SLOTS` slots for direct
 scans so webhook work is never starved. `chitonscan` is the command-line client, modelled on `clamscan`: `chitonscan -r dir`,
 `chitonscan -` for standard input, exit 0 for nothing found, 1 for an infected, rejected (password-protected) file, 2 for an error;
-the server and the token come from `--server`/`CHITONSCAN_SERVER` and `--token-file`/`CHITONSCAN_TOKEN_FILE` (never the command line).
+the server and the API key come from `--server`/`CHITONSCAN_SERVER` and `--key-file`/`CHITONSCAN_KEY_FILE` or `CHITONSCAN_KEY` (never the command line). Until the admin console is built nothing writes the mirror, so keys must be put there by hand for now.
 It is built for Linux, macOS and Windows on amd64 and arm64 (`go build ./cmd/chitonscan`).
 
 Not yet built: `chitonctl`.
@@ -99,7 +99,7 @@ This repository holds the application and publishes its images. The deployment i
 |---|---|---|
 | `chitond-consumers` | `consumers.json` | `[{"name":"...","secret":"...","lane":"..."}]`: one entry per sender, each secret at least 32 characters and all different |
 | `chitond-seal` | `keys` | Lines of `<version>:<base64 of 32 random bytes>`; the highest version seals, every version opens |
-| `chitonscan-valkey-auth` | `password`, `users.acl` | The queue account's password, and Valkey's ACL file: the default account off, and `chitonscan` with `~chiton:*` and the commands in `queue.ACLRules` |
+| `chitonscan-valkey-auth` | `password`, `users.acl` | The queue account's password, and Valkey's ACL file: the default account off, and `chitonscan` with `~chiton:*`, `%R~chitona:*` and the commands in `queue.ACLRules` |
 
 * **Ports, probes, settings.** `8080` (the webhook on ingress; health, status and metrics on both), `/healthz` and `/readyz`; the settings below. A worker's
   pod needs a termination grace period longer than `CHITOND_SHUTDOWN_GRACE`, an unpacker's longer than `CHITOND_UNPACK_GRACE`, by at least 10 seconds, and a worker's work

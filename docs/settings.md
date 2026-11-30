@@ -109,7 +109,7 @@ The rules checked at start are in the design's configuration page; a process tha
 | `CHITOND_CACHE_CLEAN_REUSE` | `6h` | A clean verdict from another signature version is reused up to this age; a signature published within it is not applied. `0` reuses a clean verdict only on the same signature version |
 | Variable | Default | Meaning |
 |---|---|---|
-| `CHITOND_API_TOKENS_FILE` | empty | The tokens file ([CLI tools](cli-tools.md#tokens)). Empty turns the direct API off |
+| `CHITOND_API` | `off` | Serve the direct scan API. API keys are those of service accounts, read from the mirror the admin console keeps in Valkey (`chitona:{sha256}`) |
 | `CHITOND_API_RESULT_TTL` | `1h` | How long a stored result of an asynchronous scan is kept |
 | `CHITOND_API_SLOTS` | `1` | The most direct scans one worker runs at once, so webhook work is never starved. At most `CHITOND_SLOTS` |
 | `CHITOND_API_SYNC_MAX` | `256M` | The largest artefact a synchronous scan accepts; larger ones must use `async=1` |

@@ -4,15 +4,16 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/clamd/clamdtest"
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/pipeline"
+	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/schemas"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -29,9 +31,15 @@ import (
 // FR-12: the direct scan API, over a worker with the real pipeline, a fake engine and a real Valkey.
 
 const (
-	tokenA = "cht_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	tokenB = "cht_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	tokenA = "chk_keyaaaaa_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tokenB = "chk_keybbbbb_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
+
+// mirrored is an API key as the admin console mirrors it into Valkey.
+type mirrored struct {
+	key, id, name, groups string
+	concurrency           int
+}
 
 type apiRig struct {
 	*rig
@@ -40,18 +48,29 @@ type apiRig struct {
 
 func hexSum(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
-func newAPIRig(t *testing.T, tokens string, mods ...func(*config.Worker)) *apiRig {
+func newAPIRig(t *testing.T, keys []mirrored, mods ...func(*config.Worker)) *apiRig {
+	t.Helper()
+	return newAPIRigQ(t, keys, nil, mods...)
+}
+
+// newAPIRigQ is newAPIRig with the worker's queue wrapped before it starts.
+func newAPIRigQ(t *testing.T, keys []mirrored, wrap func(Queue) Queue, mods ...func(*config.Worker)) *apiRig {
 	t.Helper()
 	r := unpackRig(t, nil, append([]func(*config.Worker){func(c *config.Worker) {
 		c.APISlots, c.APIResultTTL, c.APISyncMax = 2, time.Hour, 64<<10
 		c.Slots = 4
 	}}, mods...)...)
-	path := filepath.Join(t.TempDir(), "tokens.json")
-	if err := os.WriteFile(path, []byte(tokens), 0o600); err != nil {
-		t.Fatal(err)
+	for _, k := range keys {
+		args := []any{"id", k.id, "name", k.name, "groups", k.groups}
+		if k.concurrency > 0 {
+			args = append(args, "concurrency", k.concurrency)
+		}
+		if err := r.admin.HSet(t.Context(), queue.APIKeyPrefix+hexSum(k.key), args...).Err(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := r.w.LoadAPI(path); err != nil {
-		t.Fatal(err)
+	if wrap != nil {
+		r.w.Queue = wrap(r.w.Queue)
 	}
 	mux := http.NewServeMux()
 	r.w.RegisterAPI(mux)
@@ -61,8 +80,11 @@ func newAPIRig(t *testing.T, tokens string, mods ...func(*config.Worker)) *apiRi
 	return &apiRig{rig: r, srv: srv}
 }
 
-func twoTokens() string {
-	return fmt.Sprintf(`[{"name":"ci-main","sha256":"%s","concurrency":2},{"name":"other","sha256":"%s"}]`, hexSum(tokenA), hexSum(tokenB))
+func twoTokens() []mirrored {
+	return []mirrored{
+		{key: tokenA, id: "keyaaaaa", name: "ci-main", groups: `["team-a","security"]`, concurrency: 2},
+		{key: tokenB, id: "keybbbbb", name: "other", groups: `[]`},
+	}
 }
 
 func (a *apiRig) do(method, path, token string, body []byte) (*http.Response, []byte) {
@@ -105,7 +127,8 @@ func decode(t *testing.T, b []byte) apiResultBody {
 
 func TestAPIAuthentication(t *testing.T) {
 	a := newAPIRig(t, twoTokens())
-	for name, tok := range map[string]string{"none": "", "unknown": "cht_zzzz", "the hash": hexSum(tokenA)} {
+	unknown := "chk_keyzzzzz_" + strings.Repeat("z", 43)
+	for name, tok := range map[string]string{"none": "", "malformed": "chk_zzzz", "unknown": unknown, "the hash": hexSum(tokenA)} {
 		resp, b := a.do("POST", "/v1/scan", tok, []byte("hello"))
 		if resp.StatusCode != 401 || strings.TrimSpace(string(b)) != "unauthorised" {
 			t.Errorf("%s: %d %s", name, resp.StatusCode, b)
@@ -114,9 +137,58 @@ func TestAPIAuthentication(t *testing.T) {
 	if resp, _ := a.do("GET", "/v1/results/"+strings.Repeat("a", 32), "", nil); resp.StatusCode != 401 {
 		t.Errorf("results with no token: %d", resp.StatusCode)
 	}
-	if v := testutil.ToFloat64(a.w.Metrics.APIRequests.WithLabelValues("none", "unauthorised")); v != 4 {
+	if v := testutil.ToFloat64(a.w.Metrics.APIRequests.WithLabelValues("none", "unauthorised")); v != 5 {
 		t.Errorf("unauthorised = %v", v)
 	}
+	// A revoked key is deleted from the mirror, and refused from the next request.
+	if resp, _ := a.do("POST", "/v1/scan", tokenB, []byte("hello")); resp.StatusCode != 200 {
+		t.Fatalf("before revocation: %d", resp.StatusCode)
+	}
+	a.admin.Del(t.Context(), queue.APIKeyPrefix+hexSum(tokenB))
+	if resp, _ := a.do("POST", "/v1/scan", tokenB, []byte("hello")); resp.StatusCode != 401 {
+		t.Fatalf("after revocation: %d", resp.StatusCode)
+	}
+}
+
+// FR-31: a direct scan's groups must be among its service account's; with none named it takes them all, up to 8.
+func TestAPIGroups(t *testing.T) {
+	nine := `["a","b","c","d","e","f","g","h","i"]`
+	a := newAPIRig(t, append(twoTokens(), mirrored{key: "chk_keyccccc_" + strings.Repeat("c", 43), id: "keyccccc", name: "many", groups: nine}))
+	for q, want := range map[string]int{
+		"?group=team-a":                200,
+		"?group=team-a&group=security": 200,
+		"":                             200,
+		"?group=other":                 403,
+		"?group=team-a&group=team-a":   400,
+		"?group=a%20b":                 400,
+		"?group=a&group=b&group=c&group=d&group=e&group=f&group=g&group=h&group=i": 400,
+	} {
+		if resp, b := a.do("POST", "/v1/scan"+q, tokenA, []byte("hello")); resp.StatusCode != want {
+			t.Errorf("%q: %d %s, want %d", q, resp.StatusCode, b, want)
+		}
+	}
+	many := "chk_keyccccc_" + strings.Repeat("c", 43)
+	if resp, _ := a.do("POST", "/v1/scan", many, []byte("hello")); resp.StatusCode != 400 {
+		t.Errorf("nine groups and none named: %d", resp.StatusCode)
+	}
+	if resp, _ := a.do("POST", "/v1/scan?group=c", many, []byte("hello")); resp.StatusCode != 200 {
+		t.Errorf("nine groups and one named: %d", resp.StatusCode)
+	}
+}
+
+// With the mirror unreadable, a request is busy, not refused as unauthorised.
+func TestAPIMirrorUnavailable(t *testing.T) {
+	a := newAPIRigQ(t, twoTokens(), func(q Queue) Queue { return noKeys{q} })
+	if resp, _ := a.do("POST", "/v1/scan", tokenA, []byte("hello")); resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "5" {
+		t.Fatalf("%d %v", resp.StatusCode, resp.Header)
+	}
+}
+
+// noKeys is a queue whose API-key mirror cannot be read.
+type noKeys struct{ Queue }
+
+func (noKeys) GetAPIKey(context.Context, string) (queue.APIKey, bool, error) {
+	return queue.APIKey{}, false, errors.New("valkey down")
 }
 
 func TestAPISyncScan(t *testing.T) {
@@ -141,9 +213,9 @@ func TestAPISyncScan(t *testing.T) {
 	if r = decode(t, b); resp.StatusCode != 200 || r.Outcome != "rejected" || !strings.Contains(string(r.Findings[0]), "ChitonScan.EncryptedArchive") {
 		t.Fatalf("rejected: %d %s", resp.StatusCode, b)
 	}
-	// The log has the token's name and the digest, never the token or the body.
+	// The log has the service account's name, the key's id and the digest, never the key or the body.
 	logs := a.logs.String()
-	if !strings.Contains(logs, `"event":"api.scan"`) || !strings.Contains(logs, `"client":"ci-main"`) || strings.Contains(logs, tokenA) || strings.Contains(logs, "hello") {
+	if !strings.Contains(logs, `"event":"api.scan"`) || !strings.Contains(logs, `"client":"ci-main"`) || !strings.Contains(logs, `"key":"keyaaaaa"`) || strings.Contains(logs, tokenA) || strings.Contains(logs, "hello") {
 		t.Fatalf("logs:\n%s", logs)
 	}
 	if v := testutil.ToFloat64(a.w.Metrics.APIRequests.WithLabelValues("ci-main", "ok")); v != 3 {
@@ -218,9 +290,9 @@ func TestAPIAsync(t *testing.T) {
 	if resp.StatusCode != 202 || strings.TrimSpace(string(b)) != `{"state":"running"}` {
 		t.Fatalf("running: %d %s", resp.StatusCode, b)
 	}
-	// Another token cannot read it.
+	// Another service account cannot read it.
 	if resp, _ := a.do("GET", loc, tokenB, nil); resp.StatusCode != 404 {
-		t.Fatalf("another token's result: %d", resp.StatusCode)
+		t.Fatalf("another service account's result: %d", resp.StatusCode)
 	}
 	eventually(t, "the result", 10*time.Second, func() bool {
 		resp, b = a.do("GET", loc, tokenA, nil)
@@ -234,9 +306,9 @@ func TestAPIAsync(t *testing.T) {
 	}
 }
 
-// A token has a number of scans it may run at once, and a worker a number of slots for direct scans.
+// A service account has a number of scans it may run at once, and a worker a number of slots for direct scans.
 func TestAPILimits(t *testing.T) {
-	a := newAPIRig(t, fmt.Sprintf(`[{"name":"one","sha256":"%s","concurrency":1},{"name":"two","sha256":"%s","concurrency":5}]`, hexSum(tokenA), hexSum(tokenB)))
+	a := newAPIRig(t, []mirrored{{key: tokenA, id: "keyaaaaa", name: "one", concurrency: 1}, {key: tokenB, id: "keybbbbb", name: "two", concurrency: 5}})
 	pl := a.w.Runner.(*pipeline.Pipeline)
 	pl.Engine = slowEngine{Engine: pl.Engine, delay: time.Second}
 	var wg sync.WaitGroup
@@ -274,26 +346,6 @@ func TestAPILimits(t *testing.T) {
 	}
 	if v := testutil.ToFloat64(a.w.Metrics.APIRequests.WithLabelValues("two", "busy")); v != 1 {
 		t.Errorf("busy = %v", v)
-	}
-}
-
-func TestAPITokensFile(t *testing.T) {
-	r := unpackRig(t, nil)
-	for name, content := range map[string]string{
-		"not JSON":       `nope`,
-		"short hash":     `[{"name":"a","sha256":"abc"}]`,
-		"no name":        fmt.Sprintf(`[{"sha256":"%s"}]`, hexSum("x")),
-		"repeated name":  fmt.Sprintf(`[{"name":"a","sha256":"%s"},{"name":"a","sha256":"%s"}]`, hexSum("x"), hexSum("y")),
-		"repeated token": fmt.Sprintf(`[{"name":"a","sha256":"%s"},{"name":"b","sha256":"%s"}]`, hexSum("x"), hexSum("x")),
-	} {
-		p := filepath.Join(t.TempDir(), "t.json")
-		_ = os.WriteFile(p, []byte(content), 0o600)
-		if err := r.w.LoadAPI(p); err == nil {
-			t.Errorf("%s was accepted", name)
-		}
-	}
-	if err := r.w.LoadAPI("/nonexistent"); err == nil {
-		t.Error("a missing file was accepted")
 	}
 }
 

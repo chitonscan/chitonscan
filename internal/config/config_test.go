@@ -78,7 +78,7 @@ func TestWorkerDefaults(t *testing.T) {
 	if w.OnLimit != OnLimitWarn || w.OnNotOpened != OnNotOpenedNote || w.Archives != ArchivesOpen || w.ScanMode != ModePath {
 		t.Errorf("policy defaults: %+v", w)
 	}
-	if !w.Cache.Enabled() || w.Cache.MemoryCeiling != 60 || w.APISlots != 1 || w.APITokensFile != "" {
+	if !w.Cache.Enabled() || w.Cache.MemoryCeiling != 60 || w.APISlots != 1 || w.API {
 		t.Errorf("cache and api defaults: %+v", w.Cache)
 	}
 	if len(c.Lanes) != 1 || c.Lanes[0] != (Lane{"default", 1}) {

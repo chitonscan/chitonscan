@@ -110,9 +110,9 @@ type Worker struct {
 
 	mu         sync.Mutex
 	running    map[queue.JobKey]*jobState
-	heavyN     int // heavy jobs running
-	apiN       int // direct scans this worker is running
-	api        []*apiToken
+	heavyN     int                      // heavy jobs running
+	apiN       int                      // direct scans this worker is running
+	apiRunning map[string]*atomic.Int32 // direct scans running on this worker, by service account; guarded by mu
 	ledger     *scratch.Ledger
 	scratchLow atomic.Bool // the volume's real free space is below the floor
 	spoolOK    atomic.Bool // an unpacker's last call to the spool succeeded

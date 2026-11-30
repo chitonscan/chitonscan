@@ -83,7 +83,7 @@ func Run(args []string, getenv func(string) string, stdin io.Reader, stdout, std
 	fs.IntVar(&o.jobs, "jobs", 2, "files scanned at once")
 	fs.DurationVar(&o.timeout, "timeout", 30*time.Minute, "per-file limit")
 	fs.StringVar(&o.server, "server", getenv("CHITONSCAN_SERVER"), "the worker's address")
-	tokenFile := fs.String("token-file", getenv("CHITONSCAN_TOKEN_FILE"), "file with the token")
+	tokenFile := fs.String("key-file", getenv("CHITONSCAN_KEY_FILE"), "file with the API key")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: chitonscan [options] <path>... | -")
 		fs.PrintDefaults()
@@ -114,20 +114,20 @@ func Run(args []string, getenv func(string) string, stdin io.Reader, stdout, std
 		fmt.Fprintln(stderr, "chitonscan: no server: use --server or CHITONSCAN_SERVER")
 		return ExitError
 	}
-	// The token is never accepted on the command line, because the process list shows it.
+	// The API key is never accepted on the command line, because the process list shows it.
 	switch {
 	case *tokenFile != "":
 		b, err := os.ReadFile(*tokenFile)
 		if err != nil {
-			fmt.Fprintln(stderr, "chitonscan: cannot read the token file:", err)
+			fmt.Fprintln(stderr, "chitonscan: cannot read the key file:", err)
 			return ExitError
 		}
 		o.token = strings.TrimSpace(string(b))
 	default:
-		o.token = strings.TrimSpace(getenv("CHITONSCAN_TOKEN"))
+		o.token = strings.TrimSpace(getenv("CHITONSCAN_KEY"))
 	}
 	if o.token == "" {
-		fmt.Fprintln(stderr, "chitonscan: no token: use --token-file, CHITONSCAN_TOKEN_FILE or CHITONSCAN_TOKEN")
+		fmt.Fprintln(stderr, "chitonscan: no API key: use --key-file, CHITONSCAN_KEY_FILE or CHITONSCAN_KEY")
 		return ExitError
 	}
 	base, err := url.Parse(o.server)
