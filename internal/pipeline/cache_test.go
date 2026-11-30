@@ -257,12 +257,10 @@ func TestCacheDownIsAMiss(t *testing.T) {
 	}
 }
 
-// A job that does not use the cache (a bundle job), or a pipeline with no cache, never touches it.
+// A job that does not use the cache, or a pipeline with no cache, never looks it up.
 func TestCacheOffForAJobWithoutUseCache(t *testing.T) {
 	cf := newCacheFixture(t, []byte("hello"), nil)
-	if res := cf.job(func(j *Job) { j.UseCache = false }); res.Verdict != nil {
-		t.Fatalf("a verdict to keep from a job that does not use the cache: %+v", res.Verdict)
-	}
+	cf.job(func(j *Job) { j.UseCache = false })
 	if len(cf.c.gets) != 0 {
 		t.Fatalf("lookups: %v", cf.c.gets)
 	}

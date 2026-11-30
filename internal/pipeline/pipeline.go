@@ -53,7 +53,8 @@ type Job struct {
 	Name        string // the component's name, the package of a finding
 	Version     string
 	Options     Options
-	// UseCache lets the job look up the verdict cache and return a verdict to keep. A bundle job does neither.
+	// UseCache lets the job look the verdict cache up. Set for a webhook job and a direct scan; an archive handed to an
+	// unpacker was looked up by the worker already.
 	UseCache bool
 	// OnHeaders is called once with the size from the response headers (-1 when
 	// not given), before the body is read. An error from it ends the job and is
@@ -636,7 +637,7 @@ func (r *run) classify(ctx context.Context, reply engine.Reply) Result {
 	}
 	// A clean or infected scan that ran to the end can be reused by a later job. A digest that was never learnt, as
 	// when a streamed walk stopped early, has nothing to be kept under.
-	if r.noCache || !r.job.UseCache || res.SHA256 == "" {
+	if r.noCache || res.SHA256 == "" {
 		return res
 	}
 	res.Verdict = &Verdict{SHA256: res.SHA256, Outcome: res.Outcome, Signature: res.Signature, SigVersion: ver.Signature, At: r.p.now(), Profile: r.profile()}
