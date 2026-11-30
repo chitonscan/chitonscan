@@ -347,7 +347,7 @@ func TestOpenAPIBodies(t *testing.T) {
 			t.Errorf("%s reports the role %v", name, st["role"])
 		}
 		// The sections each role serves are the ones the document makes available to it.
-		for _, section := range []string{"queue"} {
+		for _, section := range []string{"queue", "ingress"} {
 			if _, has := st[section]; has != (name == "ingress") {
 				t.Errorf("%s: section %s present = %v", name, section, has)
 			}

@@ -946,3 +946,80 @@ func TestStatusQueue(t *testing.T) {
 		t.Fatalf("queue = %v", q)
 	}
 }
+
+// The test queue passes the rate calls to the real one.
+func (f *failingQueue) SetIngressRate(ctx context.Context, pod string, perSecond float64) error {
+	return f.Queue.(RateStore).SetIngressRate(ctx, pod, perSecond)
+}
+
+func (f *failingQueue) IngressRates(ctx context.Context) (float64, int, error) {
+	return f.Queue.(RateStore).IngressRates(ctx)
+}
+
+// status reads /status.
+func (r *rig) status() map[string]map[string]float64 {
+	r.t.Helper()
+	mux := http.NewServeMux()
+	r.health.Register(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/status", nil))
+	var st map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		r.t.Fatalf("%v: %s", err, rec.Body.String())
+	}
+	out := map[string]map[string]float64{}
+	for k, v := range st {
+		var m map[string]float64
+		if json.Unmarshal(v, &m) == nil {
+			out[k] = m
+		}
+	}
+	return out
+}
+
+// Every ingress replica records its webhook requests per second over the last 15 seconds, and each reports them all
+// together, with how many replicas reported, on /status for the autoscaler. A replica that stops drops out.
+func TestIngressRequestRate(t *testing.T) {
+	r := newRig(t, nil)
+	r.front.Pod = "in-1"
+	// A second replica on the same Valkey.
+	other := New(Deps{Cfg: r.cfg, Queue: r.q, Sealer: r.sealer, Metrics: obs.New(obs.Options{Role: config.RoleIngress, Version: "test", Lanes: []string{"default", "bulk"}}),
+		Log: obs.NewLogger(&safeBuf{}, slog.LevelDebug, "ingress"), Now: func() time.Time { return r.now }, Pod: "in-2"})
+	ctx := context.Background()
+	if st := r.status(); st["ingress"]["replicas"] != 0 || st["ingress"]["requestsPerSecond"] != 0 {
+		t.Fatalf("before any step: %v", st["ingress"])
+	}
+	// 30 requests to the first, accepted or not; 15 to the second.
+	for i := range 30 {
+		if i%2 == 0 {
+			r.want(r.job(scan(fmt.Sprintf("r%d", i), nil)), 202, "")
+		} else {
+			r.want(r.post(WebhookPath, scan("x", nil), "wrong-secret-wrong-secret-wrong-secret"), 401, "bad signature")
+		}
+	}
+	for range 15 {
+		other.requests.Add(1)
+	}
+	other.Rate(ctx)
+	r.front.Rate(ctx)
+	ing := r.status()["ingress"]
+	if ing["replicas"] != 2 || ing["requestsPerSecond"] != 3 { // (30 + 15) / 15 seconds
+		t.Fatalf("ingress = %v", ing)
+	}
+	// The rate is over three steps: after three more steps with no requests it is 0.
+	for range 3 {
+		r.front.Rate(ctx)
+	}
+	if v, _ := r.admin.Get(ctx, "chiton:ing:in-1").Float64(); v != 0 {
+		t.Fatalf("in-1 after 15 quiet seconds: %v", v)
+	}
+	// A replica that stops drops out when its key expires.
+	if ttl, _ := r.admin.TTL(ctx, "chiton:ing:in-2").Result(); ttl <= 0 || ttl > 30*time.Second {
+		t.Fatalf("lifetime %v", ttl)
+	}
+	r.admin.Del(ctx, "chiton:ing:in-2")
+	r.front.Rate(ctx)
+	if ing := r.status()["ingress"]; ing["replicas"] != 1 {
+		t.Fatalf("after in-2 stopped: %v", ing)
+	}
+}

@@ -12,6 +12,8 @@ import (
 const (
 	PingEvery   = 2 * time.Second
 	SampleEvery = 15 * time.Second
+	// RateEvery is how often a replica records its request rate, over the last three steps (15 seconds), and reads the total.
+	RateEvery = 5 * time.Second
 	// MemoryCeiling is the share of maxmemory above which admission refuses with
 	// 503: the last fifth is kept for running jobs to store their results and finish.
 	MemoryCeiling = 0.8
@@ -25,9 +27,10 @@ const (
 func (f *Front) Run(ctx context.Context) {
 	f.Ping(ctx)
 	f.Sample(ctx)
-	ping, sample := time.NewTicker(PingEvery), time.NewTicker(SampleEvery)
+	ping, sample, rate := time.NewTicker(PingEvery), time.NewTicker(SampleEvery), time.NewTicker(RateEvery)
 	defer ping.Stop()
 	defer sample.Stop()
+	defer rate.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -36,7 +39,29 @@ func (f *Front) Run(ctx context.Context) {
 			f.Ping(ctx)
 		case <-sample.C:
 			f.Sample(ctx)
+		case <-rate.C:
+			f.Rate(ctx)
 		}
+	}
+}
+
+// Rate takes one 5-second step: it records this replica's webhook requests per second over the last 15 seconds under its
+// pod's name, and reads every replica's together for /status, where the autoscaler finds them. A replica that stops
+// drops out of the sum when its key expires. A failed write or read leaves the last total.
+func (f *Front) Rate(ctx context.Context) {
+	rs, ok := f.Queue.(RateStore)
+	if !ok || f.Pod == "" {
+		return
+	}
+	n := f.requests.Load()
+	copy(f.window[1:], f.window[:2])
+	f.window[0], f.lastReqs = n-f.lastReqs, n
+	perSecond := float64(f.window[0]+f.window[1]+f.window[2]) / (3 * RateEvery).Seconds()
+	if err := rs.SetIngressRate(ctx, f.Pod, perSecond); err != nil {
+		return
+	}
+	if total, replicas, err := rs.IngressRates(ctx); err == nil {
+		f.ingStat.Store(&ingStat{perSecond: total, replicas: replicas})
 	}
 }
 

@@ -26,8 +26,10 @@ Lanes with weighted polling (each consumer can have its own lane) and heavy slot
 cannot take every slot of a worker) are built.
 
 Autoscaling is part of the reference deployment ([chitonscan-helm](https://github.com/chitonscan/chitonscan-helm)): a KEDA ScaledObject
-scales the workers on the backlog and an HPA scales ingress. KEDA is required, and nothing else: the scaler reads the queue's
-demand from ingress's own `/status`, so no Prometheus is needed to scale. The Deployments must not set `replicas` once autoscaled, or a GitOps tool
+scales the workers on the backlog and another scales ingress on its request rate. KEDA is required, and nothing else: the scaler
+reads the queue's demand and `ingress.requestsPerSecond` (every ingress replica's webhook requests together, from the rates each
+records in Valkey under `chiton:ing:{pod}` every 5 seconds) from ingress's own `/status`, so neither Prometheus nor metrics-server
+is needed to scale. The Deployments must not set `replicas` once autoscaled, or a GitOps tool
 will fight the autoscaler. What to do when an alert fires is in [docs/runbooks.md](docs/runbooks.md).
 
 An archive over the engine's largest file is not given to the engine and not scanned by the worker that took it. That worker reads its first

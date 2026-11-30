@@ -541,4 +541,14 @@ components:
             oldestWaitSeconds: {type: number, description: The age of the oldest job waiting to be taken.}
             limit: {type: integer, description: The queue limit.}
           additionalProperties: false
+        ingress:
+          description: |
+            Every ingress replica's webhook requests together, from the rates each records in Valkey every 5 seconds. The same
+            whichever ingress pod answers. KEDA scales ingress on requestsPerSecond.
+          type: object
+          required: [replicas, requestsPerSecond]
+          properties:
+            replicas: {type: integer, description: The ingress replicas that recorded a rate in the last 30 seconds.}
+            requestsPerSecond: {type: number, description: Their webhook requests per second over the last 15 seconds, whatever the reply.}
+          additionalProperties: false
       additionalProperties: false

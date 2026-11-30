@@ -150,7 +150,7 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 	)
 	switch cfg.Role {
 	case config.RoleIngress:
-		front := frontdoor.New(frontdoor.Deps{Cfg: cfg, Queue: q, Sealer: sealer, Metrics: metrics, Log: log})
+		front := frontdoor.New(frontdoor.Deps{Cfg: cfg, Queue: q, Sealer: sealer, Metrics: metrics, Log: log, Pod: podName()})
 		front.Register(mux, health)
 		runRole = front.Run
 		onStop = front.Stop
