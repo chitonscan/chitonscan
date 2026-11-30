@@ -100,8 +100,6 @@ type Pipeline struct {
 	// Spool and UQ are an unpacker's: the store its items go to and the queue calls it makes. Both nil on a worker.
 	Spool spool.Store
 	UQ    UnpackQueue
-	// Waivers looks up exceptions for password-protected archives; nil, or Cfg.Waivers off, means none.
-	Waivers WaiverStore
 
 	// The following default to the real ones; tests replace them.
 	Now       func() time.Time
@@ -155,14 +153,8 @@ type run struct {
 	// could not be opened and was scanned as an ordinary entry.
 	rar        bool
 	someNested bool
-	// exception is the exception for these exact bytes and this consumer, when there is a valid one (step 4a); accepted is
-	// set when a password-protected archive was passed on under it.
-	exception *queue.Waiver
-	accepted  bool
-	// src is set when the artefact is walked where it is, and not staged (see stream.go); lateDigest is the digest an
-	// exception was looked up under, which the stream's own is compared with at its end.
-	src        *source
-	lateDigest string
+	// src is set when the artefact is walked where it is, and not staged (see stream.go).
+	src *source
 	// passed is set once Job.OnThreshold has been called, which a second fetch attempt must not repeat.
 	passed bool
 	// abort is the error of Job.OnHeaders, which ends the job without a result.
@@ -246,7 +238,6 @@ func (r *run) run(ctx context.Context) Result {
 	if r.job.OnStaged != nil {
 		r.job.OnStaged()
 	}
-	r.lookupException(ctx)
 	var head [sniffLen]byte
 	n, _ := f.ReadAt(head[:], 0)
 	kind := sniff(head[:n])
@@ -609,13 +600,6 @@ func (r *run) classify(ctx context.Context, reply engine.Reply) Result {
 		res.Scanner = ver.Scanner()
 	}
 	pkg := r.job.Name
-	if reply.Kind == engine.Found && r.exception != nil {
-		if _, enc := engine.Encrypted(reply.Signature); enc {
-			// The engine reported the whole archive, and an approver has accepted these bytes: nothing else of it is claimed.
-			r.accepted = true
-			reply = engine.Reply{Kind: engine.Clean}
-		}
-	}
 	switch {
 	case reply.Kind == engine.Found:
 		if _, enc := engine.Encrypted(reply.Signature); enc {
@@ -650,18 +634,6 @@ func (r *run) classify(ctx context.Context, reply engine.Reply) Result {
 	default:
 		res.Outcome = Clean
 		res.Body = findingsJSON(r.notOpened(), res.Scanner)
-		if r.accepted && r.exception != nil {
-			// Accepted without inspection: clean, with one finding that says so and names the exception. It replaces
-			// the not-opened finding, and is never cached.
-			sev := acceptedSeverity(cfg.OnNotOpened)
-			pk := r.job.Name
-			if r.hitPath != "" {
-				pk = r.hitPath
-			}
-			res.Body = findingsJSON([]finding{{AcceptedID, sev, pk, r.job.Version, "Accepted without inspection: password-protected archive (exception " + r.exception.Ref + ")"}}, res.Scanner)
-			res.Accepted = &Acceptance{Ref: r.exception.Ref, By: r.exception.By}
-			return res
-		}
 	}
 	// A clean or infected scan that ran to the end can be reused by a later job. A digest that was never learnt, as
 	// when a streamed walk stopped early, has nothing to be kept under.

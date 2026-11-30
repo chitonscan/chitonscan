@@ -35,10 +35,7 @@ type Credentials struct {
 	// A bundle job has no artefact and no callback: its credentials are the address of its
 	// bundle, a token for it (in Token) and the bundle's SHA-256.
 	BundleURL string `json:"bundleUrl,omitempty"`
-	// Excepted is set on a bundle of an archive that an approver has accepted (FR-30): a password-protected archive among
-	// its entries is skipped, not reported.
-	Excepted bool   `json:"excepted,omitempty"`
-	SHA256   string `json:"sha256,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
 }
 
 // String and GoString never show the credentials, so a stray %v in a log call

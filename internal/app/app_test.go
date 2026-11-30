@@ -24,7 +24,6 @@ import (
 	"github.com/chitonscan/chitonscan/internal/cache"
 	"github.com/chitonscan/chitonscan/internal/clamd/clamdtest"
 	"github.com/chitonscan/chitonscan/internal/config"
-	"github.com/chitonscan/chitonscan/internal/console"
 	"github.com/chitonscan/chitonscan/internal/engine"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/redis/go-redis/v9"
@@ -62,7 +61,6 @@ type env struct {
 	scanner, sig string
 	mu           sync.Mutex
 	got          []callback
-	identity     console.Identity // the console's identity provider, when a test runs one
 }
 
 func newEnv(t *testing.T) *env {
@@ -229,7 +227,7 @@ func (e *env) start(role string, extra map[string]string) *proc {
 	listening := make(chan net.Addr, 1)
 	go func() {
 		p.done <- Run(ctx, func(k string) string { return vars[k] }, Options{
-			Stdout: p.logs, Dial: e.dial, DialCache: e.dialCache, EngineWait: 3 * time.Second, Identity: e.identity, Listening: func(a net.Addr) { listening <- a },
+			Stdout: p.logs, Dial: e.dial, DialCache: e.dialCache, EngineWait: 3 * time.Second, Listening: func(a net.Addr) { listening <- a },
 		})
 	}()
 	select {

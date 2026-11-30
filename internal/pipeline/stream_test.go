@@ -15,7 +15,6 @@ import (
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
-	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/scratch"
 )
 
@@ -285,41 +284,6 @@ func TestReservationBusyAndNever(t *testing.T) {
 	if m, _ := filepath.Glob(filepath.Join(f.p.Cfg.WorkDir, "*")); len(m) != 0 {
 		t.Fatalf("left behind: %v", m)
 	}
-}
-
-// An archive with an encrypted entry in a stream: its digest is not known, so it is read again to find an exception, and
-// the walk goes on where it is when there is one. Without one it is rejected, with the digest known.
-func TestStreamedArchiveLateException(t *testing.T) {
-	data := tarOf(t, ent{name: "fill", data: filler(20 << 10)}, ent{name: "vendor.zip", data: encZip()}, ent{name: "tail", data: filler(20 << 10)})
-	now := time.Unix(1_700_000_000, 0) // the fixture's clock
-	run := func(t *testing.T, records map[string]queue.Waiver, body []byte) (Result, *fixture) {
-		f, _ := streamFixture(t, func(c *config.Worker) { c.Waivers, c.WaiverMaxDays = true, 30 })
-		f.p.Waivers = &fakeWaivers{records: records}
-		var reads atomic.Int32
-		f.mux.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) { reads.Add(1); _, _ = w.Write(body) })
-		res := f.runJob(Job{Key: "k1", ArtefactURL: f.srv.URL + "/x?token=secret-token", Name: "lodash", Version: "4.17.20", Scope: "entrepot"})
-		if n := reads.Load(); n != 2 {
-			t.Fatalf("the artefact was read %d times, once to walk and once for its digest", n)
-		}
-		return res, f
-	}
-
-	t.Run("excepted", func(t *testing.T) {
-		res, _ := run(t, map[string]queue.Waiver{"entrepot:" + digest(data): grant(now, 7)}, data)
-		wantAccepted(t, res, "lodash!vendor.zip!secret.txt", "SEC-1234")
-	})
-	t.Run("not excepted", func(t *testing.T) {
-		res, _ := run(t, nil, data)
-		wantRejected(t, res, "lodash!vendor.zip!secret.txt")
-		if res.SHA256 != digest(data) {
-			t.Fatalf("a rejected archive has its digest, for the approval console: %q", res.SHA256)
-		}
-	})
-	t.Run("an infection beside it is found", func(t *testing.T) {
-		bad := tarOf(t, ent{name: "fill", data: filler(20 << 10)}, ent{name: "vendor.zip", data: encZip()}, ent{name: "m", data: marker()})
-		res, _ := run(t, map[string]queue.Waiver{"entrepot:" + digest(bad): grant(now, 7)}, bad)
-		wantInfected(t, res, "lodash!m")
-	})
 }
 
 // An artefact of unknown size that is walked as it streams in becomes a heavy job when the bytes read pass the threshold,

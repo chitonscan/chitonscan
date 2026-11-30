@@ -979,7 +979,7 @@ func testLanesIdleWake(e *env) {
 // bundleOf queues bundle n of the archive held by h, and returns the aggregate.
 func (e *env) bundleOf(q queue.Queue, h queue.Hold, parent queue.JobKey, n int) queue.Aggregate {
 	e.t.Helper()
-	a, _, ok, err := q.AdmitBundle(e.ctx, h, parent, n, fmt.Sprintf("sha-%d", n), "tar", false, 1, time.Hour)
+	a, _, ok, err := q.AdmitBundle(e.ctx, h, parent, n, fmt.Sprintf("sha-%d", n), "tar", 1, time.Hour)
 	if err != nil || !ok {
 		e.t.Fatalf("AdmitBundle(%d) = %+v, %v, %v", n, a, ok, err)
 	}
@@ -1000,7 +1000,7 @@ func testBundles(e *env) {
 		}
 	}
 	// Only the archive's holder may queue a bundle.
-	if _, _, ok, err := q.AdmitBundle(e.ctx, queue.Hold{Worker: "w9", Epoch: pt.Hold.Epoch}, arc.Key, 9, "sha-9", "tar", false, 1, time.Hour); err != nil || ok {
+	if _, _, ok, err := q.AdmitBundle(e.ctx, queue.Hold{Worker: "w9", Epoch: pt.Hold.Epoch}, arc.Key, 9, "sha-9", "tar", 1, time.Hour); err != nil || ok {
 		e.t.Fatalf("AdmitBundle by another worker = %v, %v", ok, err)
 	}
 	// Bundles are not counted as waiting: only the other job is.
@@ -1289,7 +1289,7 @@ func testBundleResultsKept(e *env) {
 	}
 	known := func(tr queue.TakeResult, n int, sha string, sig int64, reuse time.Duration) bool {
 		e.t.Helper()
-		_, k, ok, err := q.AdmitBundle(e.ctx, tr.Hold, arc.Key, n, sha, "tar", false, sig, reuse)
+		_, k, ok, err := q.AdmitBundle(e.ctx, tr.Hold, arc.Key, n, sha, "tar", sig, reuse)
 		if err != nil || !ok {
 			e.t.Fatalf("AdmitBundle(%d) = known %v, ok %v, %v", n, k, ok, err)
 		}
@@ -1306,7 +1306,7 @@ func testBundleResultsKept(e *env) {
 			e.t.Fatalf("same signatures, bundle %d: known = %v, want %v", c.n, got, c.want)
 		}
 	}
-	a, k, _, _ := q.AdmitBundle(e.ctx, pt2.Hold, arc.Key, 3, "sha-3", "tar", false, 5, 0)
+	a, k, _, _ := q.AdmitBundle(e.ctx, pt2.Hold, arc.Key, 3, "sha-3", "tar", 5, 0)
 	if !k || !a.Stop || a.First.Outcome != queue.OutcomeRejected || a.First.Entry != 9 {
 		e.t.Fatalf("a known rejection: %+v known=%v", a, k)
 	}
@@ -1325,7 +1325,7 @@ func testBundleResultsKept(e *env) {
 			e.t.Fatalf("newer signatures, bundle %d: known = %v, want %v", c.n, got, c.want)
 		}
 	}
-	a, k, _, _ = q.AdmitBundle(e.ctx, pt4.Hold, arc.Key, 2, "sha-2", "tar", false, 6, time.Hour)
+	a, k, _, _ = q.AdmitBundle(e.ctx, pt4.Hold, arc.Key, 2, "sha-2", "tar", 6, time.Hour)
 	if !k || !a.Stop || a.First.Outcome != queue.OutcomeInfected || a.First.Entry != 7 || a.First.Name != "Sig.One" {
 		e.t.Fatalf("a known detection: %+v known=%v", a, k)
 	}

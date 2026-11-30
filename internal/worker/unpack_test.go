@@ -2,11 +2,8 @@ package worker
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -110,7 +107,7 @@ func (r *rig) startUnpacker(id string, mod func(*config.Worker)) (*Worker, conte
 		mod(&cfg)
 	}
 	met := obs.New(obs.Options{Role: "unpacker"})
-	pl := &pipeline.Pipeline{Cfg: cfg, Fetcher: fetch.NewHTTP(nil, 5*time.Second), Metrics: met, Spool: r.spool, UQ: r.q, Waivers: r.q}
+	pl := &pipeline.Pipeline{Cfg: cfg, Fetcher: fetch.NewHTTP(nil, 5*time.Second), Metrics: met, Spool: r.spool, UQ: r.q}
 	u := New(Deps{
 		Cfg: cfg, ID: id, Version: "test", Queue: r.q, Runner: pipeline.UnpackRunner{Pipeline: pl}, Sealer: r.sealer, Notifier: r.notif, Metrics: met,
 		Log: r.w.Log, Spool: r.spool, Unpacker: true, UnpackQueue: r.q, StatusEvery: time.Hour, PingEvery: 50 * time.Millisecond,
@@ -465,67 +462,6 @@ func TestStopHandsBackAJobStillFetching(t *testing.T) {
 
 // An unpacker that is lost mid-walk does not make its successor scan again what was scanned: the results
 // are kept across attempts, and only the unfinished bundles reach the engine.
-
-// FR-30 through a worker and a real Valkey: a rejected password-protected archive leaves a note for the approval console;
-// once an approver has accepted those bytes for the consumer, the same archive is passed on, logged and counted, and
-// the verdict is not cached.
-func TestWaiverEndToEnd(t *testing.T) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, _ := zw.CreateRaw(&zip.FileHeader{Name: "secret.txt", Method: zip.Store, Flags: 1, CompressedSize64: 4, UncompressedSize64: 4})
-	_, _ = w.Write([]byte("abcd"))
-	_ = zw.Close()
-	data := buf.Bytes()
-	sum := sha256.Sum256(data)
-	digest := hex.EncodeToString(sum[:])
-
-	r := unpackRig(t, map[string][]byte{"/enc": data}, func(c *config.Worker) {
-		c.Waivers, c.WaiverMaxDays = true, 30
-		c.MaxFileBytes = 1 << 20
-		c.StreamWholeMax = 512 << 10
-	})
-	r.w.Runner.(*pipeline.Pipeline).Waivers = r.q
-	r.start()
-	ctx := context.Background()
-
-	j := r.admitArchive("first", "/enc")
-	eventually(t, "the rejection", 20*time.Second, func() bool { return r.done_(j) == "rejected" })
-	note, err := r.admin.HGetAll(ctx, "chitonr:c:"+digest).Result()
-	if err != nil || note["name"] != "pkg" || note["repository"] != "repo" || note["version"] != "1.0" || note["seen"] != "1" || note["at"] == "" {
-		t.Fatalf("the rejection record: %v, %v", note, err)
-	}
-	if ttl, _ := r.admin.PTTL(ctx, "chitonr:c:"+digest).Result(); ttl < 13*24*time.Hour || ttl > 14*24*time.Hour {
-		t.Fatalf("the record's lifetime is %s", ttl)
-	}
-	if cb := r.notif.calls(); len(cb) != 1 || !strings.Contains(cb[0].body, "ChitonScan.EncryptedArchive\"") {
-		t.Fatalf("callbacks = %+v", cb)
-	}
-
-	// An approver accepts these bytes for this consumer, as the console would write it.
-	now := time.Now()
-	err = r.admin.HSet(ctx, "chitonw:c:"+digest, "ref", "SEC-9", "reason", "a vendor", "ack", "v1", "by", "approver@example.com",
-		"at", now.Unix(), "expires", now.Add(48*time.Hour).Unix()).Err()
-	if err != nil {
-		t.Fatal(err)
-	}
-	k := r.admitArchive("second", "/enc")
-	eventually(t, "the acceptance", 20*time.Second, func() bool { return r.done_(k) == "clean" })
-	cb := r.notif.calls()
-	if len(cb) != 2 || !strings.Contains(cb[1].body, `"vulnId":"ChitonScan.EncryptedArchiveAccepted"`) || !strings.Contains(cb[1].body, "exception SEC-9") {
-		t.Fatalf("callbacks = %+v", cb)
-	}
-	if v := testutil.ToFloat64(r.w.Metrics.WaiversUsed.WithLabelValues("c")); v != 1 {
-		t.Fatalf("waivers_used = %v", v)
-	}
-	logs := r.logs.String()
-	if !strings.Contains(logs, `"event":"waiver.used"`) || !strings.Contains(logs, "SEC-9") || strings.Contains(logs, "a vendor") || strings.Contains(logs, "secret.txt") {
-		t.Fatalf("logs:\n%s", logs)
-	}
-	// A rejection that is accepted afterwards leaves its note to expire: nothing refreshes it.
-	if n, _ := r.admin.HGet(ctx, "chitonr:c:"+digest, "seen").Result(); n != "1" {
-		t.Fatalf("seen = %q", n)
-	}
-}
 
 // slowWorker makes the rig's scans take a while, so that an archive is still being scanned when a test stops the unpacker, and counts them.
 func (r *rig) slowWorker(delay time.Duration) *flaky {

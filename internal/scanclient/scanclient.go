@@ -467,9 +467,6 @@ func (c *client) judge(path string, r Result) verdict {
 		return verdict{line: fmt.Sprintf("%s: unsupported by the server ERROR", path), kind: "error", engine: r.ScannerVersion}
 	}
 	// Clean, possibly with a note.
-	if f := first("ChitonScan.EncryptedArchiveAccepted"); f != nil {
-		return verdict{line: fmt.Sprintf("%s: OK (%s)", path, strings.TrimPrefix(f.Title, "Accepted without inspection: ")), kind: "ok", engine: r.ScannerVersion}
-	}
 	if f := first("ChitonScan.ContentNotOpened"); f != nil {
 		what := notOpenedWhat(f.Title)
 		if f.Severity == "critical" { // the server's not-opened policy is fail

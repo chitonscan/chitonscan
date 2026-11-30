@@ -39,7 +39,6 @@ type loopQueue struct {
 	published []int
 	held      bool // the archive is no longer held: State says so
 	delay     time.Duration
-	excepted  bool // the last bundle was queued as excepted
 
 	limit    int64
 	reserved map[queue.JobKey]int64
@@ -75,7 +74,7 @@ func (q *loopQueue) merge(r queue.BundleResult) {
 	}
 }
 
-func (q *loopQueue) AdmitBundle(ctx context.Context, h queue.Hold, parent queue.JobKey, n int, sum, form string, excepted bool, _ int64, _ time.Duration) (queue.Aggregate, bool, bool, error) {
+func (q *loopQueue) AdmitBundle(ctx context.Context, h queue.Hold, parent queue.JobKey, n int, sum, form string, _ int64, _ time.Duration) (queue.Aggregate, bool, bool, error) {
 	// What a worker would be given: the item, whose digest is the one sent, which for a tar has members named e<number> and nothing else.
 	name := fmt.Sprintf("%s/%d/%d", parent, h.Epoch, n)
 	if form == FormChunk {
@@ -107,7 +106,7 @@ func (q *loopQueue) AdmitBundle(ctx context.Context, h queue.Hold, parent queue.
 		return q.agg, false, false, nil
 	}
 	q.agg.Queued++
-	q.sums[n], q.forms[n], q.excepted = sum, form, excepted
+	q.sums[n], q.forms[n] = sum, form
 	q.published = append(q.published, n)
 	q.wg.Add(1)
 	go func() {
@@ -118,7 +117,7 @@ func (q *loopQueue) AdmitBundle(ctx context.Context, h queue.Hold, parent queue.
 		if err != nil {
 			res = queue.BundleResult{Outcome: queue.OutcomeFailed, Name: "bundle gone"} // the archive ended and took its items away
 		} else {
-			res, _ = q.scan.ScanBundle(ctx, rc, form, n, excepted)
+			res, _ = q.scan.ScanBundle(ctx, rc, form, n)
 			_ = rc.Close()
 		}
 		q.mu.Lock()
@@ -220,7 +219,7 @@ func unpackFixture(t *testing.T, mod func(*config.Worker)) (*fixture, *loopQueue
 	store := spool.NewMemory()
 	q := newLoopQueue(t, f.p, store)
 	f.up = &Pipeline{Cfg: f.p.Cfg, Fetcher: f.p.Fetcher, Metrics: f.p.Metrics, Now: f.p.Now, Sleep: f.p.Sleep, Cache: f.p.Cache,
-		Waivers: f.p.Waivers, Spool: store, UQ: q}
+		Spool: store, UQ: q}
 	return f, q
 }
 
@@ -228,7 +227,6 @@ func unpackFixture(t *testing.T, mod func(*config.Worker)) (*fixture, *loopQueue
 func (f *fixture) unpackJob(path string, data []byte, q *loopQueue) Result {
 	f.t.Helper()
 	f.serveSized(path, data)
-	f.up.Waivers = f.p.Waivers
 	f.up.Cache = f.p.Cache
 	res, err := f.up.RunUnpack(context.Background(), Job{Key: "k1", ArtefactURL: f.srv.URL + path + "?token=secret-token", Name: "lodash", Version: "4.17.20",
 		Scope: "entrepot", Hold: queue.Hold{Worker: "u1", Epoch: 1}})
@@ -494,47 +492,25 @@ func TestUnpackNestedZip(t *testing.T) {
 	}
 }
 
-// With exceptions on, an archive is staged so that its digest is known before the walk, and it is walked as excepted from the
-// start if an approver accepted exactly these bytes, which its bundles carry.
-func TestUnpackExceptedFromTheStart(t *testing.T) {
-	data := tarOf(t, ent{name: "fill", data: filler(20 << 10)}, ent{name: "vendor.zip", data: encZip()}, ent{name: "tail", data: filler(3 << 10)})
-	now := time.Unix(1_700_000_000, 0)
-	f, q := unpackFixture(t, func(c *config.Worker) { c.Waivers, c.WaiverMaxDays = true, 30 })
-	f.p.Waivers = &fakeWaivers{records: map[string]queue.Waiver{"entrepot:" + digest(data): grant(now, 7)}}
-	res := f.unpackJob("/x", data, q)
-	wantAccepted(t, res, "lodash!vendor.zip!secret.txt", "SEC-1234")
-	if !q.excepted {
-		t.Fatal("the bundles were not queued as excepted")
-	}
-	// Without a record it is rejected at the encrypted entry, with the digest known.
-	f2, q2 := unpackFixture(t, func(c *config.Worker) { c.Waivers, c.WaiverMaxDays = true, 30 })
-	f2.p.Waivers = &fakeWaivers{}
-	res = f2.unpackJob("/x", data, q2)
-	wantRejected(t, res, "lodash!vendor.zip!secret.txt")
-	if res.SHA256 != digest(data) {
-		t.Fatalf("a rejected archive has its digest, for the approval console: %q", res.SHA256)
-	}
-}
-
 // A bundle whose item is scanned on a worker sees the form: a chunk is one scan, with its result named by -(n+1).
 func TestScanBundleForms(t *testing.T) {
 	f := archiveFixture(t, nil)
-	res, err := f.p.ScanBundle(context.Background(), strings.NewReader(string(append(filler(100), clamdMarker()...))), FormChunk, 4, false)
+	res, err := f.p.ScanBundle(context.Background(), strings.NewReader(string(append(filler(100), clamdMarker()...))), FormChunk, 4)
 	if err != nil || res.Outcome != queue.OutcomeInfected || res.Entry != -5 {
 		t.Fatalf("%+v %v", res, err)
 	}
-	res, err = f.p.ScanBundle(context.Background(), strings.NewReader(string(filler(100))), FormChunk, 4, false)
+	res, err = f.p.ScanBundle(context.Background(), strings.NewReader(string(filler(100))), FormChunk, 4)
 	if err != nil || res.Outcome != queue.OutcomeClean {
 		t.Fatalf("%+v %v", res, err)
 	}
 	// A tar names its entries.
 	data := tarOfMembers(t, map[string][]byte{"e7": marker()})
-	res, err = f.p.ScanBundle(context.Background(), strings.NewReader(string(data)), FormTar, 0, false)
+	res, err = f.p.ScanBundle(context.Background(), strings.NewReader(string(data)), FormTar, 0)
 	if err != nil || res.Outcome != queue.OutcomeInfected || res.Entry != 7 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	// A damaged tar fails and is not clean.
-	res, _ = f.p.ScanBundle(context.Background(), strings.NewReader("not a tar"), FormTar, 0, false)
+	res, _ = f.p.ScanBundle(context.Background(), strings.NewReader("not a tar"), FormTar, 0)
 	if res.Outcome != queue.OutcomeFailed {
 		t.Fatalf("%+v", res)
 	}

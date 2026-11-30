@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
-	"strings"
 	"time"
 
 	"github.com/chitonscan/chitonscan/internal/spool"
@@ -114,12 +113,6 @@ var workerRules = []rule{
 		}
 		return ""
 	}},
-	{24, func(c *Config) string {
-		if d := c.Worker.WaiverMaxDays; d < 1 || d > 365 {
-			return fmt.Sprintf("CHITOND_WAIVER_MAX_DAYS must be 1 to 365, not %d", d)
-		}
-		return ""
-	}},
 	{23, func(c *Config) string {
 		if w := c.Worker; w.MaxLost < w.MaxAttempts {
 			return "CHITOND_MAX_LOST must be at least CHITOND_MAX_ATTEMPTS"
@@ -213,12 +206,6 @@ var unpackerRules = []rule{
 	{23, func(c *Config) string {
 		if w := c.Worker; w.MaxLost < w.MaxAttempts {
 			return "CHITOND_MAX_LOST must be at least CHITOND_MAX_ATTEMPTS"
-		}
-		return ""
-	}},
-	{24, func(c *Config) string {
-		if d := c.Worker.WaiverMaxDays; d < 1 || d > 365 {
-			return fmt.Sprintf("CHITOND_WAIVER_MAX_DAYS must be 1 to 365, not %d", d)
 		}
 		return ""
 	}},
@@ -317,29 +304,4 @@ func ApplyMemoryLimit(limit int64) {
 	if limit > 0 && os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(limit)
 	}
-}
-
-// consoleRules are the start-up rules of the approval console.
-var consoleRules = []rule{
-	{24, func(c *Config) string {
-		if d := c.Console.WaiverMaxDays; d < 1 || d > 365 {
-			return fmt.Sprintf("CHITOND_WAIVER_MAX_DAYS must be 1 to 365, not %d", d)
-		}
-		return ""
-	}},
-	{25, func(c *Config) string {
-		k := c.Console
-		switch {
-		case !k.Waivers:
-			return "CHITOND_WAIVERS must be true for the console to start"
-		case !strings.HasSuffix(k.OIDCRedirectURL, "/auth/callback"):
-			return "CHITOND_OIDC_REDIRECT_URL must end /auth/callback"
-		case k.FreshAuth > k.Session || k.FreshAuth <= 0 || k.Session <= 0:
-			return "CHITOND_CONSOLE_FRESH_AUTH must be positive and at most CHITOND_CONSOLE_SESSION"
-		}
-		if b, err := os.ReadFile(k.SessionKeyFile); err != nil || len(strings.TrimRight(string(b), "\r\n")) < 32 {
-			return "CHITOND_SESSION_KEY_FILE must hold a key of at least 32 bytes"
-		}
-		return ""
-	}},
 }

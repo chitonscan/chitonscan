@@ -2,12 +2,10 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -19,7 +17,6 @@ import (
 	"time"
 
 	"github.com/chitonscan/chitonscan/internal/clamd/clamdtest"
-	"github.com/chitonscan/chitonscan/internal/console"
 	"github.com/chitonscan/chitonscan/internal/frontdoor"
 	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/scanclient"
@@ -144,9 +141,6 @@ func TestOpenAPIRoutes(t *testing.T) {
 	d := loadAPI(t)
 	want := append([]string{frontdoor.WebhookRoute}, obs.Routes...)
 	want = append(want, worker.APIRoutes...)
-	for _, r := range console.Routes {
-		want = append(want, strings.Replace(r, "/{$}", "/", 1))
-	}
 	sort.Strings(want)
 	if got := d.routes(); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("the document lists %v, the code serves %v", got, want)
@@ -359,67 +353,6 @@ func TestOpenAPIBodies(t *testing.T) {
 			}
 		}
 	}
-}
-
-type noIdentity struct{}
-
-func (noIdentity) AuthURL(state, _, _ string, _ bool) string {
-	return "https://idp.example/auth?state=" + state
-}
-func (noIdentity) Exchange(context.Context, string, string, string) (console.Claims, error) {
-	return nil, errors.New("no")
-}
-
-// The console answers with the status codes its document lists, and its status is the document's.
-func TestOpenAPIConsole(t *testing.T) {
-	d := loadAPI(t)
-	e := newEnv(t)
-	e.identity = noIdentity{}
-	vars := map[string]string{
-		"CHITOND_WAIVERS": "true", "CHITOND_OIDC_ISSUER": "https://idp.example", "CHITOND_OIDC_CLIENT_ID": "console",
-		"CHITOND_OIDC_CLIENT_SECRET_FILE": e.file("oidc-secret", "secret"), "CHITOND_OIDC_REDIRECT_URL": "https://console.example/auth/callback",
-		"CHITOND_APPROVER_VALUE": "approvers", "CHITOND_SESSION_KEY_FILE": e.file("session-key", strings.Repeat("k", 32)),
-	}
-	con := e.start("console", vars)
-	eventually(t, "ready", 10*time.Second, func() bool { c, _ := con.get("/readyz"); return c == 200 })
-
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	do := func(method, path string) int {
-		req, _ := http.NewRequest(method, "http://"+con.addr+path, strings.NewReader(""))
-		if method == "POST" {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		return resp.StatusCode
-	}
-	// An anonymous caller: every page sends it to sign in, a change is refused, and a callback that was not started here is a 400.
-	for _, tc := range []struct{ method, route, path string }{
-		{"GET", "/", "/"}, {"GET", "/static/console.css", "/static/console.css"}, {"GET", "/auth/login", "/auth/login"},
-		{"GET", "/auth/callback", "/auth/callback?code=x&state=y"}, {"POST", "/auth/logout", "/auth/logout"},
-		{"GET", "/rejected", "/rejected"}, {"GET", "/rejected/{scope}/{sha}", "/rejected/entrepot/" + strings.Repeat("a", 64)},
-		{"GET", "/exceptions", "/exceptions"}, {"POST", "/exceptions", "/exceptions"},
-		{"GET", "/exceptions/revoke", "/exceptions/revoke?scope=entrepot&sha=" + strings.Repeat("a", 64)}, {"POST", "/exceptions/revoke", "/exceptions/revoke"},
-		{"GET", "/audit", "/audit"},
-	} {
-		code := strconv.Itoa(do(tc.method, tc.path))
-		ok := false
-		for _, c := range d.codes(tc.method, tc.route) {
-			ok = ok || c == code
-		}
-		if !ok {
-			t.Errorf("%s %s answered %s, which the document does not list (%v)", tc.method, tc.route, code, d.codes(tc.method, tc.route))
-		}
-	}
-	code, body := con.get("/status")
-	if code != 200 {
-		t.Fatalf("/status: %d", code)
-	}
-	d.check(t, "Status", body)
 }
 
 // The direct scan API answers with the status codes and bodies its document lists.

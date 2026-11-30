@@ -1,6 +1,0 @@
-{{template "head" .}}<h1>Exceptions</h1>
-{{if .Rows}}<table><tr><th>Consumer</th><th>Digest</th><th>Reference</th><th>Reason</th><th>Granted by</th><th>Granted</th><th>Ends</th><th></th></tr>
-{{range .Rows}}<tr><td>{{.Scope}}</td><td class="mono">{{.SHA256}}</td><td>{{.Ref}}</td><td>{{.Reason}}</td><td>{{.By}}</td><td>{{ts .At}}</td><td>{{ts .Expires}}</td>
-<td><a href="/exceptions/revoke?scope={{.Scope}}&amp;sha={{.SHA256}}">Revoke</a></td></tr>{{end}}</table>
-{{else}}<p>There are no exceptions.</p>{{end}}
-{{template "foot" .}}

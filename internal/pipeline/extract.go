@@ -145,43 +145,13 @@ type walker struct {
 
 	// u is set in unpack mode: entries go to bundles instead of to the engine.
 	u *unpacker
-
-	// excepted is set when an approver has accepted these bytes (step 4a): an encrypted entry is then skipped, and the
-	// first one's path remembered, instead of ending the scan as a rejection.
-	excepted  bool
-	encrypted bool
-	encPath   string
-	// late, when set, is asked at the first encrypted entry whether these bytes are excepted, because the digest of an
-	// artefact that streams in is not known until it has been read; once asked, it is not asked again.
-	late  func(ctx context.Context) bool
-	asked bool
-	// onExcepted is told when the answer was yes, so that the bundles to come are scanned as excepted.
-	onExcepted func()
 }
 
-// firstEncrypted is whether an encrypted entry may be skipped: the job is excepted, or it is found to be at the first one.
-func (w *walker) firstEncrypted(ctx context.Context) bool {
-	if w.excepted {
-		return true
-	}
-	if w.late == nil || w.asked {
-		return false
-	}
-	w.asked = true
-	if w.late(ctx) {
-		w.excepted = true
-		if w.onExcepted != nil {
-			w.onExcepted()
-		}
-	}
-	return w.excepted
-}
-
-// skipEncrypted notes an encrypted entry that the exception lets the scan go past.
-func (w *walker) skipEncrypted(path string) {
-	if !w.encrypted {
-		w.encrypted, w.encPath = true, path
-	}
+// encrypted is the encrypted-entry decision (scan pipeline, step 4a): every encrypted entry the walk meets, inline, in
+// an unpacker or in a bundle, comes here. In this version it always rejects, so the walk stops at the first one, before
+// anything in it is expanded. A later version that handles password-protected archives changes only this.
+func (w *walker) encrypted(path string) error {
+	return rejectErr{path: path}
 }
 
 var chunkBuffers sync.Pool
@@ -208,10 +178,7 @@ func (w *walker) release() {
 // scanArchive extracts and scans the staged artefact. The reply is Clean, a detection with the path
 // of the entry in r.hitPath, or a limit pseudo-signature when a budget ended the walk.
 func (r *run) scanArchive(ctx context.Context, src walkSrc) (engine.Reply, error) {
-	w := &walker{r: r, cfg: r.p.Cfg, excepted: r.exception != nil}
-	if r.src != nil {
-		w.late = r.lateException
-	}
+	w := &walker{r: r, cfg: r.p.Cfg}
 	defer w.release()
 	h, err := src.walk(ctx, w, r.job.Name)
 	r.res.Chunks = w.chunks
@@ -241,15 +208,8 @@ func (r *run) scanArchive(ctx context.Context, src walkSrc) (engine.Reply, error
 			r.hitPath = h.path
 		}
 		return h.reply, nil
-	case w.encrypted && w.unread:
-		r.accepted, r.hitPath = true, w.encPath
-		return limitReply(limFormat), nil
 	case w.unread:
 		return limitReply(limFormat), nil
-	}
-	if w.encrypted { // accepted on record: what was found is a clean scan of the rest, and the finding says so
-		r.accepted, r.hitPath = true, w.encPath
-		r.noCache = true
 	}
 	return engine.Reply{Kind: engine.Clean}, nil
 }
@@ -340,20 +300,12 @@ func (w *walker) zip(ctx context.Context, ra io.ReaderAt, size int64, path strin
 		return nil, limitErr{limFormat}
 	}
 	// A password-protected archive is rejected at its first encrypted entry, before anything in it is expanded.
-	encrypted := map[*zip.File]bool{}
 	for _, f := range zr.File {
 		if f.Flags&1 != 0 || f.Method == 99 {
-			if !w.firstEncrypted(ctx) {
-				return nil, rejectErr{path: joinPath(path, f.Name)}
-			}
-			w.skipEncrypted(joinPath(path, f.Name)) // accepted on record: the rest is scanned
-			encrypted[f] = true
+			return nil, w.encrypted(joinPath(path, f.Name))
 		}
 	}
 	for _, f := range zr.File {
-		if encrypted[f] {
-			continue
-		}
 		if err := w.tick(ctx); err != nil {
 			return nil, err
 		}
@@ -549,10 +501,6 @@ func (w *walker) result(ctx context.Context, reply engine.Reply, err error, path
 		return nil, w.engineFailure(ctx, err)
 	}
 	if reply.Kind == engine.Clean {
-		return nil, nil
-	}
-	if _, enc := engine.Encrypted(reply.Signature); enc && w.excepted {
-		w.skipEncrypted(path) // an encrypted archive among the entries, accepted on record: the rest is scanned
 		return nil, nil
 	}
 	return &hit{reply: reply, path: path}, nil

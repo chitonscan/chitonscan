@@ -152,15 +152,6 @@ using the disk (leftover `job-*`, `bundle-*` and `unpack-*` files are removed at
 volume's real limit. When every worker has been scratch-low for 30 seconds ingress answers new jobs 503 `busy` (`admissions_total{result="scratch"}`) until one recovers; a
 repeat of a job already queued still gets 202. Grow the volume, lower `CHITOND_SLOTS` or `CHITOND_MAX_TOTAL_BYTES`, or add workers.
 
-### An approver cannot sign in to the console, or a grant has no effect
-
-The console (`CHITOND_ROLE=console`) is ready only while Valkey answers and the identity provider's configuration was loaded at start; the
-pod does not start if the provider cannot be reached. A person who signs in but gets "You are not an approver" does not have the claim
-`CHITOND_APPROVER_CLAIM` holding `CHITOND_APPROVER_VALUE` in their identity token: check what the provider releases (some need a scope or a client mapping
-for groups), and `console.not_approver` in the console's log. A grant that a worker does not honour: the record needs `ack` (the console writes it), must not
-have expired, must last no longer than the worker's `CHITOND_WAIVER_MAX_DAYS`, and the workers' `CHITOND_WAIVERS` must be on. The exception is for the exact digest and consumer on the
-rejection page; a different file, a new build of the same package, is a different archive. Every grant and revocation is in the console's audit page.
-
 ### ChitonavScanLimitExceeded (info)
 
 Some artefacts were not fully scanned because the engine hit a limit. They are reported by the operator's policy (`warn`,

@@ -24,7 +24,7 @@ import (
 
 // BundleScanner scans a bundle as it streams in. The pipeline is one.
 type BundleScanner interface {
-	ScanBundle(ctx context.Context, r io.Reader, form string, seq int, excepted bool) (queue.BundleResult, error)
+	ScanBundle(ctx context.Context, r io.Reader, form string, seq int) (queue.BundleResult, error)
 }
 
 // errBundleChecksum is a bundle that is not the bytes the unpacker said it wrote.
@@ -96,7 +96,7 @@ func (w *Worker) runBundle(js *jobState, sctx context.Context, rec queue.Job, ho
 		// with nothing from them. A mismatch discards everything found in those bytes.
 		bstream := &bundleStream{r: io.LimitReader(body, w.Cfg.MaxTotalBytes+1), h: sha256.New()}
 		var serr error
-		res, serr = bs.ScanBundle(sctx, bstream, rec.Form, int(rec.Seq), rec.Excepted)
+		res, serr = bs.ScanBundle(sctx, bstream, rec.Form, int(rec.Seq))
 		if serr == nil && bstream.err == nil {
 			_, _ = io.Copy(io.Discard, bstream) // what the scan left unread: the tar's end, or what follows a detection
 		}

@@ -21,9 +21,6 @@ const (
 	// RoleUnpacker reads archives that workers hand over and writes their entries to the spool, where any worker scans them.
 	// It has no engine and no scratch disk.
 	RoleUnpacker = "unpacker"
-	// RoleConsole is the approval console: a web interface where a privileged approver accepts one
-	// password-protected archive on record (FR-30).
-	RoleConsole = "console"
 )
 
 // Policies and modes.
@@ -149,33 +146,12 @@ type Worker struct {
 	CallbackAttempts int
 	CallbackTimeout  time.Duration
 
-	// Waivers turns on the lookup of exceptions for password-protected archives, and the rejection records the
-	// console lists. WaiverMaxDays is the longest an exception may last, from when it was granted.
-	Waivers       bool
-	WaiverMaxDays int
-
 	Cache Cache
 
 	APITokensFile string
 	APIResultTTL  time.Duration
 	APISlots      int
 	APISyncMax    int64
-}
-
-// Console holds the settings of the approval console role.
-type Console struct {
-	OIDCIssuer           string
-	OIDCClientID         string
-	OIDCClientSecretFile string
-	OIDCRedirectURL      string
-	ApproverClaim        string
-	ApproverValue        string
-	ApproverNameClaim    string
-	SessionKeyFile       string
-	Session              time.Duration
-	FreshAuth            time.Duration
-	Waivers              bool
-	WaiverMaxDays        int
 }
 
 // Cache holds the verdict cache settings.
@@ -205,7 +181,6 @@ type Config struct {
 
 	Ingress Ingress // set when Role is ingress
 	Worker  Worker  // set when Role is worker
-	Console Console // set when Role is console
 }
 
 // OpenDestinations reports whether no allowed hosts are set, in which case a
@@ -372,18 +347,13 @@ func (l *loader) valkey(prefix, defUser string, required bool) Valkey {
 func Load(get func(string) string) (*Config, error) {
 	l := &loader{get: get}
 	c := &Config{
-		Role:     l.oneOf("CHITOND_ROLE", "", RoleIngress, RoleWorker, RoleUnpacker, RoleConsole),
+		Role:     l.oneOf("CHITOND_ROLE", "", RoleIngress, RoleWorker, RoleUnpacker),
 		Listen:   l.str("CHITOND_LISTEN", ":8080"),
 		LogLevel: l.oneOf("CHITOND_LOG_LEVEL", "info", "debug", "info", "warn", "error"),
 	}
-	if c.Role == RoleConsole {
-		// The console has its own account and seals and opens nothing: it never sees a job.
-		c.Valkey = l.valkey("CHITOND_VALKEY", "chitonscan-console", true)
-	} else {
-		c.Valkey = l.valkey("CHITOND_VALKEY", "chitonscan", true)
-		c.SealKeysFile = l.required("CHITOND_SEAL_KEYS_FILE")
-		l.file("CHITOND_SEAL_KEYS_FILE", c.SealKeysFile)
-	}
+	c.Valkey = l.valkey("CHITOND_VALKEY", "chitonscan", true)
+	c.SealKeysFile = l.required("CHITOND_SEAL_KEYS_FILE")
+	l.file("CHITOND_SEAL_KEYS_FILE", c.SealKeysFile)
 	c.Lanes = l.lanes(l.str("CHITOND_LANES", "default:1"))
 	c.DenyNets = l.denyNets()
 	c.AllowedHosts = l.allowedHosts()
@@ -396,12 +366,10 @@ func Load(get func(string) string) (*Config, error) {
 	case RoleWorker:
 		c.Worker = l.worker()
 	case RoleUnpacker:
-		// An unpacker reads the settings of a worker that it uses (fetching, archives, chunks, the verdict cache, exceptions),
+		// An unpacker reads the settings of a worker that it uses (fetching, archives, chunks, the verdict cache),
 		// and the spool's, and has no engine and no scratch volume: the settings it does not use are read and ignored.
 		c.Worker = l.worker()
 		c.Worker.SpoolLimit = l.size("CHITOND_SPOOL_LIMIT", 0)
-	case RoleConsole:
-		c.Console = l.console()
 	}
 	if l.err != nil {
 		return nil, l.err
@@ -466,26 +434,6 @@ func (l *loader) denyNets() []*net.IPNet {
 		nets = append(nets, n)
 	}
 	return nets
-}
-
-func (l *loader) console() Console {
-	k := Console{
-		OIDCIssuer:           l.required("CHITOND_OIDC_ISSUER"),
-		OIDCClientID:         l.required("CHITOND_OIDC_CLIENT_ID"),
-		OIDCClientSecretFile: l.required("CHITOND_OIDC_CLIENT_SECRET_FILE"),
-		OIDCRedirectURL:      l.required("CHITOND_OIDC_REDIRECT_URL"),
-		ApproverClaim:        l.str("CHITOND_APPROVER_CLAIM", "groups"),
-		ApproverValue:        l.required("CHITOND_APPROVER_VALUE"),
-		ApproverNameClaim:    l.str("CHITOND_APPROVER_NAME_CLAIM", "email"),
-		SessionKeyFile:       l.required("CHITOND_SESSION_KEY_FILE"),
-		Session:              l.duration("CHITOND_CONSOLE_SESSION", 30*time.Minute),
-		FreshAuth:            l.duration("CHITOND_CONSOLE_FRESH_AUTH", 5*time.Minute),
-		Waivers:              l.boolean("CHITOND_WAIVERS", false),
-		WaiverMaxDays:        l.integer("CHITOND_WAIVER_MAX_DAYS", 30),
-	}
-	l.file("CHITOND_OIDC_CLIENT_SECRET_FILE", k.OIDCClientSecretFile)
-	l.file("CHITOND_SESSION_KEY_FILE", k.SessionKeyFile)
-	return k
 }
 
 func (l *loader) ingress(c *Config) Ingress {
@@ -565,8 +513,6 @@ func (l *loader) worker() Worker {
 		HeavySlots:     l.integer("CHITOND_HEAVY_SLOTS", 1),
 		HeavyThreshold: l.size("CHITOND_HEAVY_THRESHOLD", 1<<30),
 		HeavyDefer:     l.duration("CHITOND_HEAVY_DEFER", 30*time.Second),
-		Waivers:        l.boolean("CHITOND_WAIVERS", false),
-		WaiverMaxDays:  l.integer("CHITOND_WAIVER_MAX_DAYS", 30),
 		BundleBytes:    l.size("CHITOND_BUNDLE_BYTES", 256<<20),
 		BundleEntries:  l.integer("CHITOND_BUNDLE_ENTRIES", 2000),
 		BundleTimeout:  l.duration("CHITOND_BUNDLE_TIMEOUT", 30*time.Minute),
@@ -641,9 +587,6 @@ func (c *Config) validate() error {
 	}
 	if c.Role == RoleUnpacker {
 		rules = append(rules, unpackerRules...)
-	}
-	if c.Role == RoleConsole {
-		rules = append(rules, consoleRules...)
 	}
 	for _, r := range rules {
 		if msg := r.check(c); msg != "" {

@@ -25,7 +25,7 @@ import (
 
 // UnpackQueue is what an unpacker needs of the queue: its bundles and aggregate, and the spool ledger.
 type UnpackQueue interface {
-	AdmitBundle(ctx context.Context, h queue.Hold, parent queue.JobKey, n int, sum, form string, excepted bool, sigVer int64, cleanReuse time.Duration) (a queue.Aggregate, known, ok bool, err error)
+	AdmitBundle(ctx context.Context, h queue.Hold, parent queue.JobKey, n int, sum, form string, sigVer int64, cleanReuse time.Duration) (a queue.Aggregate, known, ok bool, err error)
 	UnpackState(ctx context.Context, h queue.Hold, parent queue.JobKey, walked, stop bool, own *queue.BundleResult) (a queue.Aggregate, ok bool, err error)
 	Present(ctx context.Context, keys []queue.JobKey) ([]bool, error)
 	SpoolReserve(ctx context.Context, h queue.Hold, key queue.JobKey, bytes int64) (bool, error)
@@ -123,8 +123,6 @@ type unpacker struct {
 	hold   queue.Hold
 	key    queue.JobKey
 	prefix string
-	// excepted is whether an approver accepted these exact bytes: its bundles skip what is password-protected.
-	excepted bool
 
 	// The ledger. min is the least the archive reserved, staged what a staged copy of the archive and any nested zip take, and grown
 	// what it has taken beyond both for items; alive is the bytes of items written and not yet deleted, the one being written
@@ -428,7 +426,7 @@ func (u *unpacker) closeCur(ctx context.Context) error {
 
 // publish queues the bundle job for a written item, or, when an earlier attempt already scanned this very item, drops it.
 func (u *unpacker) publish(ctx context.Context, it *item, form, sum string) error {
-	agg, known, ok, err := u.q.AdmitBundle(ctx, u.hold, u.key, it.n, sum, form, u.excepted, 0, u.p.Cfg.Cache.CleanReuse)
+	agg, known, ok, err := u.q.AdmitBundle(ctx, u.hold, u.key, it.n, sum, form, 0, u.p.Cfg.Cache.CleanReuse)
 	if err != nil {
 		return errQueue
 	}
@@ -571,9 +569,6 @@ func (u *unpacker) reasons() []string {
 	if u.w.nested {
 		rs = append(rs, "archives")
 	}
-	if u.w.encrypted { // an encrypted entry was skipped, on record
-		rs = append(rs, "encrypted")
-	}
 	return rs
 }
 
@@ -651,12 +646,12 @@ func (r *spoolReaderAt) ReadAt(p []byte, off int64) (int, error) {
 // e<entry number>, are scanned in turn, whole up to the whole-entry limit; a chunk is scanned whole. It returns the worst result:
 // infected, then rejected, then failed, then limit, then clean, the lowest entry number first, and stops at the first detection.
 // A chunk's result names its entry as -(seq+1), which the unpacker turns back into the entry's path.
-func (p *Pipeline) ScanBundle(ctx context.Context, rd io.Reader, form string, seq int, excepted bool) (queue.BundleResult, error) {
+func (p *Pipeline) ScanBundle(ctx context.Context, rd io.Reader, form string, seq int) (queue.BundleResult, error) {
 	cfg := p.Cfg
 	// Budgets are counted by the unpacker alone.
 	cfg.ArchiveSize, cfg.ArchiveRatio = 1<<62, 1<<30
 	r := &run{p: p}
-	w := &walker{r: r, cfg: cfg, excepted: excepted}
+	w := &walker{r: r, cfg: cfg}
 	defer w.release()
 	res := queue.BundleResult{Outcome: queue.OutcomeClean}
 	fail := func(text string) (queue.BundleResult, error) {
@@ -701,9 +696,6 @@ func (p *Pipeline) ScanBundle(ctx context.Context, rd io.Reader, form string, se
 		if h != nil {
 			describe(h, -(seq + 1))
 		}
-		if w.encrypted {
-			res.NotOpened = append(res.NotOpened, "encrypted")
-		}
 		return res, nil
 	}
 	tr := tar.NewReader(rd)
@@ -744,9 +736,6 @@ func (p *Pipeline) ScanBundle(ctx context.Context, rd io.Reader, form string, se
 			describe(h, num)
 			break
 		}
-	}
-	if w.encrypted {
-		res.NotOpened = append(res.NotOpened, "encrypted")
 	}
 	return res, nil
 }

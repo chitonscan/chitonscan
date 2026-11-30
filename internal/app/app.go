@@ -17,7 +17,6 @@ import (
 
 	"github.com/chitonscan/chitonscan/internal/cache"
 	"github.com/chitonscan/chitonscan/internal/config"
-	"github.com/chitonscan/chitonscan/internal/console"
 	"github.com/chitonscan/chitonscan/internal/engine"
 	"github.com/chitonscan/chitonscan/internal/fetch"
 	"github.com/chitonscan/chitonscan/internal/frontdoor"
@@ -53,8 +52,6 @@ type Options struct {
 	// Spool replaces the spool that CHITOND_SPOOL names, which a test supplies in memory: it is asked for a store that may write (an
 	// unpacker's) or only read (a worker's).
 	Spool func(writer bool) spool.Store
-	// Identity replaces the identity provider of the console, which is otherwise discovered from its issuer address.
-	Identity console.Identity
 }
 
 // Run reads the settings through getenv, starts the process in its role and
@@ -73,7 +70,7 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 	}
 	// Logging comes before the configuration, so a refusal to start is logged.
 	role := getenv("CHITOND_ROLE")
-	if role != config.RoleIngress && role != config.RoleWorker && role != config.RoleUnpacker && role != config.RoleConsole {
+	if role != config.RoleIngress && role != config.RoleWorker && role != config.RoleUnpacker {
 		role = "process"
 	}
 	level := slog.LevelInfo
@@ -88,9 +85,6 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 		return err
 	}
 	log = obs.NewLogger(o.Stdout, level, cfg.Role)
-	if cfg.Role == config.RoleConsole {
-		return runConsole(ctx, cfg, log, o)
-	}
 	if cfg.OpenDestinations() {
 		obs.Event(ctx, log, slog.LevelWarn, obs.EventOpenDestinations)
 	}
@@ -189,9 +183,6 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 		if unpacker {
 			pl.Spool, pl.UQ = store, q
 			runner = pipeline.UnpackRunner{Pipeline: pl}
-		}
-		if cfg.Worker.Waivers {
-			pl.Waivers = q // read-only on the exceptions: the workers' account can look one up and never make one
 		}
 		deps := worker.Deps{
 			Cfg: cfg.Worker, ID: worker.NewID(podName()), Version: Version, Queue: q, Runner: runner, Engine: eng, Sealer: sealer,
@@ -320,78 +311,6 @@ func verdictCache(c config.Cache, m *obs.Metrics, log *slog.Logger, dial func(co
 			},
 		},
 	}), nil
-}
-
-// runConsole runs the approval console (FR-30). It has no queue, no engine and no credentials to open: its own Valkey
-// account, an identity provider to sign people in with, and a key that signs the cookies.
-func runConsole(ctx context.Context, cfg *config.Config, log *slog.Logger, o Options) error {
-	fail := func(err error) error {
-		obs.Event(ctx, log, slog.LevelError, "config.invalid", "err", err.Error())
-		return err
-	}
-	key, err := os.ReadFile(cfg.Console.SessionKeyFile)
-	if err != nil {
-		return fail(err)
-	}
-	rdb, err := o.Dial(cfg.Valkey)
-	if err != nil {
-		return err
-	}
-	defer rdb.Close()
-	store := console.NewValkeyStore(rdb)
-	pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
-	err = store.Ping(pctx)
-	pcancel()
-	if err != nil {
-		return fail(fmt.Errorf("valkey: %w", err))
-	}
-	id := o.Identity
-	if id == nil {
-		dctx, dcancel := context.WithTimeout(ctx, 30*time.Second)
-		id, err = console.NewOIDC(dctx, cfg.Console)
-		dcancel()
-		if err != nil {
-			return fail(err)
-		}
-	}
-	srv, err := console.New(console.Deps{Cfg: cfg.Console, Store: store, Identity: id, SessionKey: []byte(strings.TrimRight(string(key), "\r\n")), Log: log})
-	if err != nil {
-		return fail(err)
-	}
-	metrics := obs.New(obs.Options{Role: cfg.Role, Version: Version})
-	health := obs.NewHealth(cfg.Role, Version, metrics.Registry)
-	mux := http.NewServeMux()
-	health.Register(mux)
-	srv.Register(mux, health)
-
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
-	}
-	hs := &http.Server{Handler: srv.Handler(mux), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- hs.Serve(ln) }()
-	if o.Listening != nil {
-		o.Listening(ln.Addr())
-	}
-	obs.Event(ctx, log, slog.LevelInfo, obs.EventProcessStarted, "version", Version, "listen", ln.Addr().String())
-	rctx, rcancel := context.WithCancel(ctx)
-	defer rcancel()
-	go srv.Run(rctx)
-	select {
-	case <-ctx.Done():
-	case err := <-serveErr:
-		return fmt.Errorf("serve: %w", err)
-	}
-	// Stop: not ready, then finish the requests in progress for up to 10 seconds. A grant is one transaction, so it
-	// either happened or did not.
-	srv.Stop()
-	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer scancel()
-	if err := hs.Shutdown(sctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
-	return nil
 }
 
 // openSpool opens the spool that the settings name, for reading (a worker) or for writing too (an unpacker). Without one it returns nil.

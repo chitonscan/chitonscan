@@ -590,7 +590,7 @@ func parseJob(key JobKey, flat []any) (Job, error) {
 		Attempts: num("attempts"), Epoch: num("epoch"), Yields: num("yields"), Lost: num("lost"), SID: f["sid"], Worker: f["worker"],
 		Started: at("started"), Outcome: Outcome(f["outcome"]), Result: f["result"], Error: f["error"],
 		Kind: f["kind"], Parent: JobKey(f["parent"]), PEpoch: num("pepoch"), Seq: num("seq"),
-		Stage: f["stage"], Form: f["form"], SHA: f["sha"], Excepted: f["exc"] == "1",
+		Stage: f["stage"], Form: f["form"], SHA: f["sha"],
 	}, nil
 }
 
@@ -893,8 +893,8 @@ func bundleAggregate(flat []any) Aggregate {
 }
 
 // AdmitBundle implements Queue.
-func (q *Valkey) AdmitBundle(ctx context.Context, h Hold, parent JobKey, n int, sum, form string, excepted bool, sigVer int64, cleanReuse time.Duration) (Aggregate, bool, bool, error) {
-	res, err := q.call(ctx, "admitbundle", string(parent), h.Worker, h.Epoch, n, sum, form, sigVer, ms(cleanReuse), flag(excepted))
+func (q *Valkey) AdmitBundle(ctx context.Context, h Hold, parent JobKey, n int, sum, form string, sigVer int64, cleanReuse time.Duration) (Aggregate, bool, bool, error) {
+	res, err := q.call(ctx, "admitbundle", string(parent), h.Worker, h.Epoch, n, sum, form, sigVer, ms(cleanReuse))
 	if err != nil {
 		return Aggregate{}, false, false, err
 	}

@@ -136,14 +136,13 @@ type Job struct {
 	Error                       string  // why it was set aside, once dead
 
 	// On a bundle job only: its parent's key, the parent's epoch when it was queued, its number, its form (tar or chunk), the
-	// SHA-256 of its item and whether the archive is excepted.
-	Kind     string
-	Parent   JobKey
-	PEpoch   int64
-	Seq      int64
-	Form     string
-	SHA      string
-	Excepted bool
+	// SHA-256 of its item.
+	Kind   string
+	Parent JobKey
+	PEpoch int64
+	Seq    int64
+	Form   string
+	SHA    string
 	// Stage is `unpack` while an archive that a worker handed over waits for an unpacker, or is read by one; empty otherwise.
 	Stage string
 }
@@ -298,7 +297,7 @@ type Queue interface {
 	// archive is no longer held or its scan has stopped.
 	// A detection or a rejection of the same bytes is reused; a clean result only on the same signature set (sigVer),
 	// or, when its coverage was whole, if younger than cleanReuse.
-	AdmitBundle(ctx context.Context, h Hold, parent JobKey, n int, sum, form string, excepted bool, sigVer int64, cleanReuse time.Duration) (a Aggregate, known, ok bool, err error)
+	AdmitBundle(ctx context.Context, h Hold, parent JobKey, n int, sum, form string, sigVer int64, cleanReuse time.Duration) (a Aggregate, known, ok bool, err error)
 	// SetPod records that this worker is the newest to have started in its pod, so that the reaper can tell a
 	// pod whose container restarted from one that is gone.
 	SetPod(ctx context.Context, worker string) error
