@@ -479,10 +479,14 @@ func TestUnpackerFinishesDuringStop(t *testing.T) {
 	r.start()
 	_, stop, done := r.startUnpacker("unp-000005", nil)
 	a := r.admitArchive("a", "/a")
-	eventually(t, "bundles to be queued", 10*time.Second, func() bool {
-		n, _ := r.admin.XLen(context.Background(), "chiton:b").Result()
-		return n > 0
-	})
+	for t0 := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		if n, _ := r.admin.XLen(context.Background(), "chiton:b").Result(); n > 0 {
+			break
+		}
+		if time.Since(t0) > 10*time.Second {
+			t.Fatalf("timed out waiting for bundles to be queued (the archive is %q)\n%s", r.done_(a), r.logs.String())
+		}
+	}
 	stop() // SIGTERM
 	eventually(t, "the archive to finish while the unpacker stops", 40*time.Second, func() bool { return r.done_(a) != "" })
 	if got := r.done_(a); got != "clean" {

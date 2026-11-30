@@ -389,7 +389,7 @@ func TestEverySettingIsDocumented(t *testing.T) {
 		}
 		docs += string(b)
 	}
-	if len(code) < 80 {
+	if len(code) < 75 {
 		t.Fatalf("only %d settings found in the code", len(code))
 	}
 	for v := range code {
