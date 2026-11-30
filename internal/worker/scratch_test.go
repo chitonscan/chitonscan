@@ -31,9 +31,9 @@ func (v *fakeVolume) set(free int64) { v.mu.Lock(); v.free = free; v.mu.Unlock()
 
 const gib = 1 << 30
 
-// Below the floor a worker takes no new lane job, says so in its status and its metrics, and recovers when the free
+// Below the floor a worker takes no new queue job, says so in its status and its metrics, and recovers when the free
 // space is back above it.
-func TestScratchLowTakesNoLaneJobsAndRecovers(t *testing.T) {
+func TestScratchLowTakesNoQueueJobsAndRecovers(t *testing.T) {
 	var ran atomic.Int32
 	r := newRig(t, func(c *config.Worker) { c.ScratchFloor = gib }, func(context.Context, pipeline.Job) (pipeline.Result, error) {
 		ran.Add(1)
@@ -52,7 +52,7 @@ func TestScratchLowTakesNoLaneJobsAndRecovers(t *testing.T) {
 	})
 	time.Sleep(500 * time.Millisecond)
 	if ran.Load() != 0 || r.done_(j) != "" {
-		t.Fatalf("a scratch-low worker took a lane job (ran %d)", ran.Load())
+		t.Fatalf("a scratch-low worker took a queue job (ran %d)", ran.Load())
 	}
 	if v := testutil.ToFloat64(r.w.Metrics.ScratchFree); v != 100<<20 {
 		t.Errorf("scratch_free_bytes = %v", v)

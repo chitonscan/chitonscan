@@ -19,7 +19,7 @@ type Subject interface {
 	queue.Queue
 	Get(ctx context.Context, key queue.JobKey) (queue.Job, bool, error)
 	Revive(ctx context.Context, key queue.JobKey) (bool, error)
-	Depths(ctx context.Context) ([]queue.LaneDepth, error)
+	Depths(ctx context.Context) (queue.StreamDepth, error)
 }
 
 // Clock is a clock the suite can move, for the reaper's eligibility rule.
@@ -48,7 +48,7 @@ type env struct {
 
 func (e *env) newQueue(mod func(*queue.Options)) (Subject, *Clock) {
 	e.t.Helper()
-	o := queue.Options{Lanes: []string{"default"}, Lease: Lease, ReapInterval: 50 * time.Millisecond, MaxAttempts: 3, MaxYields: 10}
+	o := queue.Options{Lease: Lease, ReapInterval: 50 * time.Millisecond, MaxAttempts: 3, MaxYields: 10}
 	if mod != nil {
 		mod(&o)
 	}
@@ -60,7 +60,7 @@ func (e *env) newQueue(mod func(*queue.Options)) (Subject, *Clock) {
 
 func job(consumer, id string) queue.NewJob {
 	return queue.NewJob{
-		Key: queue.KeyOf(consumer, id), Consumer: consumer, JobID: id, Lane: "default",
+		Key: queue.KeyOf(consumer, id), Consumer: consumer, JobID: id,
 		Repo: "repo", Format: "npm", Name: "pkg", Version: "1.0.0", Opts: "archives=open",
 		Sealed: "sealed-" + id, QueueLimit: 100, ConsumerLimit: 100,
 	}
@@ -156,9 +156,6 @@ func Run(t *testing.T, mk Factory) {
 		{"DeferRelease", testDefer},
 		{"Yield", testYield},
 		{"YieldExhausted", testYieldExhausted},
-		{"GiveBack", testGiveBack},
-		{"LanesWeighted", testLanesWeighted},
-		{"LanesIdleWake", testLanesIdleWake},
 		{"Reaper", testReaper},
 		{"ReaperBuries", testReaperBuries},
 		{"ReaperEligibility", testReaperEligibility},
@@ -190,7 +187,7 @@ func testAdmit(e *env) {
 	e.admit(q, j, queue.Admitted)
 	e.wantState(q, j.Key, queue.StateQueued)
 	rec, _ := e.record(q, j.Key)
-	if rec.Consumer != "a" || rec.JobID != "j1" || rec.Sealed != "sealed-j1" || rec.Lane != "default" || rec.Attempts != 0 || rec.Epoch != 0 || rec.SID == "" || rec.Opts != "archives=open" {
+	if rec.Consumer != "a" || rec.JobID != "j1" || rec.Sealed != "sealed-j1" || rec.Attempts != 0 || rec.Epoch != 0 || rec.SID == "" || rec.Opts != "archives=open" {
 		e.t.Fatalf("record = %+v", rec)
 	}
 	// A repeat queues nothing.
@@ -339,14 +336,11 @@ func testTake(e *env) {
 	q3, _ := e.newQueue(nil)
 	s := job("a", "s")
 	e.admit(q3, s, queue.Admitted)
-	en = e.readOne(q3, "w1")
-	if err := q3.GiveBack(e.ctx, "w1", en); err != nil { // replaces the entry with a new one
-		e.t.Fatal(err)
-	}
-	if r, err := q3.Take(e.ctx, "w1", en); err != nil || r.Status != queue.TakeStale {
+	stale := queue.Entry{Stream: queue.QueueMark, ID: "1-1", Key: s.Key}
+	if r, err := q3.Take(e.ctx, "w1", stale); err != nil || r.Status != queue.TakeStale {
 		e.t.Fatalf("stale: %+v %v", r, err)
 	}
-	// The new entry still works.
+	// The current entry still works.
 	e.take(q3, "w1")
 
 	// held: another worker holds a lease on the job.
@@ -354,10 +348,7 @@ func testTake(e *env) {
 	h := job("a", "h")
 	e.admit(q4, h, queue.Admitted)
 	t1 := e.take(q4, "w1")
-	if err := q4.GiveBack(e.ctx, "w2", queue.Entry{Lane: "default", ID: t1.Job.SID, Key: h.Key}); err != nil {
-		e.t.Fatal(err)
-	}
-	en = e.readOne(q4, "w2") // the entry giveback just added
+	en = queue.Entry{Stream: queue.QueueMark, ID: t1.Job.SID, Key: h.Key} // a second read of the same entry
 	if r, err := q4.Take(e.ctx, "w2", en); err != nil || r.Status != queue.TakeHeld {
 		e.t.Fatalf("held: %+v %v", r, err)
 	}
@@ -588,28 +579,6 @@ func testYieldExhausted(e *env) {
 	}
 }
 
-func testGiveBack(e *env) {
-	q, _ := e.newQueue(nil)
-	j := job("a", "g1")
-	e.admit(q, j, queue.Admitted)
-	en := e.readOne(q, "w1")
-	if err := q.GiveBack(e.ctx, "w1", en); err != nil {
-		e.t.Fatal(err)
-	}
-	rec, _ := e.record(q, j.Key)
-	if rec.SID == en.ID || rec.Attempts != 0 || rec.State != queue.StateQueued {
-		e.t.Fatalf("record = %+v", rec)
-	}
-	tr := e.take(q, "w2")
-	if tr.Job.Attempts != 1 {
-		e.t.Fatalf("attempts = %d", tr.Job.Attempts)
-	}
-	// A giveback for a job that is gone only removes the entry.
-	if err := q.GiveBack(e.ctx, "w1", queue.Entry{Lane: "default", ID: "1-1", Key: queue.KeyOf("a", "nope")}); err != nil {
-		e.t.Fatal(err)
-	}
-}
-
 func testReaper(e *env) {
 	q, _ := e.newQueue(nil)
 	live, dead := job("a", "live"), job("a", "dead")
@@ -736,7 +705,7 @@ func testReaperEligibility(e *env) {
 
 // fresh is a queue whose clock has not advanced.
 func (e *env) fresh(mod func(*queue.Options), advance bool) Subject {
-	o := queue.Options{Lanes: []string{"default"}, Lease: Lease, ReapInterval: 50 * time.Millisecond, MaxAttempts: 3, MaxYields: 10}
+	o := queue.Options{Lease: Lease, ReapInterval: 50 * time.Millisecond, MaxAttempts: 3, MaxYields: 10}
 	mod(&o)
 	c := &Clock{t: time.Unix(1_700_000_000, 0)}
 	q := e.mk(e.t, o, c)
@@ -794,16 +763,16 @@ func testDepth(e *env) {
 		e.t.Fatalf("after a take: %d, %v", n, age)
 	}
 	ds, err := q.Depths(e.ctx)
-	if err != nil || len(ds) != 1 || ds[0].Lane != "default" || ds[0].Waiting != 1 {
+	if err != nil || ds.Waiting != 1 {
 		e.t.Fatalf("depths = %+v, %v", ds, err)
 	}
-	// A job put back for a while (a heavy one) is still waiting work: it counts in its lane.
+	// A job put back for a while is still waiting work.
 	t2 := e.take(q, "w1")
 	if ok, err := q.Defer(e.ctx, t2.Hold, t2.Job.Key, time.Minute); err != nil || !ok {
 		e.t.Fatalf("Defer = %v, %v", ok, err)
 	}
 	ds, _ = q.Depths(e.ctx)
-	if n, _, _ := q.Depth(e.ctx); n != 1 || len(ds) != 1 || ds[0].Waiting != 1 {
+	if n, _, _ := q.Depth(e.ctx); n != 1 || ds.Waiting != 1 {
 		e.t.Fatalf("a deferred job: depth %d, depths %+v", n, ds)
 	}
 }
@@ -895,87 +864,6 @@ func testInvariants(e *env) {
 	}
 }
 
-// lanesQueue is a queue with a lane "a" of weight 3 and a lane "b" of weight 1.
-func lanesQueue(e *env) Subject {
-	q, _ := e.newQueue(func(o *queue.Options) {
-		o.Lanes = []string{"a", "b"}
-		o.Weights = map[string]int{"a": 3, "b": 1}
-	})
-	return q
-}
-
-func inLane(lane, id string) queue.NewJob {
-	j := job("c-"+lane, id)
-	j.Lane = lane
-	j.QueueLimit, j.ConsumerLimit = 1000, 1000
-	return j
-}
-
-// FR-26: with a backlog in both lanes, free slots go to the lanes in proportion to their weights,
-// and an entry read but not wanted goes back without costing the job anything.
-func testLanesWeighted(e *env) {
-	q := lanesQueue(e)
-	for i := 0; i < 100; i++ {
-		e.admit(q, inLane("a", fmt.Sprintf("a%d", i)), queue.Admitted)
-		e.admit(q, inLane("b", fmt.Sprintf("b%d", i)), queue.Admitted)
-	}
-	got := map[string]int{}
-	for i := 0; i < 40; i++ {
-		got[e.readOne(q, "w1").Lane]++ // one free slot at a time
-	}
-	if got["a"] < 28 || got["a"] > 32 || got["a"]+got["b"] != 40 {
-		e.t.Fatalf("40 reads with weights 3:1 gave %v", got)
-	}
-	// Several free slots at once keep the weights too.
-	got = map[string]int{}
-	for i := 0; i < 10; i++ {
-		es, err := q.Read(e.ctx, "w2", 4, time.Second)
-		if err != nil || len(es) != 4 {
-			e.t.Fatalf("Read = %v, %v", es, err)
-		}
-		for _, en := range es {
-			got[en.Lane]++
-		}
-	}
-	if got["a"] < 28 || got["a"] > 32 {
-		e.t.Fatalf("10 reads of 4 gave %v", got)
-	}
-	// Nothing was lost to the give-backs: every job is queued or read exactly once.
-	seen := map[queue.JobKey]bool{}
-	for lane := range map[string]bool{"a": true, "b": true} {
-		for i := 0; i < 100; i++ {
-			k := queue.KeyOf("c-"+lane, fmt.Sprintf("%s%d", lane, i))
-			if rec, ok := e.record(q, k); !ok || rec.Attempts != 0 {
-				e.t.Fatalf("job %s: %+v, %v", k, rec, ok)
-			}
-			seen[k] = true
-		}
-	}
-	if len(seen) != 200 {
-		e.t.Fatalf("%d jobs", len(seen))
-	}
-}
-
-// FR-26: an idle worker waits on all lanes at once, and a new job in any lane wakes it at once.
-func testLanesIdleWake(e *env) {
-	q := lanesQueue(e)
-	if es, err := q.Read(e.ctx, "w1", 2, 200*time.Millisecond); err != nil || len(es) != 0 {
-		e.t.Fatalf("an empty queue gave %v, %v", es, err)
-	}
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		_, _ = q.Admit(e.ctx, inLane("b", "late"))
-	}()
-	start := time.Now()
-	es, err := q.Read(e.ctx, "w1", 2, 5*time.Second)
-	if err != nil || len(es) != 1 || es[0].Lane != "b" {
-		e.t.Fatalf("Read = %v, %v", es, err)
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		e.t.Fatalf("a new job took %v to wake an idle worker", d)
-	}
-}
-
 // bundleOf queues bundle n of the archive held by h, and returns the aggregate.
 func (e *env) bundleOf(q queue.Queue, h queue.Hold, parent queue.JobKey, n int) queue.Aggregate {
 	e.t.Helper()
@@ -986,7 +874,7 @@ func (e *env) bundleOf(q queue.Queue, h queue.Hold, parent queue.JobKey, n int) 
 	return a
 }
 
-// A bundle job is a record of its own in a stream of its own: it is read before the lane's jobs, is
+// A bundle job is a record of its own in a stream of its own: it is read before the queue's jobs, is
 // not counted as waiting, never reaches a consumer, and its result goes into the archive's aggregate.
 func testBundles(e *env) {
 	q, _ := e.newQueue(nil)
@@ -1007,7 +895,7 @@ func testBundles(e *env) {
 	if w, _, err := q.Depth(e.ctx); err != nil || w != 1 {
 		e.t.Fatalf("Depth = %d, %v; want 1", w, err)
 	}
-	// A free worker is given the bundles before the lane's job.
+	// A free worker is given the bundles before the queue's job.
 	es, err := q.Read(e.ctx, "w2", 2, time.Second)
 	if err != nil || len(es) != 2 || !es[0].Bundle() || !es[1].Bundle() {
 		e.t.Fatalf("Read = %+v, %v; want two bundle entries", es, err)
@@ -1017,7 +905,7 @@ func testBundles(e *env) {
 		e.t.Fatalf("Take bundle = %+v, %v", tr, err)
 	}
 	b := tr.Job
-	if !b.IsBundle() || b.Parent != arc.Key || b.PEpoch != pt.Hold.Epoch || b.Consumer != "" || b.Sealed != "" || b.Form != "tar" || b.SHA != "sha-0" || b.Lane != "default" {
+	if !b.IsBundle() || b.Parent != arc.Key || b.PEpoch != pt.Hold.Epoch || b.Consumer != "" || b.Sealed != "" || b.Form != "tar" || b.SHA != "sha-0" {
 		e.t.Fatalf("bundle record = %+v", b)
 	}
 	// A bundle is clean: it counts, and the archive goes on.
@@ -1387,7 +1275,7 @@ func testHandover(e *env) {
 	}
 	// It is still waiting work, and the worker no longer holds it.
 	if w, _, err := q.Depth(e.ctx); err != nil || w != 0 {
-		e.t.Fatalf("lane depth = %d, %v: the archive is in the unpack stream", w, err)
+		e.t.Fatalf("queue depth = %d, %v: the archive is in the unpack stream", w, err)
 	}
 	if n, err := q.UnpackDemand(e.ctx); err != nil || n != 1 {
 		e.t.Fatalf("UnpackDemand = %d, %v", n, err)
@@ -1401,7 +1289,7 @@ func testHandover(e *env) {
 	}
 	// An unpacker's does.
 	es, err := q.ReadUnpack(e.ctx, "u1", 1, time.Second)
-	if err != nil || len(es) != 1 || es[0].Key != arc.Key || !strings.HasPrefix(es[0].Lane, queue.UnpackMark) {
+	if err != nil || len(es) != 1 || es[0].Key != arc.Key || es[0].Stream != queue.UnpackMark {
 		e.t.Fatalf("ReadUnpack = %+v, %v", es, err)
 	}
 }
@@ -1489,7 +1377,7 @@ func testUnpackStream(e *env) {
 	}
 }
 
-// An archive that has waited in the unpack stream with no unpacker alive goes back to its lane, with no attempt counted, and
+// An archive that has waited in the unpack stream with no unpacker alive goes back to the queue, with no attempt counted, and
 // is scanned inline; with one alive it stays.
 func testUnpackBack(e *env) {
 	q, _ := e.newQueue(func(o *queue.Options) { o.UnpackWait = 100 * time.Millisecond })
@@ -1518,13 +1406,13 @@ func testUnpackBack(e *env) {
 	}
 	rec, _ := e.record(q, arc.Key)
 	if rec.Stage != "" || rec.State != queue.StateQueued || rec.Attempts != 0 {
-		e.t.Fatalf("after the move back: %+v; want queued in its lane, no attempt counted", rec)
+		e.t.Fatalf("after the move back: %+v; want queued, no attempt counted", rec)
 	}
 	if n, _ := q.UnpackDemand(e.ctx); n != 0 {
 		e.t.Fatalf("UnpackDemand = %d", n)
 	}
 	if w, _, _ := q.Depth(e.ctx); w != 1 {
-		e.t.Fatalf("lane depth = %d", w)
+		e.t.Fatalf("queue depth = %d", w)
 	}
 	// With no unpacker alive a worker takes it and scans it inline: a handover now says so.
 	pt = e.take(q, "w2")

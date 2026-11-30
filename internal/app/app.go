@@ -111,13 +111,7 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 		return err
 	}
 	defer rdb.Close()
-	var lanes []string
-	weights := map[string]int{}
-	for _, l := range cfg.Lanes {
-		lanes = append(lanes, l.Name)
-		weights[l.Name] = l.Weight
-	}
-	qopt := queue.Options{Lanes: lanes, Weights: weights, Lease: cfg.Worker.Lease, ReapInterval: cfg.Worker.ReapInterval, MaxAttempts: cfg.Worker.MaxAttempts, MaxYields: cfg.Worker.MaxYields, MaxLost: cfg.Worker.MaxLost}
+	qopt := queue.Options{Lease: cfg.Worker.Lease, ReapInterval: cfg.Worker.ReapInterval, MaxAttempts: cfg.Worker.MaxAttempts, MaxYields: cfg.Worker.MaxYields, MaxLost: cfg.Worker.MaxLost}
 	if cfg.Role == config.RoleIngress { // ingress needs only the scripts it calls; the worker's settings do not apply
 		qopt.Lease, qopt.ReapInterval, qopt.MaxAttempts, qopt.MaxYields = time.Minute, time.Second, 1, 1
 	}
@@ -136,7 +130,7 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 	for _, c := range cfg.Ingress.Consumers {
 		consumers = append(consumers, c.Name)
 	}
-	metrics := obs.New(obs.Options{Role: cfg.Role, Version: Version, Consumers: consumers, Lanes: lanes, Cache: cfg.Worker.Cache.Enabled()})
+	metrics := obs.New(obs.Options{Role: cfg.Role, Version: Version, Consumers: consumers, Cache: cfg.Worker.Cache.Enabled()})
 	health := obs.NewHealth(cfg.Role, Version, metrics.Registry)
 	mux := http.NewServeMux()
 	health.Register(mux)

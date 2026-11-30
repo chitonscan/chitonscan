@@ -40,17 +40,10 @@ const (
 	ArchivesSkip = "skip"
 )
 
-// Lane is a queue lane and its weight for weighted polling.
-type Lane struct {
-	Name   string
-	Weight int
-}
-
 // Consumer is a service allowed to send jobs.
 type Consumer struct {
 	Name   string `json:"name"`
 	Secret string `json:"secret"`
-	Lane   string `json:"lane,omitempty"`
 	// Groups are the dashboard groups the consumer's scans belong to when a job names none: up to 8.
 	// `group`, a single name, is read as a one-item list.
 	Groups []string `json:"groups,omitempty"`
@@ -173,22 +166,20 @@ type Worker struct {
 	// ScratchFloor is the real free space under which the worker is scratch-low.
 	ScratchFloor int64
 
-	Slots          int
-	HeavySlots     int
-	HeavyThreshold int64
-	HeavyDefer     time.Duration
-	BundleBytes    int64         // a bundle is closed at this size
-	BundleEntries  int           // ... or at this many entries
-	BundleTimeout  time.Duration // a bundle job's deadline, from its take
-	UnpackGrace    time.Duration // how long a stopping worker lets an unpacker finish its archive
-	Lease          time.Duration
-	ReapInterval   time.Duration
-	MaxAttempts    int
-	MaxYields      int
-	MaxLost        int // times a worker may be lost while holding a job, because its pod vanished, before the job is set aside
-	JobTimeout     time.Duration
-	ShutdownGrace  time.Duration
-	Block          time.Duration
+	Slots         int
+	Defer         time.Duration
+	BundleBytes   int64         // a bundle is closed at this size
+	BundleEntries int           // ... or at this many entries
+	BundleTimeout time.Duration // a bundle job's deadline, from its take
+	UnpackGrace   time.Duration // how long a stopping worker lets an unpacker finish its archive
+	Lease         time.Duration
+	ReapInterval  time.Duration
+	MaxAttempts   int
+	MaxYields     int
+	MaxLost       int // times a worker may be lost while holding a job, because its pod vanished, before the job is set aside
+	JobTimeout    time.Duration
+	ShutdownGrace time.Duration
+	Block         time.Duration
 
 	MaxFileBytes   int64
 	ChunkSize      int64
@@ -247,7 +238,6 @@ type Config struct {
 	LogLevel     string
 	Valkey       Valkey
 	SealKeysFile string
-	Lanes        []Lane
 	// AllowedHosts, when not empty, limits the host of an artefact and a callback
 	// address to these names, each exact or *.suffix. Both roles read it.
 	AllowedHosts []string
@@ -265,7 +255,6 @@ func (c *Config) OpenDestinations() bool {
 }
 
 var (
-	laneName     = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 	consumerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 )
 
@@ -428,7 +417,6 @@ func Load(get func(string) string) (*Config, error) {
 	c.Valkey = l.valkey("CHITOND_VALKEY", "chitonscan", true)
 	c.SealKeysFile = l.required("CHITOND_SEAL_KEYS_FILE")
 	l.file("CHITOND_SEAL_KEYS_FILE", c.SealKeysFile)
-	c.Lanes = l.lanes(l.str("CHITOND_LANES", "default:1"))
 	c.DenyNets = l.denyNets()
 	c.AllowedHosts = l.allowedHosts()
 	if l.err != nil {
@@ -452,21 +440,6 @@ func Load(get func(string) string) (*Config, error) {
 		return nil, err
 	}
 	return c, nil
-}
-
-func (l *loader) lanes(v string) []Lane {
-	var lanes []Lane
-	for _, item := range strings.Split(v, ",") {
-		item = strings.TrimSpace(item)
-		name, w, ok := strings.Cut(item, ":")
-		weight, err := strconv.Atoi(w)
-		if !ok || err != nil || weight < 1 || weight > 100 || !laneName.MatchString(name) {
-			l.fail("CHITOND_LANES", fmt.Errorf("%q is not name:weight with a name of a-z 0-9 - (1 to 32) and a weight of 1 to 100", item))
-			return nil
-		}
-		lanes = append(lanes, Lane{name, weight})
-	}
-	return lanes
 }
 
 func (l *loader) allowedHosts() []string {
@@ -589,22 +562,20 @@ func (l *loader) worker() Worker {
 		ScratchLimit:         l.size("CHITOND_SCRATCH_LIMIT", 0),
 		ScratchFloor:         l.size("CHITOND_SCRATCH_FLOOR", 1<<30),
 
-		Slots:          l.integer("CHITOND_SLOTS", 2),
-		HeavySlots:     l.integer("CHITOND_HEAVY_SLOTS", 1),
-		HeavyThreshold: l.size("CHITOND_HEAVY_THRESHOLD", 1<<30),
-		HeavyDefer:     l.duration("CHITOND_HEAVY_DEFER", 30*time.Second),
-		BundleBytes:    l.size("CHITOND_BUNDLE_BYTES", 256<<20),
-		BundleEntries:  l.integer("CHITOND_BUNDLE_ENTRIES", 2000),
-		BundleTimeout:  l.duration("CHITOND_BUNDLE_TIMEOUT", 30*time.Minute),
-		UnpackGrace:    l.duration("CHITOND_UNPACK_GRACE", 2*time.Hour),
-		Lease:          l.duration("CHITOND_LEASE", 90*time.Second),
-		ReapInterval:   l.duration("CHITOND_REAP_INTERVAL", 15*time.Second),
-		MaxAttempts:    l.integer("CHITOND_MAX_ATTEMPTS", 3),
-		MaxYields:      l.integer("CHITOND_MAX_YIELDS", 10),
-		MaxLost:        l.integer("CHITOND_MAX_LOST", 10),
-		JobTimeout:     l.duration("CHITOND_JOB_TIMEOUT", 2*time.Hour),
-		ShutdownGrace:  l.duration("CHITOND_SHUTDOWN_GRACE", 2*time.Minute),
-		Block:          l.duration("CHITOND_BLOCK", 2*time.Second),
+		Slots:         l.integer("CHITOND_SLOTS", 2),
+		Defer:         l.duration("CHITOND_DEFER", 30*time.Second),
+		BundleBytes:   l.size("CHITOND_BUNDLE_BYTES", 256<<20),
+		BundleEntries: l.integer("CHITOND_BUNDLE_ENTRIES", 2000),
+		BundleTimeout: l.duration("CHITOND_BUNDLE_TIMEOUT", 30*time.Minute),
+		UnpackGrace:   l.duration("CHITOND_UNPACK_GRACE", 2*time.Hour),
+		Lease:         l.duration("CHITOND_LEASE", 90*time.Second),
+		ReapInterval:  l.duration("CHITOND_REAP_INTERVAL", 15*time.Second),
+		MaxAttempts:   l.integer("CHITOND_MAX_ATTEMPTS", 3),
+		MaxYields:     l.integer("CHITOND_MAX_YIELDS", 10),
+		MaxLost:       l.integer("CHITOND_MAX_LOST", 10),
+		JobTimeout:    l.duration("CHITOND_JOB_TIMEOUT", 2*time.Hour),
+		ShutdownGrace: l.duration("CHITOND_SHUTDOWN_GRACE", 2*time.Minute),
+		Block:         l.duration("CHITOND_BLOCK", 2*time.Second),
 
 		MaxFileBytes:   l.size("CHITOND_MAX_FILE_BYTES", 2047<<20),
 		ChunkSize:      l.size("CHITOND_CHUNK_SIZE", 1<<30),
@@ -662,7 +633,7 @@ type rule struct {
 
 func (c *Config) validate() error {
 	var rules []rule
-	rules = append(rules, rule{10, checkLanes}, rule{13, checkConsumersDistinct})
+	rules = append(rules, rule{13, checkConsumersDistinct})
 	if c.Role == RoleIngress {
 		rules = append(rules, rule{17, checkConsumerShare})
 	}
@@ -678,26 +649,6 @@ func (c *Config) validate() error {
 		}
 	}
 	return nil
-}
-
-func checkLanes(c *Config) string {
-	seen := map[string]bool{}
-	for _, l := range c.Lanes {
-		if seen[l.Name] {
-			return fmt.Sprintf("lane %q is repeated in CHITOND_LANES", l.Name)
-		}
-		seen[l.Name] = true
-	}
-	// A job with no lane option and no consumer lane goes to "default".
-	if !seen["default"] {
-		return "CHITOND_LANES must include the lane default"
-	}
-	for _, cons := range c.Ingress.Consumers {
-		if cons.Lane != "" && !seen[cons.Lane] {
-			return fmt.Sprintf("consumer %q names lane %q, which is not in CHITOND_LANES", cons.Name, cons.Lane)
-		}
-	}
-	return ""
 }
 
 func checkConsumersDistinct(c *Config) string {

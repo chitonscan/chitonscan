@@ -71,7 +71,6 @@ Result:
 |---|---|
 | small jobs | 100 |
 | small seconds | 1.719 |
-| heavy running peak | 1 |
 | large finished meanwhile | 0 |
 
 ## worker_kill

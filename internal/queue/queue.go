@@ -66,7 +66,6 @@ type NewJob struct {
 	Key      JobKey
 	Consumer string
 	JobID    string
-	Lane     string
 	// Repo, Format, Name and Version are labels from the job, cut to 128 characters.
 	Repo, Format, Name, Version string
 	Opts                        string    // canonical query string of the per-scanner options
@@ -93,23 +92,23 @@ const (
 	Scratch      AdmitResult = "scratch"
 )
 
-// BundleMark begins the Lane of an entry that was read from a lane's bundle stream, and UnpackMark that of one read from its
-// unpack stream.
+// The marks of the three streams: the queue, the bundle stream, and the unpack stream.
 const (
+	QueueMark  = "q"
 	BundleMark = "~"
 	UnpackMark = "^"
 )
 
-// Entry is one stream entry that a worker read. A bundle job's entry has a Lane that begins
-// with BundleMark, which tells the queue's scripts which stream it is in.
+// Entry is one stream entry that a worker read. Stream is the mark of the stream it is in, which tells the queue's scripts where
+// to find it.
 type Entry struct {
-	Lane string
-	ID   string
-	Key  JobKey
+	Stream string
+	ID     string
+	Key    JobKey
 }
 
 // Bundle reports whether the entry is a bundle job's.
-func (e Entry) Bundle() bool { return len(e.Lane) > 0 && e.Lane[:1] == BundleMark }
+func (e Entry) Bundle() bool { return e.Stream == BundleMark }
 
 // Hold proves a worker holds a job: its id and the epoch that Take returned.
 type Hold struct {
@@ -121,7 +120,7 @@ type Hold struct {
 type Job struct {
 	Key                         JobKey
 	State                       string
-	Consumer, JobID, Lane       string
+	Consumer, JobID             string
 	Repo, Format, Name, Version string
 	Opts, Sealed                string
 	Admitted                    time.Time
@@ -232,9 +231,8 @@ type ReapStats struct {
 	Lost     int  // jobs requeued because their worker's pod had gone, so the take was given back
 }
 
-// LaneDepth is the waiting jobs of one lane and the age of its oldest.
-type LaneDepth struct {
-	Lane    string
+// StreamDepth is the waiting entries of a stream and the age of its oldest.
+type StreamDepth struct {
 	Waiting int
 	Oldest  time.Duration
 }
@@ -276,9 +274,7 @@ type Queue interface {
 	Take(ctx context.Context, worker string, e Entry) (TakeResult, error)
 	// Renew restarts the lease, setting it again if it lapsed in an outage; false means the worker no longer holds the job.
 	Renew(ctx context.Context, h Hold, key JobKey) (bool, error)
-	// GiveBack puts back an entry that was read but not taken because no slot was free.
-	GiveBack(ctx context.Context, worker string, e Entry) error
-	// Defer puts a heavy job back for later without counting an attempt.
+	// Defer puts a job back for later without counting an attempt.
 	Defer(ctx context.Context, h Hold, key JobKey, delay time.Duration) (bool, error)
 	// Yield hands a job back when the worker is stopping, without counting an attempt.
 	Yield(ctx context.Context, h Hold, key JobKey) (YieldResult, error)

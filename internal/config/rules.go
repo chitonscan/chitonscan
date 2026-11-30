@@ -48,8 +48,6 @@ var workerRules = []rule{
 		switch {
 		case w.Slots < 1:
 			return "CHITOND_SLOTS must be at least 1"
-		case w.HeavySlots < 0 || (w.HeavySlots != 0 && w.HeavySlots > w.Slots-1):
-			return "CHITOND_HEAVY_SLOTS must be 0 or at most CHITOND_SLOTS less one"
 		case w.APISlots < 0 || w.APISlots > w.Slots:
 			return "CHITOND_API_SLOTS must be at most CHITOND_SLOTS"
 		}

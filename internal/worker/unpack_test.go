@@ -67,7 +67,7 @@ func filler(n int, seed int64) []byte {
 func unpackRig(t *testing.T, archives map[string][]byte, mods ...func(*config.Worker)) *rig {
 	t.Helper()
 	r := newRig(t, func(c *config.Worker) {
-		c.Slots, c.HeavySlots = 4, 0
+		c.Slots = 4
 		c.MaxFileBytes, c.ChunkSize, c.ChunkOverlap, c.StreamWholeMax, c.StreamChunk = 8<<10, 4<<10, 256, 4<<10, 2<<10
 		c.BundleBytes, c.BundleEntries, c.BundleTimeout = 4<<10, 3, time.Minute
 		c.Archives, c.ArchiveDepth, c.ArchiveEntries, c.ArchiveSize, c.ArchiveRatio = config.ArchivesOpen, 6, 1000, 1<<20, 1000
@@ -180,7 +180,7 @@ func TestUnpackEndToEnd(t *testing.T) {
 	}
 	// Nothing is left: nothing in the spool, no reservation, no bundle stream entries, no aggregates, no unpack stream entry.
 	eventually(t, "the spool to be empty", 10*time.Second, r.unpacked)
-	for _, s := range []string{"chiton:b:default", "chiton:u:default"} {
+	for _, s := range []string{"chiton:b", "chiton:u"} {
 		if n, _ := r.admin.XLen(context.Background(), s).Result(); n != 0 {
 			t.Fatalf("%s holds %d entries", s, n)
 		}
@@ -329,7 +329,7 @@ func (s slowEngine) ScanStream(ctx context.Context, r io.Reader) (engine.Reply, 
 	return s.Engine.ScanStream(ctx, r)
 }
 
-// A stopping worker takes no more lane jobs, but an unpacker is given time to finish its archive, and
+// A stopping worker takes no more queue jobs, but an unpacker is given time to finish its archive, and
 // the worker keeps taking the archive's bundle jobs meanwhile.
 
 // flaky is an engine that can be made unreachable.
@@ -480,7 +480,7 @@ func TestUnpackerFinishesDuringStop(t *testing.T) {
 	_, stop, done := r.startUnpacker("unp-000005", nil)
 	a := r.admitArchive("a", "/a")
 	eventually(t, "bundles to be queued", 10*time.Second, func() bool {
-		n, _ := r.admin.XLen(context.Background(), "chiton:b:default").Result()
+		n, _ := r.admin.XLen(context.Background(), "chiton:b").Result()
 		return n > 0
 	})
 	stop() // SIGTERM

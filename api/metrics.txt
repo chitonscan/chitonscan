@@ -24,9 +24,6 @@ chitond_dead_total
 chitond_engine_tmp_free_bytes
 chitond_errors_total
 chitond_fetch_duration_seconds
-chitond_heavy_jobs_running
-chitond_heavy_overcommit_total
-chitond_heavy_slots
 chitond_job_duration_seconds
 chitond_jobs_finished_total
 chitond_jobs_lost_total

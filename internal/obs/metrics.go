@@ -39,8 +39,7 @@ type Options struct {
 	Role      string // "ingress" or "worker"
 	Version   string
 	Consumers []string // ingress: the names in the consumers file
-	Lanes     []string
-	Cache     bool // worker: a verdict cache is configured, so chitond_cache_up exists
+	Cache     bool     // worker: a verdict cache is configured, so chitond_cache_up exists
 }
 
 // Limiter bounds the distinct values of a label. A value is lower-cased and
@@ -86,9 +85,9 @@ type Metrics struct {
 	JobsRejected     *prometheus.CounterVec // reason
 	AdmitDuration    prometheus.Histogram
 	ReplicaWaitMiss  prometheus.Counter
-	QueueWaiting     *prometheus.GaugeVec // lane
-	BundlesWaiting   *prometheus.GaugeVec // lane
-	QueueOldestWait  *prometheus.GaugeVec // lane
+	QueueWaiting     prometheus.Gauge
+	BundlesWaiting   prometheus.Gauge
+	QueueOldestWait  prometheus.Gauge
 	QueueLimit       prometheus.Gauge
 	ConsumerRefused  *prometheus.CounterVec // consumer
 	ConsumerUnfinish *prometheus.GaugeVec   // consumer
@@ -97,10 +96,7 @@ type Metrics struct {
 	JobsFinished     *prometheus.CounterVec // outcome, mode, repository, format
 	JobsRunning      prometheus.Gauge
 	Slots            prometheus.Gauge
-	HeavyJobsRunning prometheus.Gauge
-	HeavySlots       prometheus.Gauge
 	JobsYielded      *prometheus.CounterVec // result
-	HeavyOvercommit  prometheus.Counter
 	APIRequests      *prometheus.CounterVec // token, result
 	BytesFetched     prometheus.Counter
 	ChunksScanned    prometheus.Counter
@@ -205,9 +201,9 @@ func (m *Metrics) ingress(o Options) {
 	m.JobsRejected = counterVec("jobs_rejected_total", "Jobs refused before admission.", "reason")
 	m.AdmitDuration = histogram("admit_duration_seconds", "The request, from the first byte to the reply.", AdmitBuckets)
 	m.ReplicaWaitMiss = counter("replica_wait_misses_total", "Replica waits that timed out.")
-	m.QueueWaiting = gaugeVec("queue_waiting", "Waiting jobs: queued plus delayed.", "lane")
-	m.BundlesWaiting = gaugeVec("bundles_waiting", "Bundle jobs waiting: the length of the lane's bundle stream less the group's pending count. Not counted by admit or against the queue limit.", "lane")
-	m.QueueOldestWait = gaugeVec("queue_oldest_wait_seconds", "The age of the oldest job waiting to be taken.", "lane")
+	m.QueueWaiting = gauge("queue_waiting", "Waiting jobs: queued plus delayed.")
+	m.BundlesWaiting = gauge("bundles_waiting", "Bundle jobs waiting: the length of the bundle stream less the group's pending count. Not counted by admit or against the queue limit.")
+	m.QueueOldestWait = gauge("queue_oldest_wait_seconds", "The age of the oldest job waiting to be taken.")
 	m.QueueLimit = gauge("queue_limit", "The configured queue limit.")
 	m.ConsumerRefused = counterVec("consumer_refused_total", "Admissions refused because the consumer's share of the queue was used.", "consumer")
 	m.ConsumerUnfinish = gaugeVec("consumer_unfinished", "A consumer's unfinished jobs.", "consumer")
@@ -216,11 +212,6 @@ func (m *Metrics) ingress(o Options) {
 	zero(m.Admissions, AdmissionResults...)
 	zero(m.JobsRejected, RejectReasons...)
 	zero(m.ConsumerRefused, o.Consumers...)
-	for _, l := range o.Lanes {
-		m.QueueWaiting.WithLabelValues(l)
-		m.BundlesWaiting.WithLabelValues(l)
-		m.QueueOldestWait.WithLabelValues(l)
-	}
 	for _, c := range o.Consumers {
 		m.ConsumerUnfinish.WithLabelValues(c)
 	}
@@ -230,10 +221,7 @@ func (m *Metrics) worker(o Options) {
 	m.JobsFinished = counterVec("jobs_finished_total", "Every finished job.", "outcome", "mode", "repository", "format")
 	m.JobsRunning = gauge("jobs_running", "Jobs running in this pod.")
 	m.Slots = gauge("slots", "The slot count.")
-	m.HeavyJobsRunning = gauge("heavy_jobs_running", "Heavy jobs running in this pod.")
-	m.HeavySlots = gauge("heavy_slots", "The heavy slot count.")
 	m.JobsYielded = counterVec("jobs_yielded_total", "Jobs handed back because the worker was stopping.", "result")
-	m.HeavyOvercommit = counter("heavy_overcommit_total", "Heavy jobs that went over their cap because their size was not known until the download passed the threshold.")
 	m.APIRequests = counterVec("api_requests_total", "Direct scan API requests.", "token", "result")
 	m.BytesFetched = counter("bytes_fetched_total", "Artefact bytes downloaded.")
 	m.ChunksScanned = counter("chunks_scanned_total", "Chunks sent to the engine.")
@@ -272,8 +260,8 @@ func (m *Metrics) worker(o Options) {
 	m.WorkDirFree = gauge("work_dir_free_bytes", "Free space of the scratch volume.")
 	m.WorkDirSize = gauge("work_dir_size_bytes", "Size of the scratch volume.")
 	m.EngineTmpFree = gauge("engine_tmp_free_bytes", "Free space in the engine's temporary volume, when it can be read.")
-	m.Registry.MustRegister(m.JobsFinished, m.JobsRunning, m.Slots, m.HeavyJobsRunning, m.HeavySlots, m.JobsYielded,
-		m.HeavyOvercommit, m.APIRequests, m.BytesFetched, m.ChunksScanned, m.ContentNotOpened, m.ArchiveEntries,
+	m.Registry.MustRegister(m.JobsFinished, m.JobsRunning, m.Slots, m.JobsYielded,
+		m.APIRequests, m.BytesFetched, m.ChunksScanned, m.ContentNotOpened, m.ArchiveEntries,
 		m.UnpackersRunning, m.SpoolReserved, m.SpoolLimit, m.SpoolWaits, m.SpoolErrors, m.ScratchReserved, m.ScratchTotal, m.ScratchDeferrals, m.ScratchLow, m.ScratchFree, m.BundlesTotal, m.BundlesReused, m.JobsLost,
 		m.Errors, m.Callbacks, m.CallbackRetries, m.QueueWait, m.FetchDuration, m.ScanDuration, m.JobDuration,
 		m.ArtefactSize, m.CacheLookups, m.CacheErrors, m.Requeued, m.Dead, m.LeaseLost, m.UnknownKey, m.ClamdUp, m.ClamdSigVersion,

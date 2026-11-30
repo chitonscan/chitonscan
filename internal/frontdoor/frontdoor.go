@@ -61,8 +61,8 @@ var metricReason = map[string]string{
 type Queue interface {
 	queue.Queue
 	Ping(ctx context.Context) error
-	Depths(ctx context.Context) ([]queue.LaneDepth, error)
-	BundleDepths(ctx context.Context) ([]queue.LaneDepth, error)
+	Depths(ctx context.Context) (queue.StreamDepth, error)
+	BundleDepths(ctx context.Context) (queue.StreamDepth, error)
 	Running(ctx context.Context) (int, error)
 	ConsumerUnfinished(ctx context.Context, consumer string) (int64, error)
 	MemoryUse(ctx context.Context) (used, maxmemory int64, err error)
@@ -94,7 +94,6 @@ type RateStore interface {
 type Front struct {
 	Deps
 	in      config.Ingress
-	lanes   map[string]bool
 	memOver atomic.Bool
 	// scratchOver is set when every worker that reports was scratch-low in two samples in a row; scratchLast is
 	// whether the sample before was such a one.
@@ -132,10 +131,7 @@ func New(d Deps) *Front {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	f := &Front{Deps: d, in: d.Cfg.Ingress, lanes: map[string]bool{}}
-	for _, l := range d.Cfg.Lanes {
-		f.lanes[l.Name] = true
-	}
+	f := &Front{Deps: d, in: d.Cfg.Ingress}
 	d.Metrics.QueueLimit.Set(float64(f.in.QueueLimit))
 	return f
 }
@@ -225,8 +221,6 @@ type body struct {
 type Options struct {
 	Archives string
 	OnLimit  string
-	Lane     string
-	Heavy    string
 	// Groups and User label the scan for the dashboard. They are not scanner options and are not in Canonical.
 	Groups []string
 	User   string
@@ -235,11 +229,10 @@ type Options struct {
 var optionValues = map[string][]string{
 	"archives": {"open", "skip"},
 	"onlimit":  {"warn", "fail", "ignore"},
-	"heavy":    {"auto", "always", "never"},
 }
 
 // ParseOptions reads the query of the request line. An unknown parameter or
-// value, a repeated parameter, or an unknown lane is an error. `group` may be
+// value, or a repeated parameter, is an error. `group` may be
 // given up to 8 times, each a different name.
 func (f *Front) ParseOptions(q url.Values) (Options, bool) {
 	var o Options
@@ -263,19 +256,13 @@ func (f *Front) ParseOptions(q url.Values) (Options, bool) {
 		}
 		v := vs[0]
 		switch k {
-		case "lane":
-			if !f.lanes[v] {
-				return o, false
-			}
-			o.Lane = v
-			continue
 		case "user":
 			if !config.UserName.MatchString(v) {
 				return o, false
 			}
 			o.User = v
 			continue
-		case "archives", "onlimit", "heavy":
+		case "archives", "onlimit":
 			ok := false
 			for _, allowed := range optionValues[k] {
 				ok = ok || v == allowed
@@ -291,8 +278,6 @@ func (f *Front) ParseOptions(q url.Values) (Options, bool) {
 			o.Archives = v
 		case "onlimit":
 			o.OnLimit = v
-		case "heavy":
-			o.Heavy = v
 		}
 	}
 	return o, true
@@ -317,14 +302,11 @@ func (o Options) Labels(c config.Consumer) (groups []string, user string) {
 }
 
 // Canonical is the option string stored in the job record: the options that
-// were given, other than the lane, as a sorted query string.
+// were given, as a sorted query string.
 func (o Options) Canonical() string {
 	v := url.Values{}
 	if o.Archives != "" {
 		v.Set("archives", o.Archives)
-	}
-	if o.Heavy != "" {
-		v.Set("heavy", o.Heavy)
 	}
 	if o.OnLimit != "" {
 		v.Set("onlimit", o.OnLimit)
@@ -448,15 +430,8 @@ func (f *Front) webhook(w http.ResponseWriter, r *http.Request) {
 		f.unavailable(w)
 		return
 	}
-	lane := opts.Lane
-	if lane == "" {
-		lane = consumer.Lane
-	}
-	if lane == "" {
-		lane = "default"
-	}
 	job := queue.NewJob{
-		Key: key, Consumer: consumer.Name, JobID: b.JobID, Lane: lane, Repo: b.Repository,
+		Key: key, Consumer: consumer.Name, JobID: b.JobID, Repo: b.Repository,
 		Opts: opts.Canonical(), Sealed: sealed, Expires: exp,
 		QueueLimit: f.in.QueueLimit, ConsumerLimit: f.in.ConsumerLimit, MemoryOver: f.memOver.Load(), ScratchOver: f.scratchOver.Load(),
 	}

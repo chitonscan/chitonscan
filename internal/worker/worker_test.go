@@ -155,7 +155,7 @@ func newRig(t *testing.T, mod func(*config.Worker), runner func(context.Context,
 	if mod != nil {
 		mod(&cfg)
 	}
-	q, _, err := queue.New(ctx, admin, queue.Options{Lanes: []string{"default"}, Lease: cfg.Lease, ReapInterval: cfg.ReapInterval, MaxAttempts: cfg.MaxAttempts, MaxYields: cfg.MaxYields})
+	q, _, err := queue.New(ctx, admin, queue.Options{Lease: cfg.Lease, ReapInterval: cfg.ReapInterval, MaxAttempts: cfg.MaxAttempts, MaxYields: cfg.MaxYields})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func (r *rig) newJob(id string, mod func(*queue.NewJob)) queue.NewJob {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	j := queue.NewJob{Key: key, Consumer: "c", JobID: id, Lane: "default", Repo: "repo", Format: "npm", Name: "pkg", Version: "1.0", Opts: "archives=open",
+	j := queue.NewJob{Key: key, Consumer: "c", JobID: id, Repo: "repo", Format: "npm", Name: "pkg", Version: "1.0", Opts: "archives=open",
 		Sealed: sealed, QueueLimit: 100, ConsumerLimit: 100}
 	if mod != nil {
 		mod(&j)
@@ -779,7 +779,7 @@ func TestEndToEnd(t *testing.T) {
 func TestSlotIsRefilledQuickly(t *testing.T) {
 	var mu sync.Mutex
 	var starts, ends []time.Time
-	r := newRig(t, func(c *config.Worker) { c.Slots, c.HeavySlots = 1, 0 }, func(context.Context, pipeline.Job) (pipeline.Result, error) {
+	r := newRig(t, func(c *config.Worker) { c.Slots = 1 }, func(context.Context, pipeline.Job) (pipeline.Result, error) {
 		mu.Lock()
 		starts = append(starts, time.Now())
 		mu.Unlock()

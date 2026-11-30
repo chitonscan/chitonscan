@@ -23,7 +23,6 @@ type jobState struct {
 	key  queue.JobKey
 	hold queue.Hold
 
-	heavy   bool // counted against the worker's heavy slots; guarded by the worker's mutex
 	started time.Time
 	bundle  bool // a bundle job
 	// scanning is set once the artefact is staged: from then on a stopping worker lets the job carry on.
@@ -137,7 +136,6 @@ func (w *Worker) runJob(e queue.Entry) {
 	defer func() {
 		js.stop(nil)
 		dlcancel()
-		w.endHeavy(js)
 		res.Close()
 		w.noteScratch()
 	}()
@@ -179,9 +177,9 @@ func (w *Worker) runJob(e queue.Entry) {
 		// with the key takes it later. Letting the lease lapse instead would count an attempt
 		// (the reaper sees this worker alive), and three of them would bury a good job.
 		w.Metrics.UnknownKey.Inc()
-		w.log(slog.LevelError, "job.unknown_key", "job", rec.JobID, "attempts", rec.Attempts, "defer_ms", w.Cfg.HeavyDefer.Milliseconds())
+		w.log(slog.LevelError, "job.unknown_key", "job", rec.JobID, "attempts", rec.Attempts, "defer_ms", w.Cfg.Defer.Milliseconds())
 		ok, derr := w.holdCall(dctx, func(c context.Context) (bool, error) {
-			return w.Queue.Defer(c, hold, rec.Key, w.Cfg.HeavyDefer)
+			return w.Queue.Defer(c, hold, rec.Key, w.Cfg.Defer)
 		})
 		if derr == nil && !ok {
 			w.Metrics.LeaseLost.Inc()
@@ -206,23 +204,20 @@ func (w *Worker) runJob(e queue.Entry) {
 	} else {
 		// 6. Run the pipeline.
 		opts := pipeline.ParseOptions(rec.Opts)
-		onHeaders, onThreshold := w.heavyHooks(js, opts.Heavy)
 		res, err := w.Runner.Run(sctx, pipeline.Job{
 			Key: string(rec.Key), ArtefactURL: creds.ArtifactURL, Name: rec.Name, Version: rec.Version,
-			Options: opts, UseCache: true, OnHeaders: onHeaders, OnThreshold: onThreshold,
+			Options: opts, UseCache: true,
 			Handover: w.handoverHook(rec, hold), Hold: hold, OnStaged: func() { js.scanning.Store(true) }, Scratch: res,
 		})
 		if errors.Is(err, pipeline.ErrHandedOver) {
 			// An unpacker has the archive now: this worker holds nothing and sends nothing.
-			w.log(slog.LevelInfo, "job.handed_over", "job", rec.JobID, "lane", rec.Lane)
+			w.log(slog.LevelInfo, "job.handed_over", "job", rec.JobID)
 			s.outcome = "cancelled"
 			return
 		}
-		if errors.Is(err, errHeavyBusy) || errors.Is(err, pipeline.ErrScratchBusy) || errors.Is(err, pipeline.ErrSpoolBusy) {
-			if errors.Is(err, pipeline.ErrScratchBusy) || errors.Is(err, pipeline.ErrSpoolBusy) {
-				w.Metrics.ScratchDeferrals.Inc() // not a failure: the job waits for room, and any worker or unpacker with some takes it
-			}
-			w.deferHeavy(dctx, rec, hold)
+		if errors.Is(err, pipeline.ErrScratchBusy) || errors.Is(err, pipeline.ErrSpoolBusy) {
+			w.Metrics.ScratchDeferrals.Inc() // not a failure: the job waits for room, and any worker or unpacker with some takes it
+			w.deferJob(dctx, rec, hold)
 			s.outcome = "deferred"
 			return
 		}
@@ -394,7 +389,7 @@ func (w *Worker) logFinished(s *summary) {
 		w.Metrics.JobDuration.Observe(total.Seconds())
 	}
 	args := []any{
-		"job", rec.JobID, "consumer", rec.Consumer, "lane", rec.Lane, "repository", repo, "format", format,
+		"job", rec.JobID, "consumer", rec.Consumer, "repository", repo, "format", format,
 		"pkg", rec.Name, "pkg_version", rec.Version, "outcome", outcome, "mode", mode,
 		"chunks", s.res.Chunks, "bytes", s.res.Size, "attempts", s.attempts,
 		"queue_wait_ms", s.queueDur.Milliseconds(), "fetch_ms", s.res.FetchTime.Milliseconds(),

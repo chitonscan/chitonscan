@@ -19,15 +19,14 @@ The rules checked at start are in the design's configuration page; a process tha
 | `CHITOND_VALKEY_TLS` | B | `false` | Use TLS to Valkey |
 | `CHITOND_VALKEY_CA_FILE` | B | system roots | CA bundle for Valkey's certificate |
 | `CHITOND_SEAL_KEYS_FILE` | B | required | File with one key per line as `<version>:<base64 of 32 bytes>`, version 1 to 255. The highest version seals; every version opens |
-| `CHITOND_LANES` | B | `default:1` | Lane names and their weights, `name:weight`, weights 1 to 100 |
 
 ## Ingress
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CHITOND_CONSUMERS_FILE` | required | A JSON list of consumers: `[{"name":"…","secret":"…","lane":"…","groups":["…"],"allowed_groups":["…"],"allowed_users":["…"]}]`. `name` is 1 to 32 characters from `a-z 0-9 -`; `secret` is at least 32 characters; `lane` is optional and, if given, must be a configured lane; `groups` is optional, a list of up to 8 dashboard groups (each 1 to 64 characters from `A-Z a-z 0-9 . _ : -`) the consumer's scans belong to when a job names none (`group`, a single name, is read as a one-item list); `allowed_groups` is optional, a list of the groups the consumer may name in the job's `group` option, each exact or ending in `*` to mean any group that starts so; without it the option is refused; `allowed_users` is optional, a list of the users the consumer may name in the job's `user` option, each exact or starting with `*` to mean any name that ends so (`*@example.org`), or `["*"]` for any; without it the option is refused |
+| `CHITOND_CONSUMERS_FILE` | required | A JSON list of consumers: `[{"name":"…","secret":"…","groups":["…"],"allowed_groups":["…"],"allowed_users":["…"]}]`. `name` is 1 to 32 characters from `a-z 0-9 -`; `secret` is at least 32 characters; `groups` is optional, a list of up to 8 dashboard groups (each 1 to 64 characters from `A-Z a-z 0-9 . _ : -`) the consumer's scans belong to when a job names none (`group`, a single name, is read as a one-item list); `allowed_groups` is optional, a list of the groups the consumer may name in the job's `group` option, each exact or ending in `*` to mean any group that starts so; without it the option is refused; `allowed_users` is optional, a list of the users the consumer may name in the job's `user` option, each exact or starting with `*` to mean any name that ends so (`*@example.org`), or `["*"]` for any; without it the option is refused |
 | `CHITOND_MAX_BODY` | `1M` | The largest request body |
-| `CHITOND_QUEUE_LIMIT` | `10000` | Waiting jobs, across all lanes, at which admission refuses |
+| `CHITOND_QUEUE_LIMIT` | `10000` | Waiting jobs at which admission refuses |
 | `CHITOND_CONSUMER_SHARE` | `auto` | The most unfinished jobs (queued, delayed, running or reported) one consumer may have, as a percentage of `CHITOND_QUEUE_LIMIT`, 1 to 100. At it, admission refuses that consumer alone. `auto` is the smaller of 40 and 90 ÷ (the number of consumers less one), but at least 1, or 100 for one consumer |
 | `CHITOND_ADMIT_TIMEOUT` | `500ms` | How long a call to `admit` may take before the job is refused with 503 |
 | `CHITOND_RETRY_AFTER` | `30s` | The retry hint on a 503, rounded up to whole seconds |
@@ -47,14 +46,12 @@ The rules checked at start are in the design's configuration page; a process tha
 | `CHITOND_SCAN_MODE` | `path` | `path`: the engine reads the staged file; `stream`: a file within the whole-file limit is also sent over the socket, for when the volume is not shared |
 | `CHITOND_WORK_DIR` | `/work` | The scratch directory |
 | `CHITOND_SCRATCH_LIMIT` | empty | The most scratch space the worker reserves, in bytes. Empty means the volume's size. The scratch ledger's total is this, or the volume's size if smaller, less 64 MiB. Set it below the volume's size to leave room for other users of the same disk, and at or below the volume's size limit in the deployment |
-| `CHITOND_SCRATCH_FLOOR` | `1G` | If the volume's real free space, read every 10 seconds, falls below this the worker is scratch-low: it takes no new lane jobs, answers a direct scan with 503 and says so in its status, whatever its ledger says. Bundle jobs go on, because they use no scratch space. It recovers when free space is back above the floor |
+| `CHITOND_SCRATCH_FLOOR` | `1G` | If the volume's real free space, read every 10 seconds, falls below this the worker is scratch-low: it takes no new queue jobs, answers a direct scan with 503 and says so in its status, whatever its ledger says. Bundle jobs go on, because they use no scratch space. It recovers when free space is back above the floor |
 | `CHITOND_ENGINE_TMP_DIR` | empty | The engine's temporary directory, mounted read-only, so the worker can check its free space before streaming. Empty skips the check |
 | Variable | Default | Meaning |
 |---|---|---|
 | `CHITOND_SLOTS` | `2` | Jobs one worker runs at once. This is per worker; the system's capacity is this multiplied by the number of workers |
-| `CHITOND_HEAVY_SLOTS` | `1` | Heavy jobs one worker runs at once; 0 turns the feature off |
-| `CHITOND_HEAVY_THRESHOLD` | `1G` | An artefact over this is heavy |
-| `CHITOND_HEAVY_DEFER` | `30s` | How long a deferred job waits: a heavy one, or one the worker's scratch space cannot cover yet |
+| `CHITOND_DEFER` | `30s` | How long a deferred job waits: one the worker's scratch space or spool cannot cover yet |
 | `CHITOND_SPOOL` | empty | How to reach the spool, where an unpacker writes the entries of an archive and any worker scans them. For an S3-compatible store it is `s3://host[:port]/bucket[/prefix]` with the optional parameters `tls` (default `true`), `region`, `addressing` (`path`, the default, or `virtual`) and `ca` (a file of certificates that the store's certificate is checked against). Empty turns unpacking off: the worker scans an archive's entries itself, one after another. Turn it on only once every worker and unpacker runs a release that has it |
 | `CHITOND_SPOOL_CREDENTIALS_FILE` | required when `CHITOND_SPOOL` is set | A file holding the credentials for the spool: JSON with `accessKey` and `secretKey`. A worker's must allow reading only; an unpacker's allows reading, writing and deleting in the service's area. It is never logged |
 | `CHITOND_SPOOL_LIMIT` | required on an unpacker | The most the service may hold in the spool, in bytes, so that it cannot starve others of the store. The store's own quota, if it has one, is a second line. At least `CHITOND_MAX_FILE_BYTES` + 2 x L + 1 MiB, where L is the largest of `CHITOND_BUNDLE_BYTES`, `CHITOND_STREAM_WHOLE_MAX` and `CHITOND_STREAM_CHUNK` + `CHITOND_CHUNK_OVERLAP` |

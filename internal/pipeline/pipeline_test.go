@@ -549,25 +549,6 @@ func TestCancellation(t *testing.T) {
 	}
 }
 
-// FR-27: the heavy hook sees the size from the headers and can end the job.
-func TestOnHeaders(t *testing.T) {
-	f := newFixture(t, nil)
-	f.serve("/a", []byte("hello"))
-	var seen int64
-	res, err := f.p.Run(context.Background(), Job{Key: "k", ArtefactURL: f.srv.URL + "/a", Name: "n", OnHeaders: func(n int64) error { seen = n; return nil }})
-	if err != nil || res.Outcome != Clean || seen != 5 {
-		t.Fatalf("%+v %v %d", res, err, seen)
-	}
-	deferred := errors.New("deferred")
-	res, err = f.p.Run(context.Background(), Job{Key: "k", ArtefactURL: f.srv.URL + "/a", Name: "n", OnHeaders: func(int64) error { return deferred }})
-	if !errors.Is(err, deferred) || res.Body != "" {
-		t.Fatalf("%+v %v", res, err)
-	}
-	if m, _ := filepath.Glob(filepath.Join(f.p.Cfg.WorkDir, "*")); len(m) != 0 {
-		t.Fatalf("left behind: %v", m)
-	}
-}
-
 // Disk use: the engine's temporary volume is checked before a chunk is sent.
 func TestEngineTmpRoom(t *testing.T) {
 	f := newFixture(t, func(c *config.Worker) { c.EngineTmpDir = "/etmp" })
@@ -618,34 +599,12 @@ func TestBodies(t *testing.T) {
 	if got := GaveUpBody(3); got != `{"error":"gave up after 3 attempts"}` {
 		t.Error(got)
 	}
-	if o := ParseOptions("archives=skip&onlimit=fail&heavy=auto&unknown=1"); o != (Options{Archives: "skip", OnLimit: "fail", Heavy: "auto"}) {
+	if o := ParseOptions("archives=skip&onlimit=fail&unknown=1"); o != (Options{Archives: "skip", OnLimit: "fail"}) {
 		t.Errorf("%+v", o)
 	}
 }
 
 func counterValue(c prometheus.Collector) float64 { return testutil.ToFloat64(c) }
-
-// FR-27: for an artefact whose size is not stated, the job is told when the download passes the
-// heavy threshold, once; with the size stated, that is for OnHeaders and OnThreshold stays quiet.
-func TestOnThreshold(t *testing.T) {
-	f := newFixture(t, func(c *config.Worker) { c.HeavyThreshold = 1000 })
-	f.mux.HandleFunc("/chunked", func(w http.ResponseWriter, r *http.Request) { // no Content-Length
-		for i := 0; i < 5; i++ {
-			_, _ = w.Write(bytes.Repeat([]byte("a"), 400))
-			w.(http.Flusher).Flush()
-		}
-	})
-	f.serve("/stated", bytes.Repeat([]byte("a"), 2000))
-	f.serve("/small", []byte("tiny"))
-	for path, want := range map[string]int{"/chunked": 1, "/stated": 0, "/small": 0} {
-		var calls int
-		res := f.runJob(Job{Key: "k1", ArtefactURL: f.srv.URL + path, Name: "lodash", Version: "1",
-			OnThreshold: func() { calls++ }})
-		if res.Outcome != Clean || calls != want {
-			t.Errorf("%s: %d calls, want %d (%+v)", path, calls, want, res)
-		}
-	}
-}
 
 // FR-5: the engine opens archives itself: the test signature inside a deflated zip, which no scan of the zip's own bytes
 // could match, is found. It needs the real engine (the fake engine looks at bytes and opens nothing).

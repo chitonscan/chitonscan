@@ -16,29 +16,27 @@ local DAY = 86400000
 local function now() local t = redis.call('TIME'); return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000) end
 local function jobkey(jk) return P .. 'job:' .. jk end
 local function leasekey(jk) return P .. 'lease:' .. jk end
--- A lane that starts with ~ is the lane's bundle stream (chiton:b:{lane}), one that starts with ^ its unpack stream
--- (chiton:u:{lane}, read by the unpackers' group); any other is its job stream.
+-- A stream mark: ~ is the bundle stream (chiton:b), ^ the unpack stream (chiton:u, read by the unpackers' group), and q the queue
+-- (chiton:q).
 local UGROUP = 'unpackers'
-local function stream(lane)
-  local c = string.sub(lane, 1, 1)
-  if c == '~' then return P .. 'b:' .. string.sub(lane, 2) end
-  if c == '^' then return P .. 'u:' .. string.sub(lane, 2) end
-  return P .. 'q:' .. lane
+local function stream(m)
+  if m == '~' then return P .. 'b' end
+  if m == '^' then return P .. 'u' end
+  return P .. 'q'
 end
-local function grp(lane)
-  if string.sub(lane, 1, 1) == '^' then return UGROUP end
+local function grp(m)
+  if m == '^' then return UGROUP end
   return GROUP
 end
 local function subkey(jk) return P .. 'sub:' .. jk end
 local function bdkey(jk) return P .. 'bd:' .. jk end
 local SEP = string.char(31)
--- slane is the stream name of the job's entry: a bundle's lane gets the ~ prefix, and an archive that has been handed to an
--- unpacker the ^ prefix.
-local function slane(jk, lane)
+-- smark is the mark of the stream the job's entry is in: ~ for a bundle, ^ for an archive handed to an unpacker, q otherwise.
+local function smark(jk)
   local r = redis.call('HMGET', jobkey(jk), 'kind', 'stage')
-  if r[1] == 'bundle' then return '~' .. lane end
-  if r[2] == 'unpack' then return '^' .. lane end
-  return lane
+  if r[1] == 'bundle' then return '~' end
+  if r[2] == 'unpack' then return '^' end
+  return 'q'
 end
 -- stopsub tells the bundles of an archive that its attempt is over, until the next take moves the epoch on.
 local function stopsub(jk)
@@ -81,15 +79,15 @@ local function merge(jk, outcome, entry, name, reasons)
   if outcome == 'infected' or outcome == 'rejected' or outcome == 'limit' then redis.call('HSET', sk, 'stop', 1) end
 end
 -- rm acknowledges an entry and deletes it from its stream.
-local function rm(lane, id)
-  if lane ~= nil and lane ~= '' and id ~= nil and id ~= '' then
-    redis.call('XACK', stream(lane), grp(lane), id)
-    redis.call('XDEL', stream(lane), id)
+local function rm(mark, id)
+  if mark ~= nil and mark ~= '' and id ~= nil and id ~= '' then
+    redis.call('XACK', stream(mark), grp(mark), id)
+    redis.call('XDEL', stream(mark), id)
   end
 end
--- push adds a new entry for the job to its lane and records it as the job's sid.
-local function push(jk, lane)
-  local id = redis.call('XADD', stream(lane), '*', 'j', jk)
+-- push adds a new entry for the job to the stream with this mark and records it as the job's sid.
+local function push(jk, mark)
+  local id = redis.call('XADD', stream(mark), '*', 'j', jk)
   redis.call('HSET', jobkey(jk), 'sid', id)
   return id
 end
@@ -103,26 +101,24 @@ local function holds(jk, worker, epoch)
   if lease then return lease == worker .. ':' .. tostring(epoch) end
   return (r[2] == 'running' or r[2] == 'reported') and r[3] == worker
 end
-local function pending(lane)
-  local s = stream(lane)
+local function pending(mark)
+  local s = stream(mark)
   if redis.call('EXISTS', s) == 0 then return 0 end
   for _, g in ipairs(redis.call('XINFO', 'GROUPS', s)) do
     local name, pend
     for i = 1, #g, 2 do
       if g[i] == 'name' then name = g[i + 1] elseif g[i] == 'pending' then pend = g[i + 1] end
     end
-    if name == grp(lane) then return pend end
+    if name == grp(mark) then return pend end
   end
   return 0
 end
--- waiting counts queued and delayed jobs: the delayed set plus, for every lane,
--- the job stream's and the unpack stream's lengths less the groups' pending entries.
+-- waiting counts queued and delayed jobs: the delayed set plus the queue's and the unpack stream's lengths less the groups'
+-- pending entries.
 local function waiting()
   local n = redis.call('ZCARD', P .. 'delayed')
-  for _, lane in ipairs(redis.call('SMEMBERS', P .. 'lanes')) do
-    n = n + math.max(0, redis.call('XLEN', stream(lane)) - pending(lane))
-    n = n + math.max(0, redis.call('XLEN', stream('^' .. lane)) - pending('^' .. lane))
-  end
+  n = n + math.max(0, redis.call('XLEN', stream('q')) - pending('q'))
+  n = n + math.max(0, redis.call('XLEN', stream('^')) - pending('^'))
   return n
 end
 -- live is how many unpackers have beaten their heart in the last 30 seconds.
@@ -133,9 +129,9 @@ end
 
 // scriptSources maps a script's name to its body (after the prelude).
 var scriptSources = map[string]string{
-	// ARGV: jk consumer jobId lane repo format name version opts sealed expires queueLimit consumerLimit memoryOver scratchOver
+	// ARGV: jk consumer jobId (unused) repo format name version opts sealed expires queueLimit consumerLimit memoryOver scratchOver
 	"admit": `
-local jk, consumer, lane = ARGV[1], ARGV[2], ARGV[4]
+local jk, consumer = ARGV[1], ARGV[2]
 if redis.call('EXISTS', jobkey(jk)) == 1 then return 'duplicate' end
 local undel = redis.call('EXISTS', P .. 'undel:' .. jk) == 1
 if redis.call('EXISTS', P .. 'done:' .. jk) == 1 and not undel then return 'duplicate' end
@@ -147,14 +143,13 @@ local cj = P .. 'cj:' .. consumer
 redis.call('ZREMRANGEBYSCORE', cj, '-inf', t)
 if redis.call('ZCARD', cj) >= tonumber(ARGV[13]) then return 'consumer_full' end
 redis.call('HSET', jobkey(jk),
-  'v', 1, 'state', 'queued', 'consumer', consumer, 'jobId', ARGV[3], 'lane', lane,
+  'v', 1, 'state', 'queued', 'consumer', consumer, 'jobId', ARGV[3],
   'repo', ARGV[5], 'format', ARGV[6], 'name', ARGV[7], 'version', ARGV[8], 'opts', ARGV[9],
   'sealed', ARGV[10], 'admitted', t, 'expires', ARGV[11],
   'attempts', 0, 'epoch', 0, 'yields', 0, 'lost', 0, 'sid', '', 'worker', '', 'started', 0)
 redis.call('PEXPIRE', jobkey(jk), DAY)
-push(jk, lane)
+push(jk, 'q')
 redis.call('ZADD', cj, t + DAY, jk)
-redis.call('SADD', P .. 'lanes', lane)
 if undel then
   local u = redis.call('HMGET', P .. 'undel:' .. jk, 'outcome', 'result')
   redis.call('HSET', jobkey(jk), 'outcome', u[1], 'result', u[2])
@@ -163,17 +158,17 @@ if undel then
 end
 return 'ok'
 `,
-	// ARGV: jk lane entryId worker leaseMs
+	// ARGV: jk mark entryId worker leaseMs
 	"take": `
-local jk, lane, id, worker = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
+local jk, mark, id, worker = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local r = redis.call('HMGET', jobkey(jk), 'sid', 'expires', 'consumer', 'kind', 'parent', 'pepoch')
-if not r[1] then rm(lane, id) return {'gone'} end
-if r[1] ~= id then rm(lane, id) return {'stale'} end
+if not r[1] then rm(mark, id) return {'gone'} end
+if r[1] ~= id then rm(mark, id) return {'stale'} end
 local t = now()
 local exp = tonumber(r[2]) or 0
 local bundle = r[4] == 'bundle'
 if exp > 0 and exp <= t then
-  rm(lane, id)
+  rm(mark, id)
   redis.call('DEL', jobkey(jk))
   if not bundle then redis.call('ZREM', P .. 'cj:' .. r[3], jk) end
   return {'expired'}
@@ -183,7 +178,7 @@ if bundle then
   local pe = redis.call('HGET', jobkey(r[5]), 'epoch')
   local stop = redis.call('HGET', subkey(r[5]), 'stop')
   if not pe or pe ~= r[6] or stop == '1' then
-    rm(lane, id)
+    rm(mark, id)
     redis.call('DEL', jobkey(jk))
     return {'gone'}
   end
@@ -210,36 +205,37 @@ return 1
 	"defer": `
 local jk = ARGV[1]
 if not holds(jk, ARGV[2], ARGV[3]) then return 0 end
-local r = redis.call('HMGET', jobkey(jk), 'lane', 'sid', 'attempts')
-local a = tonumber(r[3]) - 1
+local r = redis.call('HMGET', jobkey(jk), 'sid', 'attempts')
+local a = tonumber(r[2]) - 1
 if a < 0 then a = 0 end
+local sm = smark(jk)
 redis.call('HSET', jobkey(jk), 'state', 'delayed', 'attempts', a, 'sid', '', 'worker', '')
 redis.call('DEL', leasekey(jk))
 redis.call('ZADD', P .. 'delayed', now() + tonumber(ARGV[4]), jk)
-rm(slane(jk, r[1]), r[2])
+rm(sm, r[1])
 return 1
 `,
 	// ARGV: jk worker epoch maxYields maxAttempts
 	"yield": `
 local jk = ARGV[1]
 if not holds(jk, ARGV[2], ARGV[3]) then return 'not_held' end
-local r = redis.call('HMGET', jobkey(jk), 'lane', 'sid', 'attempts', 'yields', 'result')
-local yields = tonumber(r[4]) + 1
-local attempts = tonumber(r[3])
+local r = redis.call('HMGET', jobkey(jk), 'sid', 'attempts', 'yields', 'result')
+local yields = tonumber(r[3]) + 1
+local attempts = tonumber(r[2])
 if yields <= tonumber(ARGV[4]) then
   attempts = attempts - 1
   if attempts < 0 then attempts = 0 end
   redis.call('HSET', jobkey(jk), 'yields', yields, 'attempts', attempts)
-elseif attempts >= tonumber(ARGV[5]) and (not r[5] or r[5] == '') then
+elseif attempts >= tonumber(ARGV[5]) and (not r[4] or r[4] == '') then
   return 'exhausted'
 else
   redis.call('HSET', jobkey(jk), 'yields', yields)
 end
 redis.call('DEL', leasekey(jk))
 stopsub(jk)
-local sl = slane(jk, r[1])
-rm(sl, r[2])
-push(jk, sl)
+local sm = smark(jk)
+rm(sm, r[1])
+push(jk, sm)
 redis.call('HSET', jobkey(jk), 'state', 'queued', 'worker', '')
 return 'requeued'
 `,
@@ -248,9 +244,8 @@ local t = now()
 local due = redis.call('ZRANGEBYSCORE', P .. 'delayed', '-inf', t, 'LIMIT', 0, 100)
 local n = 0
 for _, jk in ipairs(due) do
-  local lane = redis.call('HGET', jobkey(jk), 'lane')
-  if lane then
-    push(jk, slane(jk, lane))
+  if redis.call('EXISTS', jobkey(jk)) == 1 then
+    push(jk, smark(jk))
     redis.call('HSET', jobkey(jk), 'state', 'queued')
     n = n + 1
   end
@@ -269,24 +264,24 @@ return 1
 	"complete": `
 local jk = ARGV[1]
 if not holds(jk, ARGV[2], ARGV[3]) then return 0 end
-local r = redis.call('HMGET', jobkey(jk), 'lane', 'sid', 'consumer', 'outcome', 'result')
+local r = redis.call('HMGET', jobkey(jk), 'sid', 'consumer', 'outcome', 'result')
 redis.call('SET', P .. 'done:' .. jk, ARGV[4], 'PX', DAY)
 if ARGV[4] == 'undelivered' then
-  redis.call('HSET', P .. 'undel:' .. jk, 'outcome', r[4] or '', 'result', r[5] or '')
+  redis.call('HSET', P .. 'undel:' .. jk, 'outcome', r[3] or '', 'result', r[4] or '')
   redis.call('PEXPIRE', P .. 'undel:' .. jk, DAY)
 end
-rm(slane(jk, r[1]), r[2])
+rm(smark(jk), r[1])
 redis.call('DEL', jobkey(jk), leasekey(jk), subkey(jk), bdkey(jk))
-redis.call('ZREM', P .. 'cj:' .. r[3], jk)
+redis.call('ZREM', P .. 'cj:' .. r[2], jk)
 return 1
 `,
-	// ARGV: jk lane entryId maxAttempts maxLost lost(1 when the holder's pod is gone)
+	// ARGV: jk mark entryId maxAttempts maxLost lost(1 when the holder's pod is gone)
 	"requeue": `
-local jk, lane, id = ARGV[1], ARGV[2], ARGV[3]
+local jk, mark, id = ARGV[1], ARGV[2], ARGV[3]
 local r = redis.call('HMGET', jobkey(jk), 'sid', 'attempts', 'state', 'lost')
-if not r[1] then rm(lane, id) return 'gone' end
+if not r[1] then rm(mark, id) return 'gone' end
 -- An entry that is not the record's current one is stale: queueing the job again would duplicate it.
-if r[1] ~= id then rm(lane, id) return 'gone' end
+if r[1] ~= id then rm(mark, id) return 'gone' end
 if redis.call('EXISTS', leasekey(jk)) == 1 then return 'live' end
 if ARGV[6] == '1' then
   -- The holder's pod vanished: that is not the job's fault, so the take is given back, up to MAX_LOST times.
@@ -295,8 +290,8 @@ if ARGV[6] == '1' then
   redis.call('HSET', jobkey(jk), 'attempts', attempts, 'lost', lost)
   if lost >= tonumber(ARGV[5]) then return 'exhausted' end
 elseif tonumber(r[2]) >= tonumber(ARGV[4]) then return 'exhausted' end
-rm(lane, id)
-push(jk, lane)
+rm(mark, id)
+push(jk, mark)
 stopsub(jk)
 redis.call('HSET', jobkey(jk), 'state', 'queued', 'worker', '')
 return 'requeued'
@@ -304,46 +299,35 @@ return 'requeued'
 	// ARGV: jk mode(worker|reaper) worker epoch maxAttempts reason maxLost
 	"bury": `
 local jk = ARGV[1]
-local r = redis.call('HMGET', jobkey(jk), 'lane', 'sid', 'consumer', 'state', 'attempts', 'kind', 'parent', 'pepoch', 'lost')
+local r = redis.call('HMGET', jobkey(jk), 'sid', 'consumer', 'state', 'attempts', 'kind', 'parent', 'pepoch', 'lost')
 if not r[1] then return 0 end
 if ARGV[2] == 'worker' then
   if not holds(jk, ARGV[3], ARGV[4]) then return 0 end
 else
-  if not (r[4] == 'running' or r[4] == 'reported' or r[4] == 'queued') then return 0 end
+  if not (r[3] == 'running' or r[3] == 'reported' or r[3] == 'queued') then return 0 end
   if redis.call('EXISTS', leasekey(jk)) == 1 then return 0 end
-  if tonumber(r[5]) < tonumber(ARGV[5]) and (tonumber(r[9]) or 0) < tonumber(ARGV[7]) then return 0 end
+  if tonumber(r[4]) < tonumber(ARGV[5]) and (tonumber(r[8]) or 0) < tonumber(ARGV[7]) then return 0 end
 end
-if r[6] == 'bundle' then
+if r[5] == 'bundle' then
   -- A bundle that gave up ends as a failed result of its archive: no callback, no dead-set entry.
   local seq = redis.call('HGET', jobkey(jk), 'seq') or '0'
-  rm('~' .. r[1], r[2])
+  rm('~', r[1])
   redis.call('DEL', leasekey(jk), jobkey(jk))
-  local pe = redis.call('HGET', jobkey(r[7]), 'epoch')
-  if pe and pe == r[8] and redis.call('HGET', subkey(r[7]), 'epoch') == r[8] then
-    redis.call('HINCRBY', subkey(r[7]), 'done', 1)
-    merge(r[7], 'failed', seq, ARGV[6], '')
+  local pe = redis.call('HGET', jobkey(r[6]), 'epoch')
+  if pe and pe == r[7] and redis.call('HGET', subkey(r[6]), 'epoch') == r[7] then
+    redis.call('HINCRBY', subkey(r[6]), 'done', 1)
+    merge(r[6], 'failed', seq, ARGV[6], '')
   end
   return 1
 end
-rm(slane(jk, r[1]), r[2])
+rm(smark(jk), r[1])
 redis.call('DEL', leasekey(jk))
 redis.call('HSET', jobkey(jk), 'state', 'dead', 'error', ARGV[6], 'sid', '', 'worker', '')
 redis.call('ZADD', P .. 'dead', now(), jk)
-redis.call('ZREM', P .. 'cj:' .. r[3], jk)
+redis.call('ZREM', P .. 'cj:' .. r[2], jk)
 redis.call('PEXPIRE', jobkey(jk), 7 * DAY)
 redis.call('DEL', subkey(jk), bdkey(jk))
 return 1
-`,
-	// ARGV: jk lane entryId
-	"giveback": `
-local jk, lane, id = ARGV[1], ARGV[2], ARGV[3]
-local sid = redis.call('HGET', jobkey(jk), 'sid')
-if not sid then rm(lane, id) return 'gone' end
--- A stale entry is only removed; the current one is the record's.
-if sid ~= id then rm(lane, id) return 'gone' end
-rm(lane, id)
-push(jk, lane)
-return 'ok'
 `,
 	// ARGV: parent worker epoch n sha256 form sigver cleanReuseMs
 	"admitbundle": `
@@ -374,16 +358,15 @@ if kept then
     return {'known', redis.call('HGETALL', subkey(jk))}
   end
 end
-local p = redis.call('HMGET', jobkey(jk), 'lane', 'expires', 'name', 'repo', 'format', 'version')
+local p = redis.call('HMGET', jobkey(jk), 'expires', 'name', 'repo', 'format', 'version')
 local bk = jk .. '.' .. n
 local t = now()
 redis.call('HSET', jobkey(bk),
-  'v', 1, 'kind', 'bundle', 'parent', jk, 'pepoch', epoch, 'seq', n, 'state', 'queued', 'consumer', '', 'jobId', '', 'lane', p[1],
-  'repo', p[4], 'format', p[5], 'name', p[3], 'version', p[6], 'opts', '', 'sealed', '', 'admitted', t, 'expires', p[2],
+  'v', 1, 'kind', 'bundle', 'parent', jk, 'pepoch', epoch, 'seq', n, 'state', 'queued', 'consumer', '', 'jobId', '',
+  'repo', p[3], 'format', p[4], 'name', p[2], 'version', p[5], 'opts', '', 'sealed', '', 'admitted', t, 'expires', p[1],
   'attempts', 0, 'epoch', 0, 'yields', 0, 'lost', 0, 'sha', ARGV[5], 'form', ARGV[6], 'sid', '', 'worker', '', 'started', 0)
 redis.call('PEXPIRE', jobkey(bk), DAY)
-push(bk, '~' .. p[1])
-redis.call('SADD', P .. 'lanes', p[1])
+push(bk, '~')
 redis.call('HINCRBY', subkey(jk), 'queued', 1)
 return {'ok', redis.call('HGETALL', subkey(jk))}
 `,
@@ -401,20 +384,20 @@ return redis.call('HGETALL', subkey(jk))
 	"bundledone": `
 local bk = ARGV[1]
 if not holds(bk, ARGV[2], ARGV[3]) then return 0 end
-local r = redis.call('HMGET', jobkey(bk), 'lane', 'sid', 'parent', 'pepoch', 'seq', 'sha')
-local jk = r[3]
+local r = redis.call('HMGET', jobkey(bk), 'sid', 'parent', 'pepoch', 'seq', 'sha')
+local jk = r[2]
 local pe = redis.call('HGET', jobkey(jk), 'epoch')
 if pe and (ARGV[4] == 'clean' or ARGV[4] == 'infected' or ARGV[4] == 'rejected') then
   -- The work was done whatever attempt asked for it, and a later attempt may reuse it. A failure or a limit is not kept.
-  redis.call('HSET', bdkey(jk), r[5], r[6] .. SEP .. ARGV[4] .. SEP .. ARGV[5] .. SEP .. ARGV[6] .. SEP .. ARGV[7] .. SEP .. ARGV[8] .. SEP .. now())
+  redis.call('HSET', bdkey(jk), r[4], r[5] .. SEP .. ARGV[4] .. SEP .. ARGV[5] .. SEP .. ARGV[6] .. SEP .. ARGV[7] .. SEP .. ARGV[8] .. SEP .. now())
   redis.call('PEXPIRE', bdkey(jk), DAY)
 end
-local live = pe and pe == r[4] and redis.call('HGET', subkey(jk), 'epoch') == r[4]
+local live = pe and pe == r[3] and redis.call('HGET', subkey(jk), 'epoch') == r[3]
 if live then
   redis.call('HINCRBY', subkey(jk), 'done', 1)
   merge(jk, ARGV[4], ARGV[5], ARGV[6], ARGV[7])
 end
-rm('~' .. r[1], r[2])
+rm('~', r[1])
 redis.call('DEL', leasekey(bk), jobkey(bk))
 if not live then return {1} end
 return {1, redis.call('HGETALL', subkey(jk))}
@@ -422,14 +405,13 @@ return {1, redis.call('HGETALL', subkey(jk))}
 	// ARGV: jk
 	"revive": `
 local jk = ARGV[1]
-local r = redis.call('HMGET', jobkey(jk), 'state', 'lane', 'consumer')
+local r = redis.call('HMGET', jobkey(jk), 'state', 'consumer')
 if r[1] ~= 'dead' then return 'notdead' end
 redis.call('HSET', jobkey(jk), 'attempts', 0, 'yields', 0, 'state', 'queued', 'error', '')
-push(jk, r[2])
+push(jk, 'q')
 redis.call('ZREM', P .. 'dead', jk)
 redis.call('PEXPIRE', jobkey(jk), DAY)
-redis.call('ZADD', P .. 'cj:' .. r[3], now() + DAY, jk)
-redis.call('SADD', P .. 'lanes', r[2])
+redis.call('ZADD', P .. 'cj:' .. r[2], now() + DAY, jk)
 return 'ok'
 `,
 	// ARGV: jk worker epoch
@@ -437,36 +419,32 @@ return 'ok'
 local jk = ARGV[1]
 if not holds(jk, ARGV[2], ARGV[3]) then return 0 end
 if live() == 0 then return 'none' end
-local r = redis.call('HMGET', jobkey(jk), 'lane', 'sid', 'attempts')
-local a = tonumber(r[3]) - 1
+local r = redis.call('HMGET', jobkey(jk), 'sid', 'attempts')
+local a = tonumber(r[2]) - 1
 if a < 0 then a = 0 end
 redis.call('DEL', leasekey(jk))
-rm(r[1], r[2])
+rm('q', r[1])
 redis.call('HSET', jobkey(jk), 'stage', 'unpack', 'state', 'queued', 'attempts', a, 'worker', '')
-push(jk, '^' .. r[1])
+push(jk, '^')
 return 1
 `,
-	// ARGV: waitMs. Moves archives that have waited that long in an unpack stream, with no unpacker alive, back to their lane.
+	// ARGV: waitMs. Moves archives that have waited that long in an unpack stream, with no unpacker alive, back to the queue.
 	"unpackback": `
 if live() > 0 then return 0 end
 local t = now()
 local n = 0
-for _, lane in ipairs(redis.call('SMEMBERS', P .. 'lanes')) do
-  local s = stream('^' .. lane)
-  if redis.call('EXISTS', s) == 1 then
-    for _, e in ipairs(redis.call('XRANGE', s, '-', '+', 'COUNT', 100)) do
-      local id, jk = e[1], e[2][2]
-      local ms = tonumber(string.match(id, '^(%d+)'))
-      if ms and t - ms >= tonumber(ARGV[1]) and redis.call('EXISTS', leasekey(jk)) == 0 then
-        if redis.call('EXISTS', jobkey(jk)) == 0 then
-          rm('^' .. lane, id)
-        else
-          rm('^' .. lane, id)
-          redis.call('HSET', jobkey(jk), 'stage', '', 'state', 'queued', 'worker', '')
-          push(jk, lane)
-          stopsub(jk)
-          n = n + 1
-        end
+local s = stream('^')
+if redis.call('EXISTS', s) == 1 then
+  for _, e in ipairs(redis.call('XRANGE', s, '-', '+', 'COUNT', 100)) do
+    local id, jk = e[1], e[2][2]
+    local ms = tonumber(string.match(id, '^(%d+)'))
+    if ms and t - ms >= tonumber(ARGV[1]) and redis.call('EXISTS', leasekey(jk)) == 0 then
+      rm('^', id)
+      if redis.call('EXISTS', jobkey(jk)) == 1 then
+        redis.call('HSET', jobkey(jk), 'stage', '', 'state', 'queued', 'worker', '')
+        push(jk, 'q')
+        stopsub(jk)
+        n = n + 1
       end
     end
   end

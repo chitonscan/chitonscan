@@ -120,7 +120,7 @@ func TestHealthEndpoints(t *testing.T) {
 
 // NFR-4: fixed-label counters exist at zero, so increase() sees the first event.
 func TestMetricsAtZero(t *testing.T) {
-	ing := New(Options{Role: "ingress", Consumers: []string{"entrepot"}, Lanes: []string{"default"}})
+	ing := New(Options{Role: "ingress", Consumers: []string{"entrepot"}})
 	if n := testutil.CollectAndCount(ing.Admissions); n != len(AdmissionResults) {
 		t.Errorf("admissions series = %d", n)
 	}
@@ -183,7 +183,7 @@ func TestEveryDocumentedMetricExists(t *testing.T) {
 	want := map[string][]string{
 		"ingress": {"admissions_total", "jobs_rejected_total", "admit_duration_seconds", "replica_wait_misses_total", "queue_waiting",
 			"queue_oldest_wait_seconds", "queue_limit", "consumer_refused_total", "consumer_unfinished", "valkey_up", "valkey_errors_total", "build_info"},
-		"worker": {"jobs_finished_total", "jobs_running", "slots", "heavy_jobs_running", "heavy_slots", "jobs_yielded_total", "heavy_overcommit_total",
+		"worker": {"jobs_finished_total", "jobs_running", "slots", "jobs_yielded_total",
 			"api_requests_total", "bytes_fetched_total", "chunks_scanned_total", "content_not_opened_total", "archive_entries_scanned_total", "errors_total",
 			"callbacks_total", "callback_retries_total", "queue_wait_seconds", "fetch_duration_seconds", "scan_duration_seconds", "job_duration_seconds",
 			"artefact_size_bytes", "cache_lookups_total", "cache_errors_total", "cache_up", "requeued_total", "dead_total", "lease_lost_total", "unknown_seal_key_total", "valkey_up",
@@ -191,7 +191,7 @@ func TestEveryDocumentedMetricExists(t *testing.T) {
 			"work_dir_size_bytes", "engine_tmp_free_bytes", "build_info"},
 	}
 	for role, list := range want {
-		m := New(Options{Role: role, Cache: true, Consumers: []string{"a"}, Lanes: []string{"default"}})
+		m := New(Options{Role: role, Cache: true, Consumers: []string{"a"}})
 		// Vectors with no children yet are not gathered; touch the ones the spec says carry free labels.
 		m.ValkeyErrors.WithLabelValues("admit")
 		if m.JobsFinished != nil {

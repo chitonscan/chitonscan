@@ -236,7 +236,7 @@ func TestAPILargeArchiveIsInline(t *testing.T) {
 	if resp.StatusCode != 200 || r.Outcome != "infected" || r.Mode != "archive" || !strings.Contains(string(r.Findings[0]), `"package":"big.tar!lib/payload.bin"`) {
 		t.Fatalf("%d %s", resp.StatusCode, b)
 	}
-	if n, _ := a.admin.XLen(t.Context(), "chiton:b:default").Result(); n != 0 {
+	if n, _ := a.admin.XLen(t.Context(), "chiton:b").Result(); n != 0 {
 		t.Fatalf("%d bundle jobs were queued by a direct scan", n)
 	}
 }

@@ -47,7 +47,7 @@ func TestReadErrorKeepsEntriesAndSlots(t *testing.T) {
 // back, not buried, so that a worker that has the key can take it during a rotation.
 func TestUnknownKeyIsNotBuried(t *testing.T) {
 	// A deferral long enough that the job is still put aside when it is looked at.
-	r := newRig(t, func(c *config.Worker) { c.HeavyDefer = 10 * time.Second }, nil)
+	r := newRig(t, func(c *config.Worker) { c.Defer = 10 * time.Second }, nil)
 	r.start()
 	// Version 2 of the key, which the worker does not have.
 	j := r.admit("j1", func(j *queue.NewJob) {

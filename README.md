@@ -16,14 +16,11 @@ send a signed job and accept a callback can use it.
 
 Release 1 of the design is built: a queue in Valkey, an ingress role, a worker role,
 alert rules and manifests. Working: authenticated webhook jobs with
-per-consumer secrets, shares and lanes; sealed credentials; leases, redelivery and
+per-consumer secrets and shares; sealed credentials; leases, redelivery and
 burial of poison jobs; whole-file scanning through clamd and overlapping-chunk scanning of
 files over libclamav's 2 GiB limit; limit-exceeded classification; callbacks with retries;
 metrics, structured logs, health endpoints and Prometheus alerts; and a
 verdict cache, in the queue's Valkey, that skips the scan of content already scanned, whoever sent it.
-
-Lanes with weighted polling (each consumer can have its own lane) and heavy slots (a few big scans
-cannot take every slot of a worker) are built.
 
 Autoscaling is part of the reference deployment ([chitonscan-helm](https://github.com/chitonscan/chitonscan-helm)): a KEDA ScaledObject
 scales the workers on the backlog and another scales ingress on its request rate. KEDA is required, and nothing else: the scaler
@@ -56,7 +53,7 @@ largest file are never staged by a worker that scans them itself: they are walke
 An artefact whose size is not stated is staged as it arrives, up to the largest file: if it ends within it, it is an ordinary artefact and is scanned whole, as fast as one that
 stated its size; if it runs past, it is handed over (or, with no unpacker, a tar or a compressed stream is walked from the staged part and the rest of the stream, and anything else is staged on).
 Below `CHITOND_SCRATCH_FLOOR` of real free space a worker is
-*scratch-low*: it takes no new lane job and answers a direct scan with 503, and when every worker is, for 30 seconds, ingress answers `busy`.
+*scratch-low*: it takes no new queue job and answers a direct scan with 503, and when every worker is, for 30 seconds, ingress answers `busy`.
 
 A password-protected archive cannot be inspected, so it is rejected at its first encrypted entry, before anything in it is expanded.
 The decision is made in one place in the pipeline (the walker's `encrypted`), which a later version that handles such archives changes.
@@ -99,7 +96,7 @@ This repository holds the application and publishes its images. The deployment i
 
 | Secret | Keys | Holds |
 |---|---|---|
-| `chitond-consumers` | `consumers.json` | `[{"name":"...","secret":"...","lane":"..."}]`: one entry per sender, each secret at least 32 characters and all different |
+| `chitond-consumers` | `consumers.json` | `[{"name":"...","secret":"..."}]`: one entry per sender, each secret at least 32 characters and all different |
 | `chitond-seal` | `keys` | Lines of `<version>:<base64 of 32 random bytes>`; the highest version seals, every version opens |
 | `chitonscan-valkey-auth` | `password`, `users.acl` | The queue account's password, and Valkey's ACL file: the default account off, and `chitonscan` with `~chiton:*`, `%R~chitona:*` and the commands in `queue.ACLRules` |
 

@@ -55,13 +55,12 @@ const (
 type Options struct {
 	Archives string // "open" or "skip"; empty means the operator's setting
 	OnLimit  string // "warn", "fail" or "ignore"; empty means the operator's setting
-	Heavy    string // "auto", "always" or "never"; empty means auto
 }
 
 // ParseOptions reads the canonical query string stored in the job record.
 func ParseOptions(s string) Options {
 	q, _ := url.ParseQuery(s)
-	return Options{Archives: q.Get("archives"), OnLimit: q.Get("onlimit"), Heavy: q.Get("heavy")}
+	return Options{Archives: q.Get("archives"), OnLimit: q.Get("onlimit")}
 }
 
 // Verdict is what the cache keeps: the digest, the outcome and the signature set.

@@ -110,7 +110,6 @@ type Worker struct {
 
 	mu         sync.Mutex
 	running    map[queue.JobKey]*jobState
-	heavyN     int                      // heavy jobs running
 	apiN       int                      // direct scans this worker is running
 	apiRunning map[string]*atomic.Int32 // direct scans running on this worker, by service account; guarded by mu
 	ledger     *scratch.Ledger
@@ -164,7 +163,6 @@ func New(d Deps) *Worker {
 		// How many archives an unpacker walks at once is not a setting: it is the processors the pod is allowed, which the runtime sees
 		// (it follows the pod's CPU limit).
 		d.Cfg.Slots = max(1, runtime.GOMAXPROCS(0))
-		d.Cfg.HeavySlots = 0
 	}
 	w := &Worker{Deps: d, slots: make(chan struct{}, d.Cfg.Slots), freed: make(chan struct{}, 1), running: map[queue.JobKey]*jobState{}}
 	for i := 0; i < d.Cfg.Slots; i++ {
@@ -172,7 +170,6 @@ func New(d Deps) *Worker {
 	}
 	w.bg, w.bgCancel = context.WithCancel(context.Background())
 	w.Metrics.Slots.Set(float64(d.Cfg.Slots))
-	w.Metrics.HeavySlots.Set(float64(d.Cfg.HeavySlots))
 	w.ledger = newLedger(d)
 	w.Metrics.ScratchTotal.Set(float64(w.ledger.Total()))
 	return w
@@ -299,7 +296,7 @@ func (w *Worker) Run(ctx context.Context) {
 
 	w.pull(ctx)
 
-	// Stop. The worker takes no more lane jobs. A job has CHITOND_SHUTDOWN_GRACE to finish, an unpacker's archive
+	// Stop. The worker takes no more jobs from the queue. A job has CHITOND_SHUTDOWN_GRACE to finish, an unpacker's archive
 	// CHITOND_UNPACK_GRACE, and the worker exits when nothing is left.
 	stopAt := time.Now()
 	w.stopping.Store(true)
@@ -375,8 +372,8 @@ func (w *Worker) takeFree(have int) int {
 	}
 }
 
-// pull is the pull loop: for every free slot it reads one entry, bundle jobs before lane jobs (the queue's order), and not lane
-// jobs at all while the worker is scratch-low. An unpacker reads the unpack streams.
+// pull is the pull loop: for every free slot it reads one entry, bundle jobs before queued jobs (the queue's order), and no queued
+// jobs at all while the worker is scratch-low. An unpacker reads the unpack stream.
 func (w *Worker) pull(ctx context.Context) {
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -410,7 +407,7 @@ func (w *Worker) pull(ctx context.Context) {
 		case w.Unpacker:
 			entries, err = w.Queue.ReadUnpack(ctx, w.ID, free, w.Cfg.Block)
 		case w.scratchLow.Load():
-			// No new lane jobs on a scratch-low worker: only bundle jobs, which use no scratch space, wait for work here.
+			// No new jobs from the queue on a scratch-low worker: only bundle jobs, which use no scratch space, wait for work here.
 			entries, err = w.Queue.ReadBundles(ctx, w.ID, free, w.Cfg.Block)
 		default:
 			entries, err = w.Queue.Read(ctx, w.ID, free, w.Cfg.Block)
@@ -519,7 +516,7 @@ func (w *Worker) Register(h *obs.Health) {
 			"up": w.engine.up, "version": w.engine.version.Engine, "signatureVersion": w.engine.version.Signature,
 			"databaseBuiltAt": w.engine.version.BuiltAt.UTC().Format(time.RFC3339),
 		}
-		o["slots"] = map[string]any{"total": w.Cfg.Slots, "running": len(w.running), "heavyTotal": w.Cfg.HeavySlots, "heavyRunning": w.heavyN}
+		o["slots"] = map[string]any{"total": w.Cfg.Slots, "running": len(w.running)}
 		o["spool"] = map[string]any{"configured": w.Spool != nil, "role": w.roleName(), "ok": w.spoolOK.Load()}
 		o["limits"] = map[string]any{
 			"maxFileBytes": w.Cfg.MaxFileBytes, "chunkSize": w.Cfg.ChunkSize, "chunkOverlap": w.Cfg.ChunkOverlap,
@@ -635,7 +632,7 @@ func (w *Worker) writeStatus(ctx context.Context) {
 	f := map[string]any{
 		"pod": w.ID, "started": w.started.UnixMilli(), "version": w.Version, "engine": w.engine.version.Engine,
 		"sigver": w.engine.version.Signature, "slots": w.Cfg.Slots, "busy": len(w.running),
-		"heavy": w.Cfg.HeavySlots, "heavy_busy": w.heavyN, "role": w.roleName(), "store": w.storeName(),
+		"role": w.roleName(), "store": w.storeName(),
 	}
 	if !w.Unpacker {
 		// Only a worker reports its scratch space: ingress refuses new jobs when every worker that does is out of it.
@@ -657,7 +654,7 @@ func scratchState(low bool) string {
 func (w *Worker) noteScratch() { w.Metrics.ScratchReserved.Set(float64(w.ledger.Reserved())) }
 
 // checkScratch reads the scratch volume's real free space. Below CHITOND_SCRATCH_FLOOR the worker is scratch-low: the
-// ledger is only accounting, and another process may be using the same disk. It takes no new lane jobs, answers a direct
+// ledger is only accounting, and another process may be using the same disk. It takes no new jobs from the queue, answers a direct
 // scan with 503 and says so in its status; bundle jobs, which use no scratch space, go on. It recovers as soon as the
 // free space is back above the floor.
 func (w *Worker) checkScratch(ctx context.Context) {

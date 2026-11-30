@@ -27,7 +27,7 @@ adds the size tests. A row marked **elsewhere** is proved by something this repo
 | FR-19 drain on shutdown | `worker`: `TestShutdownYieldsRunningJobs`, `TestShutdownWaitsForJobsToFinish`, `TestReadinessAndDrain`, `TestDrainingUnpackerKeepsTakingBundles` |
 | FR-20 multi-arch images; installable manifests | the image build: `scripts/check.sh all`, the release workflow (never run until a tag); the manifests are **elsewhere** (chitonscan-helm) |
 | FR-22 durable at-least-once queue; redelivery; dead-letter | `queue`: `TestContractFullAccount`, `TestContractRestrictedAccount` (admit, take, leases, reaper, bury, lost pods, bundles), `TestNewProcessSeesQueuedJobs`, `TestAccessRefusesOtherCommands`; `worker`: `TestPoisonJobIsBuriedWithACallback`, `TestStoredResultIsDeliveredWithoutRescan`, `TestRecoveryRenewsHeldJobs`; `deploy/failure/run.py` (a harness that needs Docker and minutes) |
-| FR-23 pull dispatch; refill within 200 ms | `worker`: `TestSlotsBoundConcurrency`, `TestSlotIsRefilledQuickly`; `queue`: contract `LanesWeighted`, `LanesIdleWake` |
+| FR-23 pull dispatch; refill within 200 ms | `worker`: `TestSlotsBoundConcurrency`, `TestSlotIsRefilledQuickly` |
 | FR-24 verdict cache | `cache`: `TestContract`, `TestMemoryCeiling`, `TestBoundsAndBreaker`; `pipeline`: `TestCache*` (`TestCacheProfile`, `TestCacheOffForAJobWithoutUseCache`); `worker`: `TestVerdictStoredAfterReport`; `app`: `TestVerdictCacheServesTheSecondJob`, `TestVerdictCacheOff`, `TestVerdictCacheDownNeverFailsAJob` |
 | FR-28 a consumer's share | `config`: `TestRule17ConsumerShare`; `queue`: contract `AdmitLimits`; `frontdoor`: `TestRefusals` (`consumer_full`) |
 | FR-29 a stopping worker hands jobs back, up to a limit | `worker`: `TestShutdownYieldsRunningJobs`, `TestStopHandsBackAJobStillFetching`, `TestBundleOutlastingGraceIsTakenByAnotherWorker`; `queue`: contract `Yield`, `YieldExhausted` |
@@ -46,7 +46,6 @@ adds the size tests. A row marked **elsewhere** is proved by something this repo
 | NFR-13 throughput and latency | **elsewhere** (load test) |
 | NFR-14 OpenAPI | `app`: `TestOpenAPIRoutes`, `TestOpenAPIWebhookResponses`, `TestOpenAPIBodies`, `TestOpenAPIDirectScan`; the document is validated by check.sh |
 
-Could requirements built: FR-26 lanes (`queue`: `LanesWeighted`, `LanesIdleWake`; `app`: `TestLanesAreServedByWeight`) and FR-27 heavy slots (`worker`:
-`TestHeavy*`), FR-21 is not built, FR-14 `chitonctl` is not built. FR-31 is in part: a webhook job's groups and user are checked against
+FR-26 lanes and FR-27 heavy slots are withdrawn from the design. FR-21 is not built, FR-14 `chitonctl` is not built. FR-31 is in part: a webhook job's groups and user are checked against
 its consumer's entry (`config`: `TestConsumerLabels`; `frontdoor`: `TestGroupAndUserOptions`, `TestLabels`); the scan records and the
 dashboard are not built.

@@ -113,7 +113,7 @@ func TestGetAPIKey(t *testing.T) {
 	a := admin(t)
 	reset(t, a)
 	ctx := context.Background()
-	q, _, err := queue.New(ctx, restrictedClient(t, a), queue.Options{Lanes: []string{"default"}, Lease: 90 * time.Second, ReapInterval: 15 * time.Second, MaxAttempts: 1, MaxYields: 1})
+	q, _, err := queue.New(ctx, restrictedClient(t, a), queue.Options{Lease: 90 * time.Second, ReapInterval: 15 * time.Second, MaxAttempts: 1, MaxYields: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,11 +134,11 @@ func TestLifetimes(t *testing.T) {
 	a := admin(t)
 	reset(t, a)
 	ctx := context.Background()
-	q, _, err := queue.New(ctx, a, queue.Options{Lanes: []string{"default"}, Lease: 90 * time.Second, ReapInterval: 15 * time.Second, MaxAttempts: 1, MaxYields: 1})
+	q, _, err := queue.New(ctx, a, queue.Options{Lease: 90 * time.Second, ReapInterval: 15 * time.Second, MaxAttempts: 1, MaxYields: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	j := queue.NewJob{Key: queue.KeyOf("a", "1"), Consumer: "a", JobID: "1", Lane: "default", Sealed: "s", QueueLimit: 10, ConsumerLimit: 10}
+	j := queue.NewJob{Key: queue.KeyOf("a", "1"), Consumer: "a", JobID: "1", Sealed: "s", QueueLimit: 10, ConsumerLimit: 10}
 	if _, err := q.Admit(ctx, j); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestLifetimes(t *testing.T) {
 		t.Error("the record outlived complete")
 	}
 	// A buried job's record lives 7 days, and the layout version is recorded.
-	k := queue.NewJob{Key: queue.KeyOf("a", "2"), Consumer: "a", JobID: "2", Lane: "default", Sealed: "s", QueueLimit: 10, ConsumerLimit: 10}
+	k := queue.NewJob{Key: queue.KeyOf("a", "2"), Consumer: "a", JobID: "2", Sealed: "s", QueueLimit: 10, ConsumerLimit: 10}
 	_, _ = q.Admit(ctx, k)
 	es, _ = q.Read(ctx, "w", 1, time.Second)
 	tr, _ = q.Take(ctx, "w", es[0])
@@ -180,7 +180,7 @@ func TestServerChecks(t *testing.T) {
 	a := admin(t)
 	reset(t, a)
 	ctx := context.Background()
-	opt := queue.Options{Lanes: []string{"default"}, Lease: time.Second, ReapInterval: time.Second, MaxAttempts: 3, MaxYields: 10}
+	opt := queue.Options{Lease: time.Second, ReapInterval: time.Second, MaxAttempts: 3, MaxYields: 10}
 	if err := a.ConfigSet(ctx, "maxmemory-policy", "allkeys-lru").Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -205,9 +205,9 @@ func TestNewProcessSeesQueuedJobs(t *testing.T) {
 	a := admin(t)
 	reset(t, a)
 	ctx := context.Background()
-	opt := queue.Options{Lanes: []string{"default"}, Lease: time.Second, ReapInterval: time.Second, MaxAttempts: 3, MaxYields: 10}
+	opt := queue.Options{Lease: time.Second, ReapInterval: time.Second, MaxAttempts: 3, MaxYields: 10}
 	q1, _, _ := queue.New(ctx, a, opt)
-	j := queue.NewJob{Key: queue.KeyOf("a", "1"), Consumer: "a", JobID: "1", Lane: "default", Sealed: "s", QueueLimit: 10, ConsumerLimit: 10}
+	j := queue.NewJob{Key: queue.KeyOf("a", "1"), Consumer: "a", JobID: "1", Sealed: "s", QueueLimit: 10, ConsumerLimit: 10}
 	if _, err := q1.Admit(ctx, j); err != nil {
 		t.Fatal(err)
 	}
@@ -226,18 +226,18 @@ func TestReadRecoversALostGroup(t *testing.T) {
 	a := admin(t)
 	reset(t, a)
 	ctx := context.Background()
-	opt := queue.Options{Lanes: []string{"default"}, Lease: time.Second, ReapInterval: time.Second, MaxAttempts: 3, MaxYields: 10}
+	opt := queue.Options{Lease: time.Second, ReapInterval: time.Second, MaxAttempts: 3, MaxYields: 10}
 	q, _, err := queue.New(ctx, a, opt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Del(ctx, "chiton:q:default").Err(); err != nil {
+	if err := a.Del(ctx, "chiton:q").Err(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.Read(ctx, "w", 1, 50*time.Millisecond); err == nil {
 		t.Fatal("the read of a lost group reported no error")
 	}
-	j := queue.NewJob{Key: queue.KeyOf("a", "1"), Consumer: "a", JobID: "1", Lane: "default", Sealed: "s", QueueLimit: 10, ConsumerLimit: 10}
+	j := queue.NewJob{Key: queue.KeyOf("a", "1"), Consumer: "a", JobID: "1", Sealed: "s", QueueLimit: 10, ConsumerLimit: 10}
 	if _, err := q.Admit(ctx, j); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestWorkerScratchAndAdmitRefusal(t *testing.T) {
 			if restricted {
 				rdb = restrictedClient(t, a)
 			}
-			q, _, err := queue.New(context.Background(), rdb, queue.Options{Lanes: []string{"default"}, Lease: time.Minute, ReapInterval: 10 * time.Second, MaxAttempts: 3, MaxYields: 10})
+			q, _, err := queue.New(context.Background(), rdb, queue.Options{Lease: time.Minute, ReapInterval: 10 * time.Second, MaxAttempts: 3, MaxYields: 10})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -289,7 +289,7 @@ func TestWorkerScratchAndAdmitRefusal(t *testing.T) {
 				t.Fatalf("workers: %d reporting, %d low, %v; want 3 and 2", n, low, err)
 			}
 
-			job := queue.NewJob{Key: "c:j1", Consumer: "c", JobID: "j1", Lane: "default", Sealed: "x", QueueLimit: 100, ConsumerLimit: 100}
+			job := queue.NewJob{Key: "c:j1", Consumer: "c", JobID: "j1", Sealed: "x", QueueLimit: 100, ConsumerLimit: 100}
 			job.ScratchOver = true
 			if res, err := q.Admit(ctx, job); err != nil || res != queue.Scratch {
 				t.Fatalf("admit with every worker low: %v %v, want scratch", res, err)
