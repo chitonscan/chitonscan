@@ -71,7 +71,6 @@ type Verdict struct {
 	Signature  string
 	SigVersion int64
 	At         time.Time
-	Scope      string // the consumer
 	Profile    string // cache.ProfileOpen or cache.ProfileSkip
 }
 

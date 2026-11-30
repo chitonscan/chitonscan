@@ -209,7 +209,7 @@ func (w *Worker) runJob(e queue.Entry) {
 		onHeaders, onThreshold := w.heavyHooks(js, opts.Heavy)
 		res, err := w.Runner.Run(sctx, pipeline.Job{
 			Key: string(rec.Key), ArtefactURL: creds.ArtifactURL, Name: rec.Name, Version: rec.Version,
-			Options: opts, Scope: rec.Consumer, OnHeaders: onHeaders, OnThreshold: onThreshold,
+			Options: opts, UseCache: true, OnHeaders: onHeaders, OnThreshold: onThreshold,
 			Handover: w.handoverHook(rec, hold), Hold: hold, OnStaged: func() { js.scanning.Store(true) }, Scratch: res,
 		})
 		if errors.Is(err, pipeline.ErrHandedOver) {

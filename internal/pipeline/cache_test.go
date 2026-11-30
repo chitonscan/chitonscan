@@ -28,10 +28,10 @@ type memCache struct {
 
 func newMemCache() *memCache { return &memCache{m: map[string]cache.Entry{}} }
 
-func (c *memCache) Get(_ context.Context, scope, sha, profile string) (cache.Entry, bool) {
+func (c *memCache) Get(_ context.Context, sha, profile string) (cache.Entry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	k := cache.Key(scope, sha, profile)
+	k := cache.Key(sha, profile)
 	c.gets = append(c.gets, k)
 	if c.down {
 		return cache.Entry{}, false
@@ -40,10 +40,10 @@ func (c *memCache) Get(_ context.Context, scope, sha, profile string) (cache.Ent
 	return e, ok
 }
 
-func (c *memCache) Put(_ context.Context, scope, sha, profile string, e cache.Entry, _ time.Duration) {
+func (c *memCache) Put(_ context.Context, sha, profile string, e cache.Entry, _ time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.m[cache.Key(scope, sha, profile)] = e
+	c.m[cache.Key(sha, profile)] = e
 }
 
 func (c *memCache) Up() bool { return !c.down }
@@ -94,15 +94,15 @@ func newCacheFixture(t *testing.T, data []byte, mod func(*config.Worker)) *cache
 
 func (cf *cacheFixture) job(mod func(*Job)) Result {
 	cf.t.Helper()
-	j := Job{Key: "k1", ArtefactURL: cf.srv.URL + "/x?token=secret-token", Name: "lodash", Version: "4.17.20", Scope: "c1"}
+	j := Job{Key: "k1", ArtefactURL: cf.srv.URL + "/x?token=secret-token", Name: "lodash", Version: "4.17.20", UseCache: true}
 	if mod != nil {
 		mod(&j)
 	}
 	return cf.runJob(j)
 }
 
-func (cf *cacheFixture) put(scope, profile string, e cache.Entry) {
-	cf.c.Put(context.Background(), scope, hash(cf.data), profile, e, time.Hour)
+func (cf *cacheFixture) put(profile string, e cache.Entry) {
+	cf.c.Put(context.Background(), hash(cf.data), profile, e, time.Hour)
 }
 
 func (cf *cacheFixture) lookups(result string) float64 {
@@ -112,7 +112,7 @@ func (cf *cacheFixture) lookups(result string) float64 {
 // FR-24: an infected verdict is reused while it exists, and the scan is skipped.
 func TestCacheInfectedHitSkipsTheScan(t *testing.T) {
 	cf := newCacheFixture(t, []byte("hello"), nil)
-	cf.put("c1", cache.ProfileOpen, cache.Entry{Outcome: cache.Infected, Sig: "Win.Test.Stored", SigVer: sigVersion - 5, At: time.Now().Add(-30 * 24 * time.Hour).Unix()})
+	cf.put(cache.ProfileOpen, cache.Entry{Outcome: cache.Infected, Sig: "Win.Test.Stored", SigVer: sigVersion - 5, At: time.Now().Add(-30 * 24 * time.Hour).Unix()})
 	res := cf.job(nil)
 	cf.want(res, Infected, `{"format":"entrepot","findings":[{"vulnId":"Win.Test.Stored","severity":"critical","package":"lodash","installedVersion":"4.17.20","title":"Malware detected: Win.Test.Stored"}],"scannerVersion":"`+scanner+`"}`)
 	if cf.eng.scans.Load() != 0 || !res.CacheHit || res.Mode != ModeCached || res.Verdict != nil || res.Signature != "Win.Test.Stored" {
@@ -142,7 +142,7 @@ func TestCacheCleanReuse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cf := newCacheFixture(t, []byte("hello"), func(c *config.Worker) { c.Cache.CleanReuse = tc.reuse })
-			cf.put("c1", cache.ProfileOpen, cache.Entry{Outcome: cache.Clean, SigVer: sigVersion + tc.sigver, At: now(tc.age)})
+			cf.put(cache.ProfileOpen, cache.Entry{Outcome: cache.Clean, SigVer: sigVersion + tc.sigver, At: now(tc.age)})
 			res := cf.job(nil)
 			if res.Outcome != Clean {
 				t.Fatalf("%+v", res)
@@ -157,25 +157,21 @@ func TestCacheCleanReuse(t *testing.T) {
 	}
 }
 
-// T15, FR-24: a verdict is only for the consumer that earned it, and only for the same profile.
-func TestCacheScopeAndProfile(t *testing.T) {
+// FR-24: a verdict is reused only for the same profile, whoever sends the content.
+func TestCacheProfile(t *testing.T) {
 	cf := newCacheFixture(t, []byte("hello"), nil)
-	cf.put("c1", cache.ProfileSkip, cache.Entry{Outcome: cache.Infected, Sig: "Win.Test.Stored", At: time.Now().Unix()})
-	// Another consumer: a miss.
-	if res := cf.job(func(j *Job) { j.Scope = "c2"; j.Options.Archives = config.ArchivesSkip }); res.CacheHit || cf.eng.scans.Load() != 1 {
-		t.Fatalf("another consumer was served: %+v", res)
-	}
-	// The same consumer with archives opened: a miss, so a shallow verdict never stands for a deep scan.
-	if res := cf.job(func(j *Job) { j.Options.Archives = config.ArchivesOpen }); res.CacheHit || cf.eng.scans.Load() != 2 {
+	cf.put(cache.ProfileSkip, cache.Entry{Outcome: cache.Infected, Sig: "Win.Test.Stored", At: time.Now().Unix()})
+	// Archives opened: a miss, so a shallow verdict never stands for a deep scan.
+	if res := cf.job(func(j *Job) { j.Options.Archives = config.ArchivesOpen }); res.CacheHit || cf.eng.scans.Load() != 1 {
 		t.Fatalf("a skip verdict was used for an open job: %+v", res)
 	}
-	// The same consumer and profile: a hit.
-	if res := cf.job(func(j *Job) { j.Options.Archives = config.ArchivesSkip }); !res.CacheHit || cf.eng.scans.Load() != 2 {
+	// The same profile: a hit.
+	if res := cf.job(func(j *Job) { j.Options.Archives = config.ArchivesSkip }); !res.CacheHit || cf.eng.scans.Load() != 1 {
 		t.Fatalf("no hit: %+v", res)
 	}
 	// With no option the operator's setting decides the profile.
 	cf2 := newCacheFixture(t, []byte("hello"), func(c *config.Worker) { c.Archives = config.ArchivesSkip })
-	cf2.put("c1", cache.ProfileSkip, cache.Entry{Outcome: cache.Infected, Sig: "Win.Test.Stored", At: time.Now().Unix()})
+	cf2.put(cache.ProfileSkip, cache.Entry{Outcome: cache.Infected, Sig: "Win.Test.Stored", At: time.Now().Unix()})
 	if res := cf2.job(nil); !res.CacheHit {
 		t.Fatalf("the operator's archives setting was not used for the profile: %+v", res)
 	}
@@ -186,7 +182,7 @@ func TestCacheScanReturnsAVerdictToStore(t *testing.T) {
 	cf := newCacheFixture(t, []byte("hello"), nil)
 	res := cf.job(nil)
 	v := res.Verdict
-	if v == nil || v.Scope != "c1" || v.Profile != cache.ProfileOpen || v.SHA256 != hash(cf.data) || v.Outcome != Clean {
+	if v == nil || v.Profile != cache.ProfileOpen || v.SHA256 != hash(cf.data) || v.Outcome != Clean {
 		t.Fatalf("verdict %+v", v)
 	}
 	if len(cf.c.m) != 0 {
@@ -214,7 +210,7 @@ func TestCacheHitRebuildsContentNotOpened(t *testing.T) {
 			if has := strings.Contains(scanned.Body, "ChitonScan.ContentNotOpened"); has != (name != "chunked") {
 				t.Fatalf("the not-opened finding is present = %v for %s: %s", has, name, scanned.Body)
 			}
-			cf.put("c1", cache.ProfileOpen, cache.Entry{Outcome: cache.Clean, SigVer: scanned.Verdict.SigVersion, At: cf.clk.now().Unix()})
+			cf.put(cache.ProfileOpen, cache.Entry{Outcome: cache.Clean, SigVer: scanned.Verdict.SigVersion, At: cf.clk.now().Unix()})
 			scans := cf.eng.scans.Load()
 			hit := cf.job(nil)
 			if !hit.CacheHit || cf.eng.scans.Load() != scans {
@@ -231,7 +227,7 @@ func TestCacheHitRebuildsContentNotOpened(t *testing.T) {
 // is refused before the cache is asked, so it cannot be given another file's verdict.
 func TestCacheLookupUsesTheDownloadedBytes(t *testing.T) {
 	cf := newCacheFixture(t, []byte("the file whose verdict is stored"), nil)
-	cf.put("c1", cache.ProfileOpen, cache.Entry{Outcome: cache.Clean, SigVer: sigVersion, At: cf.clk.now().Unix()})
+	cf.put(cache.ProfileOpen, cache.Entry{Outcome: cache.Clean, SigVer: sigVersion, At: cf.clk.now().Unix()})
 	other := []byte("a different file")
 	cf.mux.HandleFunc("/y", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Checksum-Sha256", hash(cf.data)) // claims to be the stored file
@@ -253,7 +249,7 @@ func TestCacheLookupUsesTheDownloadedBytes(t *testing.T) {
 // A cache that is down is a miss: the job is scanned as usual.
 func TestCacheDownIsAMiss(t *testing.T) {
 	cf := newCacheFixture(t, []byte("hello"), nil)
-	cf.put("c1", cache.ProfileOpen, cache.Entry{Outcome: cache.Infected, Sig: "Win.Test.Stored", At: time.Now().Unix()})
+	cf.put(cache.ProfileOpen, cache.Entry{Outcome: cache.Infected, Sig: "Win.Test.Stored", At: time.Now().Unix()})
 	cf.c.down = true
 	res := cf.job(nil)
 	if res.Outcome != Clean || res.CacheHit || cf.eng.scans.Load() != 1 {
@@ -261,10 +257,12 @@ func TestCacheDownIsAMiss(t *testing.T) {
 	}
 }
 
-// A job with no scope, or a pipeline with no cache, never touches the cache.
-func TestCacheOffForAJobWithoutScope(t *testing.T) {
+// A job that does not use the cache (a bundle job), or a pipeline with no cache, never touches it.
+func TestCacheOffForAJobWithoutUseCache(t *testing.T) {
 	cf := newCacheFixture(t, []byte("hello"), nil)
-	cf.job(func(j *Job) { j.Scope = "" })
+	if res := cf.job(func(j *Job) { j.UseCache = false }); res.Verdict != nil {
+		t.Fatalf("a verdict to keep from a job that does not use the cache: %+v", res.Verdict)
+	}
 	if len(cf.c.gets) != 0 {
 		t.Fatalf("lookups: %v", cf.c.gets)
 	}
@@ -278,11 +276,11 @@ func TestCacheOffForAJobWithoutScope(t *testing.T) {
 func TestCacheVersionZeroIsUnknown(t *testing.T) {
 	cf := newCacheFixture(t, []byte("hello"), nil)
 	cf.p.Engine = &counting{Engine: zeroVersion{cf.eng.Engine}}
-	cf.put("c1", cache.ProfileOpen, cache.Entry{Outcome: cache.Clean, SigVer: 0, At: cf.clk.now().Add(-48 * time.Hour).Unix()})
+	cf.put(cache.ProfileOpen, cache.Entry{Outcome: cache.Clean, SigVer: 0, At: cf.clk.now().Add(-48 * time.Hour).Unix()})
 	if res := cf.job(nil); res.CacheHit {
 		t.Fatalf("a clean verdict of an unknown signature set, 48 hours old, was reused: %+v", res)
 	}
-	cf.put("c1", cache.ProfileOpen, cache.Entry{Outcome: cache.Clean, SigVer: 0, At: cf.clk.now().Add(-time.Hour).Unix()})
+	cf.put(cache.ProfileOpen, cache.Entry{Outcome: cache.Clean, SigVer: 0, At: cf.clk.now().Add(-time.Hour).Unix()})
 	if res := cf.job(nil); !res.CacheHit {
 		t.Fatalf("a young one was not reused: %+v", res)
 	}

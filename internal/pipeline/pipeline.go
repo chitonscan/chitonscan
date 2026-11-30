@@ -53,9 +53,8 @@ type Job struct {
 	Name        string // the component's name, the package of a finding
 	Version     string
 	Options     Options
-	// Scope is the consumer's name: the verdict cache keeps one consumer's verdicts apart from
-	// another's. Empty turns the cache off for this job.
-	Scope string
+	// UseCache lets the job look up the verdict cache and return a verdict to keep. A bundle job does neither.
+	UseCache bool
 	// OnHeaders is called once with the size from the response headers (-1 when
 	// not given), before the body is read. An error from it ends the job and is
 	// returned as it is: the worker uses it to defer a heavy job.
@@ -637,9 +636,9 @@ func (r *run) classify(ctx context.Context, reply engine.Reply) Result {
 	}
 	// A clean or infected scan that ran to the end can be reused by a later job. A digest that was never learnt, as
 	// when a streamed walk stopped early, has nothing to be kept under.
-	if r.noCache || res.SHA256 == "" {
+	if r.noCache || !r.job.UseCache || res.SHA256 == "" {
 		return res
 	}
-	res.Verdict = &Verdict{SHA256: res.SHA256, Outcome: res.Outcome, Signature: res.Signature, SigVersion: ver.Signature, At: r.p.now(), Scope: r.job.Scope, Profile: r.profile()}
+	res.Verdict = &Verdict{SHA256: res.SHA256, Outcome: res.Outcome, Signature: res.Signature, SigVersion: ver.Signature, At: r.p.now(), Profile: r.profile()}
 	return res
 }

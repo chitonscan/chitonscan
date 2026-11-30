@@ -494,7 +494,7 @@ def verdict_cache(r):
     expect(hits() == 1, f"cache hits {hits()}")
     expect(r.sink.got("ca1")[0][2] == r.sink.got("ca2")[0][2], "the served verdict differs from the scan")
     keys = cache_keys(r)
-    expect(len(keys) == 1 and keys[0].startswith("chiton:cache:entrepot:"), f"cache keys {keys}")
+    expect(len(keys) == 1 and keys[0].startswith("chiton:cache:"), f"cache keys {keys}")
     # Above the cache's ceiling (60%) and below ingress's (80%): new content is scanned and reported, and not cached.
     used = int(re.search(r"used_memory:(\d+)", r.vcli("INFO", "memory").stdout).group(1))
     r.vcli("CONFIG", "SET", "maxmemory", str(int(used / 0.7)))

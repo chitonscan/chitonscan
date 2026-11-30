@@ -44,7 +44,7 @@ func (r *run) profile() string {
 // server states. A hit skips the scan only: the caller still reports and completes the job.
 func (r *run) fromCache(ctx context.Context) (Result, bool) {
 	c := r.p.Cache
-	if c == nil || r.job.Scope == "" || r.res.SHA256 == "" {
+	if c == nil || !r.job.UseCache || r.res.SHA256 == "" {
 		return Result{}, false
 	}
 	count := func(result string) {
@@ -52,7 +52,7 @@ func (r *run) fromCache(ctx context.Context) (Result, bool) {
 			m.CacheLookups.WithLabelValues(result).Inc()
 		}
 	}
-	e, ok := c.Get(ctx, r.job.Scope, r.res.SHA256, r.profile())
+	e, ok := c.Get(ctx, r.res.SHA256, r.profile())
 	if !ok {
 		count("miss")
 		return Result{}, false

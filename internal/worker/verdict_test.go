@@ -21,18 +21,18 @@ type recorder struct {
 }
 
 type put struct {
-	scope, sha, profile string
-	e                   cache.Entry
-	ttl                 time.Duration
+	sha, profile string
+	e            cache.Entry
+	ttl          time.Duration
 }
 
-func (c *recorder) Get(context.Context, string, string, string) (cache.Entry, bool) {
+func (c *recorder) Get(context.Context, string, string) (cache.Entry, bool) {
 	return cache.Entry{}, false
 }
-func (c *recorder) Put(_ context.Context, scope, sha, profile string, e cache.Entry, ttl time.Duration) {
+func (c *recorder) Put(_ context.Context, sha, profile string, e cache.Entry, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.puts = append(c.puts, put{scope, sha, profile, e, ttl})
+	c.puts = append(c.puts, put{sha, profile, e, ttl})
 }
 func (c *recorder) Up() bool { return !c.down }
 func (c *recorder) got() []put {
@@ -51,12 +51,11 @@ func withTTLs(c *config.Worker) {
 	c.Cache.CleanTTL, c.Cache.InfectedTTL = 24*time.Hour, 168*time.Hour
 }
 
-// FR-24: after the report, a clean verdict is stored for 24 hours and an infected one for 7 days,
-// under the consumer's name.
+// FR-24: after the report, a clean verdict is stored for 24 hours and an infected one for 7 days.
 func TestVerdictStoredAfterReport(t *testing.T) {
 	r := newRig(t, withTTLs, func(_ context.Context, j pipeline.Job) (pipeline.Result, error) {
 		res := clean("")
-		res.Verdict = &pipeline.Verdict{SHA256: "aa", Outcome: pipeline.Clean, SigVersion: 7, At: time.Unix(1_700_000_000, 0), Scope: j.Scope, Profile: cache.ProfileOpen}
+		res.Verdict = &pipeline.Verdict{SHA256: "aa", Outcome: pipeline.Clean, SigVersion: 7, At: time.Unix(1_700_000_000, 0), Profile: cache.ProfileOpen}
 		if strings.HasSuffix(j.Key, "bad") || j.Name == "bad" {
 			res.Outcome, res.Signature = pipeline.Infected, "Win.Test"
 			res.Verdict.Outcome, res.Verdict.Signature = pipeline.Infected, "Win.Test"
@@ -81,7 +80,7 @@ func TestVerdictStoredAfterReport(t *testing.T) {
 		default:
 			t.Errorf("outcome %q", p.e.Outcome)
 		}
-		if p.scope != "c" || p.sha != "aa" || p.profile != cache.ProfileOpen || p.e.SigVer != 7 || p.e.At != 1_700_000_000 {
+		if p.sha != "aa" || p.profile != cache.ProfileOpen || p.e.SigVer != 7 || p.e.At != 1_700_000_000 {
 			t.Errorf("%+v", p)
 		}
 	}

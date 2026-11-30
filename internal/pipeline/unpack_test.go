@@ -229,7 +229,7 @@ func (f *fixture) unpackJob(path string, data []byte, q *loopQueue) Result {
 	f.serveSized(path, data)
 	f.up.Cache = f.p.Cache
 	res, err := f.up.RunUnpack(context.Background(), Job{Key: "k1", ArtefactURL: f.srv.URL + path + "?token=secret-token", Name: "lodash", Version: "4.17.20",
-		Scope: "entrepot", Hold: queue.Hold{Worker: "u1", Epoch: 1}})
+		UseCache: true, Hold: queue.Hold{Worker: "u1", Epoch: 1}})
 	if err != nil {
 		f.t.Fatalf("RunUnpack: %v", err)
 	}
