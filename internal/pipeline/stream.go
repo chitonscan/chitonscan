@@ -34,10 +34,6 @@ type srcReader struct {
 	limit int64
 	err   error // a read that failed, or errTooLarge; never io.EOF
 	eof   bool
-	// onPass is called once, when the bytes read pass the heavy threshold of an artefact whose size was not stated: from then on
-	// the job counts as a heavy one, as it does for a staged artefact.
-	onPass    func()
-	threshold int64
 	// skip is how many of the first bytes read were counted and hashed already, when the stream starts with a part that was
 	// staged: they go by without being counted twice.
 	skip int64
@@ -77,13 +73,6 @@ func (s *srcReader) Read(p []byte) (int, error) {
 		if s.n > s.limit {
 			s.err = errTooLarge
 			return 0, errTooLarge
-		}
-		if s.onPass != nil && s.n > s.threshold {
-			f := s.onPass
-			s.onPass = nil
-			s.mu.Unlock()
-			f()
-			s.mu.Lock()
 		}
 		s.h.Write(p[:n])
 	}
@@ -153,10 +142,6 @@ func (r *run) streamFromStaged(f *os.File, n int64, h gohash.Hash, art *fetch.Ar
 	part := &stagedPart{rd: io.NewSectionReader(f, 0, n), size: n}
 	rd := newSrcReader(io.MultiReader(part, art.Body), r.p.Cfg.MaxTotalBytes)
 	rd.h, rd.n, rd.skip = h, n, n
-	if r.job.OnThreshold != nil && !r.passed && n <= r.p.Cfg.HeavyThreshold {
-		rd.onPass, rd.threshold = r.job.OnThreshold, r.p.Cfg.HeavyThreshold
-		r.passed = true
-	}
 	return &source{kind: sniffKind(f), rd: rd, body: art.Body, checksum: art.Checksum, part: part, staged: f}
 }
 
@@ -217,10 +202,6 @@ func (r *run) openSource(ctx context.Context, art *fetch.Artefact) (*source, boo
 	switch kind := sniff(head); {
 	case kind == kindTar || kind.compressed() || (kind == kindRar && r.p.opens(kind)):
 		rd := newSrcReader(br, r.p.Cfg.MaxTotalBytes)
-		if art.Size < 0 && r.job.OnThreshold != nil && !r.passed {
-			rd.onPass, rd.threshold = r.job.OnThreshold, r.p.Cfg.HeavyThreshold
-			r.passed = true
-		}
 		return &source{kind: kind, rd: rd, body: body, checksum: art.Checksum}, true
 	case kind.randomAccess() && art.AcceptRanges && art.Size > 0:
 		if rf, ok := r.p.Fetcher.(fetch.RangeFetcher); ok {

@@ -45,7 +45,7 @@ Jobs are waiting and none has finished for ten minutes.
 
 1. Are workers ready? `kubectl -n chitonscan get pods`. If not, see ChitonavNoWorkers.
 2. Is one very large file occupying every slot? `chitond_jobs_running` against `chitond_slots`, and the workers' `job.finished`
-   lines for a large `bytes`. With heavy slots on, at most `CHITOND_HEAVY_SLOTS` heavy jobs run at once per worker.
+   lines for a large `bytes`. More workers, up to the scaler's cap, take the rest of the queue meanwhile.
 3. Can the workers reach Valkey? `curl -s localhost:8080/status`: `valkey.up`. Look at `chitond_requeued_total` and
    `chitond_dead_total`: jobs that fail and come back are not finishing.
 
@@ -147,7 +147,7 @@ A worker reserves scratch space for every job before it downloads. `chitond_scra
 (`chitond_scratch_reserved_bytes` of `chitond_scratch_total_bytes`) could not cover them yet: they are delayed, not lost, and any worker with room takes them, so look first
 at whether the autoscaler is adding workers, and whether senders state `Content-Length` (an artefact of unknown size reserves `CHITOND_MAX_TOTAL_BYTES` and the
 minimum spool until it ends within the largest file or is recognised as an archive to walk). A worker is *scratch-low* (`chitond_scratch_low` is 1) when the volume's real free space (`chitond_scratch_free_bytes`) is below
-`CHITOND_SCRATCH_FLOOR`: it takes no new lane jobs and answers a direct scan with 503 while it still runs bundle jobs, which use none. Something other than the ledger is
+`CHITOND_SCRATCH_FLOOR`: it takes no new queue jobs and answers a direct scan with 503 while it still runs bundle jobs, which use none. Something other than the ledger is
 using the disk (leftover `job-*`, `bundle-*` and `unpack-*` files are removed at start; look for anything else on the volume), or `CHITOND_SCRATCH_LIMIT` is above the
 volume's real limit. When every worker has been scratch-low for 30 seconds ingress answers new jobs 503 `busy` (`admissions_total{result="scratch"}`) until one recovers; a
 repeat of a job already queued still gets 202. Grow the volume, lower `CHITOND_SLOTS` or `CHITOND_MAX_TOTAL_BYTES`, or add workers.

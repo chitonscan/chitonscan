@@ -161,6 +161,6 @@ func (w *Worker) runBundle(js *jobState, sctx context.Context, rec queue.Job, ho
 	} else if res.Outcome == queue.OutcomeFailed {
 		level = slog.LevelError
 	}
-	w.log(level, "bundle.finished", "job", string(rec.Parent), "seq", rec.Seq, "lane", rec.Lane, "outcome", string(res.Outcome),
+	w.log(level, "bundle.finished", "job", string(rec.Parent), "seq", rec.Seq, "outcome", string(res.Outcome),
 		"entry", res.Entry, "signature", res.Name, "attempts", rec.Attempts, "total_ms", time.Since(t0).Milliseconds(), "stopped", agg.Stop)
 }

@@ -2,11 +2,6 @@
 // scan it whole or in overlapping chunks, classify the engine's reply and
 // build the exact callback body. Every failure inside it becomes a Result with
 // the outcome Failed; the only error it returns is the cancellation of the job.
-//
-// Not yet here, by the delivery plan: the verdict cache (WP-10), heavy-slot
-// deferral beyond the OnHeaders hook (WP-11) and archive extraction (WP-16). Until
-// the last, an artefact over the whole-file limit is scanned in chunks whether
-// or not it is an archive.
 package pipeline
 
 import (
@@ -56,13 +51,9 @@ type Job struct {
 	// UseCache lets the job look the verdict cache up. Set for a webhook job and a direct scan; an archive handed to an
 	// unpacker was looked up by the worker already.
 	UseCache bool
-	// OnHeaders is called once with the size from the response headers (-1 when
-	// not given), before the body is read. An error from it ends the job and is
-	// returned as it is: the worker uses it to defer a heavy job.
+	// OnHeaders, when set, is called once with the size from the response headers (-1 when not given), after the scratch
+	// reservation and before the body is read. An error from it ends the job and is returned as it is.
 	OnHeaders func(size int64) error
-	// OnThreshold is called once, when the size was not in the headers and the download has
-	// passed CHITOND_HEAVY_THRESHOLD: from then on the job is a heavy one.
-	OnThreshold func()
 	// Handover is set on a worker that has a spool. The pipeline calls it once, when it has found that the artefact is an archive
 	// above the largest file, with archives open: it hands the job to the unpackers and reports true, and the worker lets go of
 	// the job at once and downloads nothing more. False means no unpacker is alive and the worker scans the archive itself.
@@ -155,9 +146,8 @@ type run struct {
 	someNested bool
 	// src is set when the artefact is walked where it is, and not staged (see stream.go).
 	src *source
-	// passed is set once Job.OnThreshold has been called, which a second fetch attempt must not repeat.
-	passed bool
-	// abort is the error of Job.OnHeaders, which ends the job without a result.
+	// abort ends the job without a result, for a reason the caller decides on (handed over, deferred, the queue or the engine
+	// out of reach); it is not a scan failure.
 	abort error
 }
 
@@ -337,7 +327,7 @@ func (r *run) stage(ctx context.Context, f *os.File) (Result, bool) {
 		if h := r.job.OnHeaders; h != nil {
 			if err := h(art.Size); err != nil {
 				_ = art.Body.Close()
-				r.abort = err // the caller decides what this means; it is not a scan failure
+				r.abort = err
 				return Result{}, false
 			}
 		}
@@ -417,7 +407,6 @@ func (r *run) copy(ctx context.Context, f *os.File, art *fetch.Artefact) (sum st
 	h := sha256.New()
 	buf := make([]byte, copyBuffer)
 	limit := r.p.Cfg.MaxTotalBytes
-	passed := r.passed || art.Size >= 0 || r.job.OnThreshold == nil // the size was stated, or already reported
 	// An artefact whose size was not stated is staged as it arrives, up to the largest file. If the body ends within
 	// it, it is an ordinary staged artefact, scanned whole. If it runs past, its format is recognised from what is staged:
 	// a tar or a gzip is walked as a stream from here on, and anything else is staged on.
@@ -432,10 +421,6 @@ func (r *run) copy(ctx context.Context, f *os.File, art *fetch.Artefact) (sum st
 			n += int64(m)
 			if n > limit {
 				return "", n, errTooLarge
-			}
-			if !passed && n > r.p.Cfg.HeavyThreshold {
-				passed, r.passed = true, true
-				r.job.OnThreshold()
 			}
 			h.Write(buf[:m])
 			if _, werr := f.Write(buf[:m]); werr != nil {

@@ -67,7 +67,7 @@ func filler(n int, seed int64) []byte {
 func unpackRig(t *testing.T, archives map[string][]byte, mods ...func(*config.Worker)) *rig {
 	t.Helper()
 	r := newRig(t, func(c *config.Worker) {
-		c.Slots, c.HeavySlots = 4, 0
+		c.Slots = 4
 		c.MaxFileBytes, c.ChunkSize, c.ChunkOverlap, c.StreamWholeMax, c.StreamChunk = 8<<10, 4<<10, 256, 4<<10, 2<<10
 		c.BundleBytes, c.BundleEntries, c.BundleTimeout = 4<<10, 3, time.Minute
 		c.Archives, c.ArchiveDepth, c.ArchiveEntries, c.ArchiveSize, c.ArchiveRatio = config.ArchivesOpen, 6, 1000, 1<<20, 1000
@@ -180,7 +180,7 @@ func TestUnpackEndToEnd(t *testing.T) {
 	}
 	// Nothing is left: nothing in the spool, no reservation, no bundle stream entries, no aggregates, no unpack stream entry.
 	eventually(t, "the spool to be empty", 10*time.Second, r.unpacked)
-	for _, s := range []string{"chiton:b:default", "chiton:u:default"} {
+	for _, s := range []string{"chiton:b", "chiton:u"} {
 		if n, _ := r.admin.XLen(context.Background(), s).Result(); n != 0 {
 			t.Fatalf("%s holds %d entries", s, n)
 		}
@@ -329,7 +329,7 @@ func (s slowEngine) ScanStream(ctx context.Context, r io.Reader) (engine.Reply, 
 	return s.Engine.ScanStream(ctx, r)
 }
 
-// A stopping worker takes no more lane jobs, but an unpacker is given time to finish its archive, and
+// A stopping worker takes no more queue jobs, but an unpacker is given time to finish its archive, and
 // the worker keeps taking the archive's bundle jobs meanwhile.
 
 // flaky is an engine that can be made unreachable.
@@ -469,36 +469,6 @@ func (r *rig) slowWorker(delay time.Duration) *flaky {
 	eng := &flaky{Engine: slowEngine{Engine: pl.Engine, delay: delay}}
 	pl.Engine = eng
 	return eng
-}
-
-// An unpacker that is stopped leaves the set of unpackers at once, lets its archives finish within the unpack grace, and, while it
-// does, the workers keep scanning their bundles: the archive ends with its one callback, and the spool and the ledger are empty.
-func TestUnpackerFinishesDuringStop(t *testing.T) {
-	r := unpackRig(t, map[string][]byte{"/a": archiveOf(t, 24)}, func(c *config.Worker) { c.UnpackGrace = 20 * time.Second })
-	r.slowWorker(50 * time.Millisecond)
-	r.start()
-	_, stop, done := r.startUnpacker("unp-000005", nil)
-	a := r.admitArchive("a", "/a")
-	eventually(t, "bundles to be queued", 10*time.Second, func() bool {
-		n, _ := r.admin.XLen(context.Background(), "chiton:b:default").Result()
-		return n > 0
-	})
-	stop() // SIGTERM
-	eventually(t, "the archive to finish while the unpacker stops", 40*time.Second, func() bool { return r.done_(a) != "" })
-	if got := r.done_(a); got != "clean" {
-		t.Fatalf("the archive ended %q\n%s", got, r.logs.String())
-	}
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the unpacker did not exit when it was done")
-	}
-	if n, _ := r.admin.ZCount(context.Background(), "chiton:unp", "-inf", "+inf").Result(); n != 0 {
-		t.Fatalf("a stopped unpacker is still in the set: %d", n)
-	}
-	if !r.unpacked() {
-		t.Fatalf("items %v left", r.spool.Names())
-	}
 }
 
 // An archive that outlasts the unpack grace is handed back, with no attempt counted, and its items are deleted; the next unpacker

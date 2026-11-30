@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -47,14 +46,12 @@ func (q *Valkey) Reap(ctx context.Context, worker string, bury func(Job) error) 
 	st.Released = int(asInt(res))
 
 	var errs []error
-	for _, lane := range q.opt.Lanes {
-		for _, l := range []string{lane, BundleMark + lane, UnpackMark + lane} {
-			if err := q.reapLane(ctx, l, bury, &st, &errs); err != nil {
-				return st, errors.Join(append(errs, err)...)
-			}
+	for _, m := range marks {
+		if err := q.reapStream(ctx, m, bury, &st, &errs); err != nil {
+			return st, errors.Join(append(errs, err)...)
 		}
 	}
-	// An archive that has waited 60 seconds in an unpack stream with no unpacker alive goes back to its lane, to be scanned inline.
+	// An archive that has waited 60 seconds in the unpack stream with no unpacker alive goes back to the queue, to be scanned inline.
 	if res, err := q.call(ctx, "unpackback", ms(q.unpackWait())); err != nil {
 		errs = append(errs, err)
 	} else {
@@ -70,17 +67,15 @@ func (q *Valkey) Reap(ctx context.Context, worker string, bury func(Job) error) 
 		return st, errors.Join(append(errs, q.note(err))...)
 	}
 	// Delete group members with no pending entries that have been idle for an hour.
-	for _, lane := range q.opt.Lanes {
-		for _, l := range []string{lane, BundleMark + lane, UnpackMark + lane} {
-			cs, err := q.rdb.XInfoConsumers(ctx, stream(l), groupOf(l)).Result()
-			if err != nil {
-				return st, errors.Join(append(errs, q.note(err))...)
-			}
-			for _, c := range cs {
-				if c.Pending == 0 && c.Idle >= time.Hour {
-					if err := q.rdb.XGroupDelConsumer(ctx, stream(l), groupOf(l), c.Name).Err(); err != nil {
-						return st, errors.Join(append(errs, q.note(err))...)
-					}
+	for _, m := range marks {
+		cs, err := q.rdb.XInfoConsumers(ctx, stream(m), groupOf(m)).Result()
+		if err != nil {
+			return st, errors.Join(append(errs, q.note(err))...)
+		}
+		for _, c := range cs {
+			if c.Pending == 0 && c.Idle >= time.Hour {
+				if err := q.rdb.XGroupDelConsumer(ctx, stream(m), groupOf(m), c.Name).Err(); err != nil {
+					return st, errors.Join(append(errs, q.note(err))...)
 				}
 			}
 		}
@@ -88,25 +83,25 @@ func (q *Valkey) Reap(ctx context.Context, worker string, bury func(Job) error) 
 	return st, errors.Join(errs...)
 }
 
-// reapLane lists pending entries idle for at least the lease, 100 at a time,
+// reapStream lists pending entries idle for at least the lease, 100 at a time,
 // oldest first, and requeues or buries each.
-func (q *Valkey) reapLane(ctx context.Context, lane string, bury func(Job) error, st *ReapStats, errs *[]error) error {
+func (q *Valkey) reapStream(ctx context.Context, mark string, bury func(Job) error, st *ReapStats, errs *[]error) error {
 	start := "-"
 	for {
 		ps, err := q.rdb.XPendingExt(ctx, &redis.XPendingExtArgs{
-			Stream: stream(lane), Group: groupOf(lane), Idle: q.opt.Lease, Start: start, End: "+", Count: 100,
+			Stream: stream(mark), Group: groupOf(mark), Idle: q.opt.Lease, Start: start, End: "+", Count: 100,
 		}).Result()
 		if err != nil {
 			return q.note(err)
 		}
 		for _, p := range ps {
 			start = "(" + p.ID
-			msgs, err := q.rdb.XRangeN(ctx, stream(lane), p.ID, p.ID, 1).Result()
+			msgs, err := q.rdb.XRangeN(ctx, stream(mark), p.ID, p.ID, 1).Result()
 			if err != nil {
 				return q.note(err)
 			}
 			if len(msgs) == 0 { // the entry was deleted behind the group's back
-				if err := q.rdb.XAck(ctx, stream(lane), groupOf(lane), p.ID).Err(); err != nil {
+				if err := q.rdb.XAck(ctx, stream(mark), groupOf(mark), p.ID).Err(); err != nil {
 					return q.note(err)
 				}
 				st.Gone++
@@ -121,7 +116,7 @@ func (q *Valkey) reapLane(ctx context.Context, lane string, bury func(Job) error
 			if lost {
 				flag = 1
 			}
-			res, err := q.call(ctx, "requeue", jk, lane, p.ID, q.opt.MaxAttempts, q.maxLost(), flag)
+			res, err := q.call(ctx, "requeue", jk, mark, p.ID, q.opt.MaxAttempts, q.maxLost(), flag)
 			if err != nil {
 				return err
 			}
@@ -148,7 +143,7 @@ func (q *Valkey) reapLane(ctx context.Context, lane string, bury func(Job) error
 					continue
 				}
 				st.Buried++
-				if bury == nil || strings.HasPrefix(lane, BundleMark) {
+				if bury == nil || mark == BundleMark {
 					continue // a bundle has no callback
 				}
 				if j, found, err := q.Get(ctx, JobKey(jk)); err != nil {

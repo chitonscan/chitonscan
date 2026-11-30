@@ -286,18 +286,6 @@ func TestReservationBusyAndNever(t *testing.T) {
 	}
 }
 
-// An artefact of unknown size that is walked as it streams in becomes a heavy job when the bytes read pass the threshold,
-// once, as a staged one does.
-func TestStreamedArchiveCountsAsHeavyWhenItPassesTheThreshold(t *testing.T) {
-	f, _ := streamFixture(t, func(c *config.Worker) { c.HeavyThreshold = 10 << 10 })
-	f.serve("/u", tarOf(t, smallEnts(12)...))
-	var passed atomic.Int32
-	res := f.runJob(Job{Key: "k1", ArtefactURL: f.srv.URL + "/u", Name: "lodash", OnThreshold: func() { passed.Add(1) }})
-	if res.Outcome != Clean || passed.Load() != 1 {
-		t.Fatalf("%s, threshold passed %d times", res.Outcome, passed.Load())
-	}
-}
-
 // An artefact of unknown size is staged as it arrives, up to the largest file. If the body ends within it, it is an ordinary
 // staged artefact, scanned whole, whatever it is; past it, a tar or a gzip is walked as a stream and anything else is staged on.
 func TestUnknownSizeIsStagedUpToTheLargestFile(t *testing.T) {

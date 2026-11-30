@@ -67,7 +67,7 @@ func TestWorkerDefaults(t *testing.T) {
 		w.StreamChunk != 128<<20 || w.StreamWholeMax != 512<<20 {
 		t.Errorf("size defaults: %+v", w)
 	}
-	if w.Slots != 2 || w.HeavySlots != 1 || w.Lease != 90*time.Second || w.JobTimeout != 2*time.Hour ||
+	if w.Slots != 2 || w.Defer != 30*time.Second || w.Lease != 90*time.Second || w.JobTimeout != 2*time.Hour ||
 		w.ShutdownGrace != 2*time.Minute || w.ReapInterval != 15*time.Second || w.MaxAttempts != 3 || w.MaxYields != 10 {
 		t.Errorf("timing defaults: %+v", w)
 	}
@@ -80,9 +80,6 @@ func TestWorkerDefaults(t *testing.T) {
 	}
 	if !w.Cache.Enabled() || w.Cache.MemoryCeiling != 60 || w.APISlots != 1 || w.API {
 		t.Errorf("cache and api defaults: %+v", w.Cache)
-	}
-	if len(c.Lanes) != 1 || c.Lanes[0] != (Lane{"default", 1}) {
-		t.Errorf("lanes = %v", c.Lanes)
 	}
 }
 
@@ -139,7 +136,7 @@ func TestBadValues(t *testing.T) {
 	for key, val := range map[string]string{
 		"CHITOND_ROLE": "both", "CHITOND_LOG_LEVEL": "loud", "CHITOND_SCAN_MODE": "pipe", "CHITOND_ON_LIMIT": "maybe",
 		"CHITOND_ON_NOT_OPENED": "x", "CHITOND_ARCHIVES": "x", "CHITOND_SLOTS": "two", "CHITOND_LEASE": "soon",
-		"CHITOND_MAX_FILE_BYTES": "12X", "CHITOND_VALKEY_TLS": "maybe", "CHITOND_LANES": "default", "CHITOND_DENY_NETS": "nonsense",
+		"CHITOND_MAX_FILE_BYTES": "12X", "CHITOND_VALKEY_TLS": "maybe", "CHITOND_DENY_NETS": "nonsense",
 	} {
 		f := newFixture(t, RoleWorker)
 		f.env[key] = val
@@ -173,7 +170,6 @@ func TestWorkerRules(t *testing.T) {
 		"5 chunk":                      {"rule 5", map[string]string{"CHITOND_STREAM_CHUNK": "16M"}},
 		"6 total < file":               {"rule 6", map[string]string{"CHITOND_MAX_TOTAL_BYTES": "1G"}},
 		"7 no slots":                   {"rule 7", map[string]string{"CHITOND_SLOTS": "0"}},
-		"7 heavy = slots":              {"rule 7", map[string]string{"CHITOND_HEAVY_SLOTS": "2"}},
 		"7 api > slots":                {"rule 7", map[string]string{"CHITOND_API_SLOTS": "3"}},
 		"8 short lease":                {"rule 8", map[string]string{"CHITOND_LEASE": "10s"}},
 		"8 lease > timeout":            {"rule 8", map[string]string{"CHITOND_JOB_TIMEOUT": "60s"}},
@@ -204,36 +200,12 @@ func TestWorkerRules(t *testing.T) {
 			f.mustFail(tc.rule)
 		})
 	}
-	// Heavy slots may be 0 (the feature off) and API slots may equal the slots.
+	// API slots may equal the slots.
 	f := newFixture(t, RoleWorker)
-	f.env["CHITOND_HEAVY_SLOTS"], f.env["CHITOND_API_SLOTS"] = "0", "2"
+	f.env["CHITOND_API_SLOTS"] = "2"
 	if _, err := f.load(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// Rule 10.
-func TestRule10Lanes(t *testing.T) {
-	f := newFixture(t, RoleIngress)
-	f.env["CHITOND_LANES"] = "default:1,bulk:5,bulk:2"
-	f.mustFail("rule 10")
-	f = newFixture(t, RoleIngress)
-	f.env["CHITOND_LANES"] = "default:1"
-	f.consumers(`[{"name":"a","secret":"` + strings.Repeat("a", 32) + `","lane":"fast"}]`)
-	f.mustFail("rule 10")
-	f = newFixture(t, RoleIngress)
-	f.env["CHITOND_LANES"] = "fast:1"
-	f.mustFail("lane default")
-	f = newFixture(t, RoleIngress)
-	f.env["CHITOND_LANES"] = "default:1,fast:100"
-	f.consumers(`[{"name":"a","secret":"` + strings.Repeat("a", 32) + `","lane":"fast"}]`)
-	if c, err := f.load(); err != nil || len(c.Lanes) != 2 {
-		t.Fatalf("%v", err)
-	}
-	f.env["CHITOND_LANES"] = "default:0"
-	f.mustFail("CHITOND_LANES")
-	f.env["CHITOND_LANES"] = "default:101"
-	f.mustFail("CHITOND_LANES")
 }
 
 // Rule 13.
@@ -417,7 +389,7 @@ func TestEverySettingIsDocumented(t *testing.T) {
 		}
 		docs += string(b)
 	}
-	if len(code) < 80 {
+	if len(code) < 75 {
 		t.Fatalf("only %d settings found in the code", len(code))
 	}
 	for v := range code {
@@ -460,7 +432,7 @@ func TestUnpackerSettingsAndRules(t *testing.T) {
 	// An unpacker is not asked for anything an engine or a slot needs.
 	f := unpackerFixture(t)
 	f.env["CHITOND_SLOTS"] = "1"
-	f.env["CHITOND_HEAVY_SLOTS"] = "5"
+	f.env["CHITOND_API_SLOTS"] = "5"
 	if _, err := f.load(); err != nil {
 		t.Fatalf("slot settings are not an unpacker's to check: %v", err)
 	}

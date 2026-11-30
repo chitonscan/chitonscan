@@ -38,8 +38,7 @@ Rig, expect, wait_for, Fail, sh, job_key, RUN, PASSWORD = (
 SLOTS = 4
 JOB_SECONDS = 1  # how long a "slow" job's artefact takes to download: the job's duration
 # One consumer may use the whole queue, and the queue is deep enough for a burst.
-LOAD_ENV = {"CHITOND_QUEUE_LIMIT": "200000", "CHITOND_CONSUMER_SHARE": "100", "CHITOND_SLOTS": str(SLOTS),
-            "CHITOND_HEAVY_SLOTS": "1"}
+LOAD_ENV = {"CHITOND_QUEUE_LIMIT": "200000", "CHITOND_CONSUMER_SHARE": "100", "CHITOND_SLOTS": str(SLOTS)}
 RESULTS = {}
 
 
@@ -197,25 +196,22 @@ def sustained(r):
 
 
 def mixed_sizes(r):
-    """Mixed sizes: a few large artefacts do not hold every slot; small jobs keep flowing."""
+    """Mixed sizes: large artefacts on some slots do not stop small jobs flowing through the others."""
     (_,) = start_ingress(r)
-    (w,) = start_workers(r, 1, {"CHITOND_HEAVY_THRESHOLD": "1M", "CHITOND_HEAVY_DEFER": "5s"})
-    big = [f"mxbig{i}" for i in range(4)]
+    start_workers(r, 1)
+    big = [f"mxbig{i}" for i in range(SLOTS // 2)]
     post_all(r, ["in1"], [(i, "big", 25) for i in big])  # 12 MB each, 25 seconds
     time.sleep(3)
     small = [f"mxs{i}" for i in range(100)]
     t0 = time.time()
     post_all(r, ["in1"], [(i, "clean", 0) for i in small])
-    peak = 0.0
     while not all(r.sink.got(i) for i in small) and time.time() - t0 < 60:
-        peak = max(peak, r.metric(w, "chitond_heavy_jobs_running") or 0)
         time.sleep(0.2)
     took = time.time() - t0
     big_done = sum(1 for i in big if r.sink.got(i))
-    record("mixed_sizes", small_jobs=len(small), small_seconds=took, heavy_running_peak=peak, large_finished_meanwhile=big_done)
+    record("mixed_sizes", small_jobs=len(small), small_seconds=took, large_finished_meanwhile=big_done)
     expect(all(r.sink.got(i) for i in small), "small jobs did not finish while large ones ran")
     expect(took < 20, f"small jobs took {took:.0f}s behind large ones")
-    expect(peak <= 1, f"{peak} heavy jobs at once with one heavy slot")
     wait_callbacks(r, big, 240)
     expect(all(len(r.sink.got(i)) == 1 for i in big), "a large job was reported other than once")
 

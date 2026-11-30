@@ -139,7 +139,7 @@ func newRig(t *testing.T, mod func(*config.Config)) *rig {
 	_ = admin.ConfigSet(ctx, "maxmemory-policy", "noeviction").Err()
 
 	cfg := &config.Config{
-		Role: config.RoleIngress, Lanes: []config.Lane{{Name: "default", Weight: 1}, {Name: "bulk", Weight: 1}},
+		Role:     config.RoleIngress,
 		DenyNets: defaultDeny(t),
 		Ingress: config.Ingress{
 			Consumers: []config.Consumer{{Name: "entrepot", Secret: exampleSecret}},
@@ -151,11 +151,7 @@ func newRig(t *testing.T, mod func(*config.Config)) *rig {
 	if mod != nil {
 		mod(cfg)
 	}
-	var lanes []string
-	for _, l := range cfg.Lanes {
-		lanes = append(lanes, l.Name)
-	}
-	real, _, err := queue.New(ctx, admin, queue.Options{Lanes: lanes, Lease: time.Minute, ReapInterval: time.Second, MaxAttempts: 3, MaxYields: 10})
+	real, _, err := queue.New(ctx, admin, queue.Options{Lease: time.Minute, ReapInterval: time.Second, MaxAttempts: 3, MaxYields: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +166,7 @@ func newRig(t *testing.T, mod func(*config.Config)) *rig {
 	for _, c := range cfg.Ingress.Consumers {
 		consumers = append(consumers, c.Name)
 	}
-	m := obs.New(obs.Options{Role: config.RoleIngress, Version: "test", Consumers: consumers, Lanes: lanes})
+	m := obs.New(obs.Options{Role: config.RoleIngress, Version: "test", Consumers: consumers})
 	r.front = New(Deps{Cfg: cfg, Queue: r.q, Sealer: sealer, Metrics: m, Log: obs.NewLogger(r.logs, slog.LevelDebug, "ingress"), Now: func() time.Time { return r.now }})
 	r.mux = http.NewServeMux()
 	r.health = obs.NewHealth("ingress", "test", m.Registry)
@@ -277,7 +273,7 @@ func TestWorkedExample(t *testing.T) {
 	r.want(rec, 202, "")
 
 	job, ok := r.record("entrepot", "3f2a9c1e-7b64-4d0a-9a55-0c1d2e3f4a5b")
-	if !ok || job.State != queue.StateQueued || job.Lane != "default" || job.Repo != "npm-proxy" || job.Name != "lodash" ||
+	if !ok || job.State != queue.StateQueued || job.Repo != "npm-proxy" || job.Name != "lodash" ||
 		job.Version != "4.17.20" || job.Format != "npm" || job.Opts != "onlimit=warn" || !job.Expires.Equal(time.Date(2026, 11, 26, 12, 15, 0, 0, time.UTC)) {
 		t.Fatalf("record = %+v", job)
 	}
@@ -342,10 +338,10 @@ func TestAuthentication(t *testing.T) {
 	r.want(r.job(scan("a1", nil)), 202, "")
 }
 
-// Two consumers: the secret that matches identifies the consumer and gives its lane.
+// Two consumers: the secret that matches identifies the consumer.
 func TestSeveralConsumers(t *testing.T) {
 	r := newRig(t, func(c *config.Config) {
-		c.Ingress.Consumers = []config.Consumer{{Name: "first", Secret: exampleSecret}, {Name: "second", Secret: secondSecret, Lane: "bulk"}}
+		c.Ingress.Consumers = []config.Consumer{{Name: "first", Secret: exampleSecret}, {Name: "second", Secret: secondSecret}}
 	})
 	r.want(r.post(WebhookPath, scan("same-id", nil), secondSecret), 202, "")
 	r.want(r.post(WebhookPath, scan("same-id", nil), exampleSecret), 202, "")
@@ -353,14 +349,6 @@ func TestSeveralConsumers(t *testing.T) {
 	b, ok2 := r.record("first", "same-id")
 	if !ok1 || !ok2 || a.Key == b.Key {
 		t.Fatal("the same jobId from two consumers must be two jobs")
-	}
-	if a.Lane != "bulk" || b.Lane != "default" {
-		t.Fatalf("lanes %q %q", a.Lane, b.Lane)
-	}
-	// A lane option beats the consumer's lane.
-	r.want(r.post(WebhookPath+"?lane=default", scan("other", nil), secondSecret), 202, "")
-	if rec, _ := r.record("second", "other"); rec.Lane != "default" {
-		t.Fatalf("lane = %q", rec.Lane)
 	}
 }
 
@@ -464,18 +452,18 @@ func TestBodyLimit(t *testing.T) {
 // FR-26: options on the request line, on a ping as well as a scan.
 func TestOptions(t *testing.T) {
 	r := newRig(t, nil)
-	for _, q := range []string{"archives=open", "archives=skip", "onlimit=warn", "onlimit=fail", "onlimit=ignore", "heavy=auto", "heavy=always", "heavy=never", "lane=bulk", "archives=skip&onlimit=fail&heavy=never&lane=bulk"} {
+	for _, q := range []string{"archives=open", "archives=skip", "onlimit=warn", "onlimit=fail", "onlimit=ignore", "archives=skip&onlimit=fail"} {
 		r.want(r.post(WebhookPath+"?"+q, map[string]any{"type": "ping", "scanner": "x"}, exampleSecret), 200, `{"ok":true}`)
 	}
-	for _, q := range []string{"archives=maybe", "onlimit=loud", "heavy=sometimes", "lane=nonexistent", "colour=red", "archives=open&archives=skip", "archives=", "lane="} {
+	for _, q := range []string{"archives=maybe", "onlimit=loud", "heavy=always", "lane=bulk", "colour=red", "archives=open&archives=skip", "archives="} {
 		r.want(r.post(WebhookPath+"?"+q, map[string]any{"type": "ping", "scanner": "x"}, exampleSecret), 400, "bad option")
 		r.want(r.post(WebhookPath+"?"+q, scan("o", nil), exampleSecret), 400, "bad option")
 	}
-	// The canonical string holds what was given, sorted, without the lane.
-	r.want(r.post(WebhookPath+"?onlimit=fail&lane=bulk&archives=skip", scan("canon", nil), exampleSecret), 202, "")
+	// The canonical string holds what was given, sorted.
+	r.want(r.post(WebhookPath+"?onlimit=fail&archives=skip", scan("canon", nil), exampleSecret), 202, "")
 	rec, _ := r.record("entrepot", "canon")
-	if rec.Opts != "archives=skip&onlimit=fail" || rec.Lane != "bulk" {
-		t.Fatalf("opts %q lane %q", rec.Opts, rec.Lane)
+	if rec.Opts != "archives=skip&onlimit=fail" {
+		t.Fatalf("opts %q", rec.Opts)
 	}
 	r.want(r.job(scan("none", nil)), 202, "")
 	if rec, _ := r.record("entrepot", "none"); rec.Opts != "" {
@@ -755,19 +743,16 @@ func TestSample(t *testing.T) {
 	})
 	r.want(r.job(scan("s1", nil)), 202, "")
 	r.want(r.job(scan("s2", func(j map[string]any) {})), 202, "")
-	r.want(r.post(WebhookPath+"?lane=bulk", scan("s3", nil), secondSecret), 202, "")
+	r.want(r.post(WebhookPath, scan("s3", nil), secondSecret), 202, "")
 	time.Sleep(150 * time.Millisecond)
 	ctx := context.Background()
 	r.front.Sample(ctx)
 	m := r.front.Metrics
-	if v := testutil.ToFloat64(m.QueueWaiting.WithLabelValues("default")); v != 2 {
-		t.Errorf("waiting{default} = %v", v)
+	if v := testutil.ToFloat64(m.QueueWaiting); v != 3 {
+		t.Errorf("waiting = %v", v)
 	}
-	if v := testutil.ToFloat64(m.QueueWaiting.WithLabelValues("bulk")); v != 1 {
-		t.Errorf("waiting{bulk} = %v", v)
-	}
-	if v := testutil.ToFloat64(m.QueueOldestWait.WithLabelValues("default")); v < 0.1 || v > 5 {
-		t.Errorf("oldest{default} = %v", v)
+	if v := testutil.ToFloat64(m.QueueOldestWait); v < 0.1 || v > 5 {
+		t.Errorf("oldest = %v", v)
 	}
 	if v := testutil.ToFloat64(m.ConsumerUnfinish.WithLabelValues("entrepot")); v != 2 {
 		t.Errorf("unfinished{entrepot} = %v", v)
@@ -925,8 +910,8 @@ func TestStatusQueue(t *testing.T) {
 	if err != nil || len(es) != 1 {
 		t.Fatalf("Read = %v, %v", es, err)
 	}
-	// A bundle job is waiting in its lane's bundle stream.
-	if err := r.admin.XAdd(ctx, &redis.XAddArgs{Stream: "chiton:b:default", Values: map[string]any{"j": "k.0"}}).Err(); err != nil {
+	// A bundle job is waiting in the bundle stream.
+	if err := r.admin.XAdd(ctx, &redis.XAddArgs{Stream: "chiton:b", Values: map[string]any{"j": "k.0"}}).Err(); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -983,7 +968,7 @@ func TestIngressRequestRate(t *testing.T) {
 	r := newRig(t, nil)
 	r.front.Pod = "in-1"
 	// A second replica on the same Valkey.
-	other := New(Deps{Cfg: r.cfg, Queue: r.q, Sealer: r.sealer, Metrics: obs.New(obs.Options{Role: config.RoleIngress, Version: "test", Lanes: []string{"default", "bulk"}}),
+	other := New(Deps{Cfg: r.cfg, Queue: r.q, Sealer: r.sealer, Metrics: obs.New(obs.Options{Role: config.RoleIngress, Version: "test"}),
 		Log: obs.NewLogger(&safeBuf{}, slog.LevelDebug, "ingress"), Now: func() time.Time { return r.now }, Pod: "in-2"})
 	ctx := context.Background()
 	if st := r.status(); st["ingress"]["replicas"] != 0 || st["ingress"]["requestsPerSecond"] != 0 {

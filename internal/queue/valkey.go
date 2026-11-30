@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,15 +19,15 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Group is the consumer group of every lane's job stream and bundle stream, and UnpackGroup that of every unpack stream.
+// Group is the consumer group of the queue and the bundle stream, and UnpackGroup that of the unpack stream.
 const (
 	Group       = "workers"
 	UnpackGroup = "unpackers"
 )
 
-// groupOf is the consumer group that reads the stream of this lane (with its mark).
-func groupOf(lane string) string {
-	if strings.HasPrefix(lane, UnpackMark) {
+// groupOf is the consumer group that reads the stream with this mark.
+func groupOf(mark string) string {
+	if mark == UnpackMark {
 		return UnpackGroup
 	}
 	return Group
@@ -53,15 +52,13 @@ const ACLRules = "~chiton:* %R~chitona:* &* -@all " +
 
 // Options configure a Valkey queue.
 type Options struct {
-	Lanes        []string       // every configured lane
-	Weights      map[string]int // a lane's weight for polling; a lane not named has weight 1
-	Lease        time.Duration  // CHITOND_LEASE
-	ReapInterval time.Duration  // CHITOND_REAP_INTERVAL, also the reaper lock's lifetime
-	MaxAttempts  int            // CHITOND_MAX_ATTEMPTS
-	MaxYields    int            // CHITOND_MAX_YIELDS
-	MaxLost      int            // CHITOND_MAX_LOST; zero means 10
-	// UnpackWait is how long an archive waits in an unpack stream, with no unpacker alive, before the reaper moves it back to its
-	// lane; zero means 60 seconds.
+	Lease        time.Duration // CHITOND_LEASE
+	ReapInterval time.Duration // CHITOND_REAP_INTERVAL, also the reaper lock's lifetime
+	MaxAttempts  int           // CHITOND_MAX_ATTEMPTS
+	MaxYields    int           // CHITOND_MAX_YIELDS
+	MaxLost      int           // CHITOND_MAX_LOST; zero means 10
+	// UnpackWait is how long an archive waits in the unpack stream, with no unpacker alive, before the reaper moves it back to the
+	// queue; zero means 60 seconds.
 	UnpackWait time.Duration
 	// Clock is the process clock, used only to decide whether the reaper is
 	// eligible. Job times come from the server. Nil means time.Now.
@@ -77,12 +74,6 @@ type Valkey struct {
 	started  time.Time
 	lastFail atomic.Int64 // Unix nanoseconds of the last failed call, 0 for none
 	loadMu   sync.Mutex
-
-	// Weighted polling of several lanes.
-	rotMu sync.Mutex
-	rot   []string // each lane as many times as its weight
-	pos   int      // the rotation's next turn
-	busy  atomic.Bool
 }
 
 var _ Queue = (*Valkey)(nil)
@@ -136,13 +127,13 @@ func ClientOptions(c config.Valkey) (*redis.Options, error) {
 
 // New prepares a queue on a connection: it checks the server (start-up rule
 // 18), checks the data layout's version, creates the consumer group on every
-// lane and loads the scripts. The warning flag is true when the server has no
+// stream and loads the scripts. The warning flag is true when the server has no
 // maxmemory, so there is no memory ceiling (event valkey.unbounded).
 func New(ctx context.Context, rdb *redis.Client, opt Options) (q *Valkey, unbounded bool, err error) {
 	if opt.Clock == nil {
 		opt.Clock = time.Now
 	}
-	q = &Valkey{rdb: rdb, opt: opt, shas: map[string]string{}, started: opt.Clock(), rot: rotation(opt.Lanes, opt.Weights)}
+	q = &Valkey{rdb: rdb, opt: opt, shas: map[string]string{}, started: opt.Clock()}
 	if unbounded, err = q.checkServer(ctx); err != nil {
 		return nil, false, err
 	}
@@ -163,15 +154,19 @@ func New(ctx context.Context, rdb *redis.Client, opt Options) (q *Valkey, unboun
 	return q, unbounded, nil
 }
 
-func stream(lane string) string {
-	switch {
-	case strings.HasPrefix(lane, BundleMark):
-		return "chiton:b:" + lane[len(BundleMark):]
-	case strings.HasPrefix(lane, UnpackMark):
-		return "chiton:u:" + lane[len(UnpackMark):]
+// stream is the key of the stream with this mark.
+func stream(mark string) string {
+	switch mark {
+	case BundleMark:
+		return "chiton:b"
+	case UnpackMark:
+		return "chiton:u"
 	}
-	return "chiton:q:" + lane
+	return "chiton:q"
 }
+
+// marks are the three streams.
+var marks = []string{QueueMark, BundleMark, UnpackMark}
 
 // checkServer is start-up rule 18: the eviction policy must be noeviction.
 func (q *Valkey) checkServer(ctx context.Context) (unbounded bool, err error) {
@@ -278,7 +273,7 @@ func (q *Valkey) Admit(ctx context.Context, j NewJob) (AdmitResult, error) {
 	if j.ScratchOver {
 		scr = "1"
 	}
-	res, err := q.call(ctx, "admit", string(j.Key), j.Consumer, j.JobID, j.Lane, cut(j.Repo), cut(j.Format), cut(j.Name), cut(j.Version),
+	res, err := q.call(ctx, "admit", string(j.Key), j.Consumer, j.JobID, "", cut(j.Repo), cut(j.Format), cut(j.Name), cut(j.Version),
 		j.Opts, j.Sealed, millis(j.Expires), j.QueueLimit, j.ConsumerLimit, mem, scr)
 	if err != nil {
 		return "", err
@@ -293,32 +288,24 @@ func (q *Valkey) Admit(ctx context.Context, j NewJob) (AdmitResult, error) {
 	}
 }
 
-// ensureGroups creates each lane's stream and consumer group if it is missing.
+// ensureGroups creates each stream and its consumer group if it is missing.
 func (q *Valkey) ensureGroups(ctx context.Context) error {
-	for _, lane := range q.opt.Lanes {
-		for _, l := range []string{lane, BundleMark + lane, UnpackMark + lane} {
-			s := stream(l)
-			err := q.rdb.XGroupCreateMkStream(ctx, s, groupOf(l), "0").Err()
-			if err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP") {
-				return fmt.Errorf("create group on %s: %w", s, err)
-			}
+	for _, m := range marks {
+		s := stream(m)
+		err := q.rdb.XGroupCreateMkStream(ctx, s, groupOf(m), "0").Err()
+		if err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP") {
+			return fmt.Errorf("create group on %s: %w", s, err)
 		}
 	}
 	return nil
 }
 
-// Read implements Queue. With one lane it is one blocking read for up to max entries. With
-// several it reads in two modes (FR-26). While the last cycle found work (busy), for each free
-// slot, in weighted rotation, it takes one entry without blocking from the next lane that has
-// one, so a deep backlog in one lane cannot take more than its share of the free slots. When a
-// cycle finds every lane empty (idle) it makes one blocking read of one entry from each lane, up
-// to block, which costs one command every two seconds and which a new job wakes at once; it keeps
-// as many entries as there are free slots, in rotation order, and gives the rest back.
+// Read implements Queue: the bundle stream first, without blocking, so that an archive that has started finishes before new work
+// begins, then one blocking read of the queue for what is left. A read never returns more entries than it asked for.
 func (q *Valkey) Read(ctx context.Context, worker string, max int, block time.Duration) ([]Entry, error) {
 	if max < 1 {
 		return nil, nil
 	}
-	// An archive that has started finishes before new work begins: the bundle streams are read first.
 	bs, err := q.ReadBundles(ctx, worker, max, 0)
 	if err != nil || len(bs) >= max {
 		return bs, err
@@ -326,13 +313,18 @@ func (q *Valkey) Read(ctx context.Context, worker string, max int, block time.Du
 	if len(bs) > 0 {
 		block = 0
 	}
-	rest, err := q.readLanes(ctx, worker, max-len(bs), block)
+	rest, err := q.readStream(ctx, Group, worker, QueueMark, max-len(bs), block)
 	return append(bs, rest...), err
 }
 
-// ReadBundles reads up to max entries from the lanes' bundle streams, blocking up to block (not at
-// all when it is zero) when there are none.
+// ReadBundles reads up to max entries from the bundle stream, blocking up to block (not at all when it is zero) when there are
+// none.
 func (q *Valkey) ReadBundles(ctx context.Context, worker string, max int, block time.Duration) ([]Entry, error) {
+	return q.readStream(ctx, Group, worker, BundleMark, max, block)
+}
+
+// readStream reads up to max entries of one stream as the group's consumer, blocking up to block (not at all when it is zero).
+func (q *Valkey) readStream(ctx context.Context, group, consumer, mark string, max int, block time.Duration) ([]Entry, error) {
 	if max < 1 {
 		return nil, nil
 	}
@@ -340,17 +332,10 @@ func (q *Valkey) ReadBundles(ctx context.Context, worker string, max int, block 
 	if b <= 0 {
 		b = -1
 	}
-	streams := make([]string, 0, 2*len(q.opt.Lanes))
-	for _, l := range q.opt.Lanes {
-		streams = append(streams, stream(BundleMark+l))
-	}
-	for range q.opt.Lanes {
-		streams = append(streams, ">")
-	}
 	cctx, cancel := context.WithTimeout(ctx, block+2*time.Second)
 	defer cancel()
 	res, err := q.rdb.XReadGroup(cctx, &redis.XReadGroupArgs{
-		Group: Group, Consumer: worker, Streams: streams, Count: int64(max), Block: b,
+		Group: group, Consumer: consumer, Streams: []string{stream(mark), ">"}, Count: int64(max), Block: b,
 	}).Result()
 	if errors.Is(err, redis.Nil) {
 		return nil, nil
@@ -360,104 +345,12 @@ func (q *Valkey) ReadBundles(ctx context.Context, worker string, max int, block 
 	}
 	var all []Entry
 	for _, s := range res {
-		lane := BundleMark + strings.TrimPrefix(s.Stream, "chiton:b:")
 		for _, m := range s.Messages {
 			k, _ := m.Values["j"].(string)
-			all = append(all, Entry{Lane: lane, ID: m.ID, Key: JobKey(k)})
+			all = append(all, Entry{Stream: mark, ID: m.ID, Key: JobKey(k)})
 		}
 	}
-	for _, e := range all[min(max, len(all)):] {
-		if err := q.GiveBack(ctx, worker, e); err != nil {
-			return all[:max], err
-		}
-	}
-	return all[:min(max, len(all))], nil
-}
-
-// readLanes is the read of the lanes' job streams (and, when it blocks, the bundle streams too, so
-// that a new bundle wakes it).
-func (q *Valkey) readLanes(ctx context.Context, worker string, max int, block time.Duration) ([]Entry, error) {
-	if len(q.opt.Lanes) == 1 {
-		return q.readStreams(ctx, worker, max, max, block)
-	}
-	if q.busy.Load() {
-		es, err := q.readBusy(ctx, worker, max)
-		if err != nil || len(es) > 0 {
-			return es, err
-		}
-		q.busy.Store(false) // every lane was empty: go and wait
-	}
-	es, err := q.readStreams(ctx, worker, 1, max, block)
-	if len(es) > 0 {
-		q.busy.Store(true)
-	}
-	return es, err
-}
-
-// rotation is the order in which lanes are polled: each lane as many times as its weight,
-// spread out, so weights 3 and 1 read a, b, a, a.
-func rotation(lanes []string, weights map[string]int) []string {
-	most := 1
-	for _, l := range lanes {
-		most = max(most, weights[l])
-	}
-	var rot []string
-	for round := 1; round <= most; round++ {
-		for _, l := range lanes {
-			if w := max(1, weights[l]); w >= round {
-				rot = append(rot, l)
-			}
-		}
-	}
-	return rot
-}
-
-// readBusy takes up to max entries, one at a time, each from the next lane in the rotation
-// that has one, without blocking.
-func (q *Valkey) readBusy(ctx context.Context, worker string, max int) ([]Entry, error) {
-	var out []Entry
-	for len(out) < max {
-		e, ok, err := q.pick(ctx, worker)
-		if err != nil {
-			return out, err
-		}
-		if !ok {
-			break
-		}
-		out = append(out, e)
-	}
-	return out, nil
-}
-
-// pick reads one entry from the next lane in the rotation that has one.
-func (q *Valkey) pick(ctx context.Context, worker string) (Entry, bool, error) {
-	q.rotMu.Lock()
-	defer q.rotMu.Unlock()
-	empty := map[string]bool{}
-	n := len(q.rot)
-	for i := 0; i < n && len(empty) < len(q.opt.Lanes); i++ {
-		lane := q.rot[(q.pos+i)%n]
-		if empty[lane] {
-			continue
-		}
-		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		res, err := q.rdb.XReadGroup(cctx, &redis.XReadGroupArgs{
-			Group: Group, Consumer: worker, Streams: []string{stream(lane), ">"}, Count: 1, Block: -1,
-		}).Result()
-		cancel()
-		if errors.Is(err, redis.Nil) || (err == nil && (len(res) == 0 || len(res[0].Messages) == 0)) {
-			empty[lane] = true
-			continue
-		}
-		if err != nil {
-			return Entry{}, false, q.readErr(ctx, err)
-		}
-		m := res[0].Messages[0]
-		k, _ := m.Values["j"].(string)
-		q.pos = (q.pos + i + 1) % n
-		return Entry{Lane: lane, ID: m.ID, Key: JobKey(k)}, true, nil
-	}
-	return Entry{}, false, nil
+	return all, nil
 }
 
 // readErr turns the error of a read into the queue's: a lost stream or group is made again.
@@ -472,82 +365,9 @@ func (q *Valkey) readErr(ctx context.Context, err error) error {
 	return q.note(err)
 }
 
-// readStreams makes one read across every lane for up to count entries from each, blocking up
-// to block, and returns at most max of them in rotation order. The rest go back with GiveBack.
-func (q *Valkey) readStreams(ctx context.Context, worker string, count, max int, block time.Duration) ([]Entry, error) {
-	streams := make([]string, 0, 4*len(q.opt.Lanes))
-	for _, l := range q.opt.Lanes {
-		streams = append(streams, stream(l))
-	}
-	if block > 0 {
-		for _, l := range q.opt.Lanes {
-			streams = append(streams, stream(BundleMark+l))
-		}
-	}
-	for n := len(streams); n > 0; n-- {
-		streams = append(streams, ">")
-	}
-	b := block
-	if b <= 0 {
-		b = -1
-	}
-	ctx, cancel := context.WithTimeout(ctx, block+2*time.Second)
-	defer cancel()
-	res, err := q.rdb.XReadGroup(ctx, &redis.XReadGroupArgs{
-		Group: Group, Consumer: worker, Streams: streams, Count: int64(count), Block: b,
-	}).Result()
-	if errors.Is(err, redis.Nil) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, q.readErr(ctx, err)
-	}
-	var all []Entry
-	for _, s := range res {
-		lane := strings.TrimPrefix(s.Stream, "chiton:q:")
-		if strings.HasPrefix(s.Stream, "chiton:b:") {
-			lane = BundleMark + strings.TrimPrefix(s.Stream, "chiton:b:")
-		}
-		for _, m := range s.Messages {
-			k, _ := m.Values["j"].(string)
-			all = append(all, Entry{Lane: lane, ID: m.ID, Key: JobKey(k)})
-		}
-	}
-	if len(q.opt.Lanes) > 1 {
-		all = q.inRotation(all)
-	}
-	for _, e := range all[min(max, len(all)):] {
-		if err := q.GiveBack(ctx, worker, e); err != nil {
-			return all[:max], err
-		}
-	}
-	return all[:min(max, len(all))], nil
-}
-
-// inRotation orders entries by the lane's next turn in the rotation, and moves the rotation past
-// the lanes the first entries came from.
-func (q *Valkey) inRotation(all []Entry) []Entry {
-	q.rotMu.Lock()
-	defer q.rotMu.Unlock()
-	n := len(q.rot)
-	turn := func(lane string) int {
-		for i := 0; i < n; i++ {
-			if q.rot[(q.pos+i)%n] == lane {
-				return i
-			}
-		}
-		return n
-	}
-	sort.SliceStable(all, func(a, b int) bool { return turn(all[a].Lane) < turn(all[b].Lane) })
-	if len(all) > 0 {
-		q.pos = (q.pos + turn(all[0].Lane) + 1) % n
-	}
-	return all
-}
-
 // Take implements Queue.
 func (q *Valkey) Take(ctx context.Context, worker string, e Entry) (TakeResult, error) {
-	res, err := q.call(ctx, "take", string(e.Key), e.Lane, e.ID, worker, ms(q.opt.Lease))
+	res, err := q.call(ctx, "take", string(e.Key), e.Stream, e.ID, worker, ms(q.opt.Lease))
 	if err != nil {
 		return TakeResult{}, err
 	}
@@ -585,7 +405,7 @@ func parseJob(key JobKey, flat []any) (Job, error) {
 		return Job{}, errors.New("empty job record")
 	}
 	return Job{
-		Key: key, State: f["state"], Consumer: f["consumer"], JobID: f["jobId"], Lane: f["lane"],
+		Key: key, State: f["state"], Consumer: f["consumer"], JobID: f["jobId"],
 		Repo: f["repo"], Format: f["format"], Name: f["name"], Version: f["version"],
 		Opts: f["opts"], Sealed: f["sealed"], Admitted: at("admitted"), Expires: at("expires"),
 		Attempts: num("attempts"), Epoch: num("epoch"), Yields: num("yields"), Lost: num("lost"), SID: f["sid"], Worker: f["worker"],
@@ -601,12 +421,6 @@ func asInt(res any) int64 { n, _ := res.(int64); return n }
 func (q *Valkey) Renew(ctx context.Context, h Hold, key JobKey) (bool, error) {
 	res, err := q.call(ctx, "renew", string(key), h.Worker, h.Epoch, ms(q.opt.Lease))
 	return asInt(res) == 1, err
-}
-
-// GiveBack implements Queue.
-func (q *Valkey) GiveBack(ctx context.Context, _ string, e Entry) error {
-	_, err := q.call(ctx, "giveback", string(e.Key), e.Lane, e.ID)
-	return err
 }
 
 // Defer implements Queue.
@@ -678,67 +492,43 @@ func (q *Valkey) Get(ctx context.Context, key JobKey) (j Job, ok bool, err error
 	return j, err == nil, err
 }
 
-// Depths reports, for each lane, its waiting jobs and the age of the oldest
-// job waiting to be taken: the first entry after the group's last delivered
-// one. Running jobs are not counted, so one long scan does not raise it.
-func (q *Valkey) Depths(ctx context.Context) ([]LaneDepth, error) {
+// Depths reports the waiting jobs, delayed ones included, and the age of the oldest job waiting to be taken: the first entry
+// after the group's last delivered one. Running jobs are not counted, so one long scan does not raise it.
+func (q *Valkey) Depths(ctx context.Context) (StreamDepth, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	nowT, err := q.rdb.Time(ctx).Result()
 	if err != nil {
-		return nil, q.note(err)
+		return StreamDepth{}, q.note(err)
 	}
-	var out []LaneDepth
-	for _, lane := range q.opt.Lanes {
-		d, err := q.streamDepth(ctx, nowT, stream(lane), lane)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	// Deferred jobs wait too: a heavy job put back for a while is work that is not yet running.
-	delayed, err := q.rdb.ZRangeByScore(ctx, "chiton:delayed", &redis.ZRangeBy{Min: "-inf", Max: "+inf"}).Result()
+	d, err := q.streamDepth(ctx, nowT, QueueMark)
 	if err != nil {
-		return nil, q.note(err)
+		return StreamDepth{}, err
 	}
-	if len(delayed) > 0 {
-		pipe := q.rdb.Pipeline()
-		lanes := make([]*redis.StringCmd, len(delayed))
-		for i, k := range delayed {
-			lanes[i] = pipe.HGet(ctx, "chiton:job:"+k, "lane")
-		}
-		if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
-			return nil, q.note(err)
-		}
-		for _, c := range lanes {
-			for i := range out {
-				if out[i].Lane == c.Val() {
-					out[i].Waiting++
-				}
-			}
-		}
+	// Deferred jobs wait too: a job put back for a while is work that is not yet running.
+	n, err := q.rdb.ZCard(ctx, "chiton:delayed").Result()
+	if err != nil {
+		return StreamDepth{}, q.note(err)
 	}
-	return out, nil
+	d.Waiting += int(n)
+	return d, nil
 }
 
-// streamDepth is the waiting entries of one stream of a lane and the age of its oldest.
-func (q *Valkey) streamDepth(ctx context.Context, nowT time.Time, key, lane string) (LaneDepth, error) {
+// streamDepth is the waiting entries of one stream and the age of its oldest.
+func (q *Valkey) streamDepth(ctx context.Context, nowT time.Time, mark string) (StreamDepth, error) {
+	key := stream(mark)
 	groups, err := q.rdb.XInfoGroups(ctx, key).Result()
 	if err != nil {
-		return LaneDepth{}, q.note(err)
+		return StreamDepth{}, q.note(err)
 	}
-	d := LaneDepth{Lane: lane}
+	var d StreamDepth
 	length, err := q.rdb.XLen(ctx, key).Result()
 	if err != nil {
-		return LaneDepth{}, q.note(err)
+		return StreamDepth{}, q.note(err)
 	}
 	last := "0"
-	group := Group
-	if strings.HasPrefix(key, "chiton:u:") {
-		group = UnpackGroup
-	}
 	for _, g := range groups {
-		if g.Name == group {
+		if g.Name == groupOf(mark) {
 			d.Waiting = max(0, int(length-g.Pending))
 			last = g.LastDeliveredID
 		}
@@ -746,7 +536,7 @@ func (q *Valkey) streamDepth(ctx context.Context, nowT time.Time, key, lane stri
 	if d.Waiting > 0 {
 		msgs, err := q.rdb.XRangeN(ctx, key, "("+last, "+", 1).Result()
 		if err != nil {
-			return LaneDepth{}, q.note(err)
+			return StreamDepth{}, q.note(err)
 		}
 		if len(msgs) == 1 {
 			if t, ok := idTime(msgs[0].ID); ok {
@@ -763,19 +553,10 @@ func idTime(id string) (time.Time, bool) {
 	return time.UnixMilli(n), err == nil
 }
 
-// Depth implements Queue: the waiting jobs, delayed ones included, and the
-// age of the oldest waiting in any lane.
+// Depth implements Queue: the waiting jobs, delayed ones included, and the age of the oldest waiting.
 func (q *Valkey) Depth(ctx context.Context) (int, time.Duration, error) {
-	ds, err := q.Depths(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-	waiting, oldest := 0, time.Duration(0) // Depths counts the deferred jobs in their lanes
-	for _, d := range ds {
-		waiting += d.Waiting
-		oldest = max(oldest, d.Oldest)
-	}
-	return waiting, oldest, nil
+	d, err := q.Depths(ctx)
+	return d.Waiting, d.Oldest, err
 }
 
 // Ping checks that Valkey answers.
@@ -965,45 +746,9 @@ func flag(b bool) string {
 	return ""
 }
 
-// ReadUnpack reads up to max entries from the unpack streams, for an unpacker, blocking up to block when there are none.
+// ReadUnpack reads up to max entries from the unpack stream, for an unpacker, blocking up to block when there are none.
 func (q *Valkey) ReadUnpack(ctx context.Context, unpacker string, max int, block time.Duration) ([]Entry, error) {
-	if max < 1 {
-		return nil, nil
-	}
-	b := block
-	if b <= 0 {
-		b = -1
-	}
-	streams := make([]string, 0, 2*len(q.opt.Lanes))
-	for _, l := range q.opt.Lanes {
-		streams = append(streams, stream(UnpackMark+l))
-	}
-	for range q.opt.Lanes {
-		streams = append(streams, ">")
-	}
-	cctx, cancel := context.WithTimeout(ctx, block+2*time.Second)
-	defer cancel()
-	res, err := q.rdb.XReadGroup(cctx, &redis.XReadGroupArgs{Group: UnpackGroup, Consumer: unpacker, Streams: streams, Count: int64(max), Block: b}).Result()
-	if errors.Is(err, redis.Nil) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, q.readErr(ctx, err)
-	}
-	var all []Entry
-	for _, s := range res {
-		lane := UnpackMark + strings.TrimPrefix(s.Stream, "chiton:u:")
-		for _, m := range s.Messages {
-			k, _ := m.Values["j"].(string)
-			all = append(all, Entry{Lane: lane, ID: m.ID, Key: JobKey(k)})
-		}
-	}
-	for _, e := range all[min(max, len(all)):] {
-		if err := q.GiveBack(ctx, unpacker, e); err != nil {
-			return all[:max], err
-		}
-	}
-	return all[:min(max, len(all))], nil
+	return q.readStream(ctx, UnpackGroup, unpacker, UnpackMark, max, block)
 }
 
 // Handover hands the archive a worker holds to the unpackers: it is queued in the unpack stream, with no attempt counted.
@@ -1042,15 +787,11 @@ func (q *Valkey) UnpackLeave(ctx context.Context, unpacker string) error {
 func (q *Valkey) UnpackDemand(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	n := 0
-	for _, lane := range q.opt.Lanes {
-		l, err := q.rdb.XLen(ctx, stream(UnpackMark+lane)).Result()
-		if err != nil {
-			return 0, q.note(err)
-		}
-		n += int(l)
+	n, err := q.rdb.XLen(ctx, stream(UnpackMark)).Result()
+	if err != nil {
+		return 0, q.note(err)
 	}
-	return n, nil
+	return int(n), nil
 }
 
 // UnpackState implements Queue.
@@ -1109,41 +850,31 @@ func (q *Valkey) Present(ctx context.Context, keys []JobKey) ([]bool, error) {
 	return out, nil
 }
 
-// BundleDepths reports, for each lane, the bundle jobs waiting and the age of the oldest.
-func (q *Valkey) BundleDepths(ctx context.Context) ([]LaneDepth, error) {
+// BundleDepths reports the bundle jobs waiting and the age of the oldest.
+func (q *Valkey) BundleDepths(ctx context.Context) (StreamDepth, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	nowT, err := q.rdb.Time(ctx).Result()
 	if err != nil {
-		return nil, q.note(err)
+		return StreamDepth{}, q.note(err)
 	}
-	var out []LaneDepth
-	for _, lane := range q.opt.Lanes {
-		d, err := q.streamDepth(ctx, nowT, stream(BundleMark+lane), lane)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, nil
+	return q.streamDepth(ctx, nowT, BundleMark)
 }
 
-// Running implements Queue: the pending entries of the group, in every lane's job stream and bundle stream. Archives in the unpack
-// streams are the unpackers' demand, which UnpackDemand counts.
+// Running implements Queue: the pending entries of the group, in the queue and the bundle stream. Archives in the unpack stream
+// are the unpackers' demand, which UnpackDemand counts.
 func (q *Valkey) Running(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	n := 0
-	for _, lane := range q.opt.Lanes {
-		for _, key := range []string{stream(lane), stream(BundleMark + lane)} {
-			groups, err := q.rdb.XInfoGroups(ctx, key).Result()
-			if err != nil {
-				return 0, q.note(err)
-			}
-			for _, g := range groups {
-				if g.Name == Group {
-					n += int(g.Pending)
-				}
+	for _, m := range []string{QueueMark, BundleMark} {
+		groups, err := q.rdb.XInfoGroups(ctx, stream(m)).Result()
+		if err != nil {
+			return 0, q.note(err)
+		}
+		for _, g := range groups {
+			if g.Name == Group {
+				n += int(g.Pending)
 			}
 		}
 	}
@@ -1244,24 +975,10 @@ func (q *Valkey) SpoolState(ctx context.Context) (limit int64, reserved map[JobK
 func (q *Valkey) UnpackWaiting(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	n := 0
-	for _, lane := range q.opt.Lanes {
-		key := stream(UnpackMark + lane)
-		length, err := q.rdb.XLen(ctx, key).Result()
-		if err != nil {
-			return 0, q.note(err)
-		}
-		groups, err := q.rdb.XInfoGroups(ctx, key).Result()
-		if err != nil {
-			return 0, q.note(err)
-		}
-		pending := int64(0)
-		for _, g := range groups {
-			if g.Name == UnpackGroup {
-				pending = g.Pending
-			}
-		}
-		n += int(max(0, length-pending))
+	nowT, err := q.rdb.Time(ctx).Result()
+	if err != nil {
+		return 0, q.note(err)
 	}
-	return n, nil
+	d, err := q.streamDepth(ctx, nowT, UnpackMark)
+	return d.Waiting, err
 }

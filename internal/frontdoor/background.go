@@ -98,21 +98,14 @@ func (f *Front) Sample(ctx context.Context) {
 	if last := f.qstat.Load(); last != nil {
 		st = *last
 	}
-	if depths, err := f.Queue.Depths(ctx); err == nil {
-		st.waiting, st.oldest = 0, 0
-		for _, d := range depths {
-			f.Metrics.QueueWaiting.WithLabelValues(d.Lane).Set(float64(d.Waiting))
-			f.Metrics.QueueOldestWait.WithLabelValues(d.Lane).Set(d.Oldest.Seconds())
-			st.waiting += d.Waiting
-			st.oldest = max(st.oldest, d.Oldest.Seconds())
-		}
+	if d, err := f.Queue.Depths(ctx); err == nil {
+		f.Metrics.QueueWaiting.Set(float64(d.Waiting))
+		f.Metrics.QueueOldestWait.Set(d.Oldest.Seconds())
+		st.waiting, st.oldest = d.Waiting, d.Oldest.Seconds()
 	}
-	if depths, err := f.Queue.BundleDepths(ctx); err == nil {
-		st.bundlesWaiting = 0
-		for _, d := range depths {
-			f.Metrics.BundlesWaiting.WithLabelValues(d.Lane).Set(float64(d.Waiting))
-			st.bundlesWaiting += d.Waiting
-		}
+	if d, err := f.Queue.BundleDepths(ctx); err == nil {
+		f.Metrics.BundlesWaiting.Set(float64(d.Waiting))
+		st.bundlesWaiting = d.Waiting
 	}
 	if n, err := f.Queue.Running(ctx); err == nil {
 		st.running = n
