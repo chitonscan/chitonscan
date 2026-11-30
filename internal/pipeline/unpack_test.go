@@ -451,6 +451,7 @@ func TestFanoutResumes(t *testing.T) {
 	if gen != first.Gen {
 		t.Fatalf("a resumed walk started a new generation")
 	}
+	q.wg.Wait()
 	q.store.Fail = nil
 	wantInfected(t, f.finish(job, q), "lodash!lib/payload.bin")
 }
@@ -525,13 +526,13 @@ func TestFanoutStagesAZip(t *testing.T) {
 	}
 }
 
-// A nested zip within the largest file is an entry like any other, which the engine opens when it scans its bundle. One above it
-// is scanned in chunks, not opened, with a not-opened finding naming archives.
+// A nested zip within the largest file is copied aside on the scratch volume and walked, as inline, and its entries go to bundles.
+// One above it is scanned in chunks, not opened, with a not-opened finding naming archives.
 func TestFanoutNestedZip(t *testing.T) {
 	inner := storedZip(t, ent{name: "in.bin", data: marker()})
 	data := tarOf(t, ent{name: "fill", data: filler(20 << 10)}, ent{name: "vendor.zip", data: inner})
 	f, q := fanFixture(t, nil)
-	wantInfected(t, f.fanJob("/n", data, q), "lodash!vendor.zip")
+	wantInfected(t, f.fanJob("/n", data, q), "lodash!vendor.zip!in.bin")
 
 	big := zipOf(t, ent{name: "fill", data: filler(20 << 10)}, ent{name: "in.bin", data: []byte("fine")})
 	f2, q2 := fanFixture(t, nil)

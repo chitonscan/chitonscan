@@ -181,13 +181,12 @@ func TestNoSpoolScansInline(t *testing.T) {
 	for name, down := range map[string]bool{"no spool": false, "spool down": true} {
 		t.Run(name, func(t *testing.T) {
 			r := archiveRig(t, map[string][]byte{"/bad": archiveOf(t, 12, "lib/payload.bin")})
-			if down {
-				r.spool.Down = true
-			} else {
+			if !down {
 				r.w.Spool = nil
 			}
 			r.start()
 			if down {
+				r.spool.Down = true // after the start, whose check needs it
 				r.w.checkSpool(context.Background())
 			}
 			j := r.admitArchive("bad", "/bad")
@@ -275,20 +274,24 @@ func TestAWalkIsResumed(t *testing.T) {
 			}
 		}
 	})
+	var puts, watch atomic.Int32
+	var bundle0 atomic.Value
+	bundle0.Store("")
+	r.spool.Fail = func(op, name string) error {
+		if watch.Load() == 1 && op == "put" && name == bundle0.Load().(string) {
+			puts.Add(1) // bundle 0, written again
+		}
+		return nil
+	}
 	r.start()
 	j := r.admitArchive("a", "/a")
 	eventually(t, "some bundles to be queued", 20*time.Second, func() bool {
 		n, _ := r.admin.HGet(context.Background(), "chiton:sub:"+string(j.Key), "queued").Int()
 		return n >= 5
 	})
-	var puts atomic.Int32
 	gen, _ := r.admin.HGet(context.Background(), "chiton:sub:"+string(j.Key), "gen").Result()
-	r.spool.Fail = func(op, name string) error {
-		if op == "put" && name == string(j.Key)+"/"+gen+"/0" {
-			puts.Add(1) // bundle 0, written again
-		}
-		return nil
-	}
+	bundle0.Store(string(j.Key) + "/" + gen + "/0")
+	watch.Store(1)
 	r.stop() // the walk is handed back at once
 	if rec, ok := r.record(j); !ok || rec.State != queue.StateQueued || rec.Attempts != 0 {
 		t.Fatalf("the archive was not handed back: %+v %v", rec, ok)

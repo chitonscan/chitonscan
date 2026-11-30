@@ -369,14 +369,6 @@ func (w *walker) content(ctx context.Context, rd io.Reader, path string, size in
 // copied aside at once is bounded by the largest file, however deep the nesting; a zip that would not
 // fit in what is left is scanned like any other entry: by the engine, or in chunks.
 func (w *walker) nestedRandom(ctx context.Context, rd io.Reader, kind akind, path string, size int64, depth int) (*hit, error) {
-	if w.u != nil {
-		// Fanned out, a zip or a 7z within the largest file is an entry like any other, which the engine opens when it scans its
-		// bundle. One above it is not opened, since that would need a copy of it on disk: it is scanned in chunks.
-		if size <= 0 || size > w.cfg.MaxFileBytes {
-			w.nested = true
-		}
-		return w.leaf(ctx, rd, path, size)
-	}
 	if depth+1 > w.cfg.ArchiveDepth {
 		return nil, limitErr{limDepth}
 	}
