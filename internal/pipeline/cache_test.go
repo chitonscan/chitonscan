@@ -241,7 +241,7 @@ func TestCacheLookupUsesTheDownloadedBytes(t *testing.T) {
 	// Without the header the lookup is for the bytes received.
 	cf.mux.HandleFunc("/z", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(other) })
 	cf.job(func(j *Job) { j.ArtefactURL = cf.srv.URL + "/z" })
-	if len(cf.c.gets) != 1 || cf.c.gets[0] != cache.Key("c1", hash(other), cache.ProfileOpen) {
+	if len(cf.c.gets) != 1 || cf.c.gets[0] != cache.Key(hash(other), cache.ProfileOpen) {
 		t.Fatalf("lookups: %v", cf.c.gets)
 	}
 }
