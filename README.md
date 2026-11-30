@@ -6,7 +6,7 @@ Scalable, webhook-driven malware scanning for Kubernetes, built on ClamAV.
   artifact, scans it with clamd (including inside archives, and files larger than
   libclamav's 2 GiB per-file limit, via overlapping chunks) and calls back with a
   verdict. It exposes Prometheus metrics, structured JSON logs and health endpoints.
-* `chitonscan` (scanner CLI) and `chitonctl` (admin CLI) are planned.
+* `chitonscan` (this repo, `cmd/chitonscan`): the scanner CLI. `chitonctl` (admin CLI) is planned.
 
 The webhook protocol is compatible with [Entrepot](https://github.com/entrepotproj/entrepot)'s
 `webhook` scanner type, but nothing here depends on Entrepot: any service that can

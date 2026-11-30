@@ -186,7 +186,7 @@ func TestEveryDocumentedMetricExists(t *testing.T) {
 		"worker": {"jobs_finished_total", "jobs_running", "slots", "heavy_jobs_running", "heavy_slots", "jobs_yielded_total", "heavy_overcommit_total",
 			"api_requests_total", "bytes_fetched_total", "chunks_scanned_total", "content_not_opened_total", "archive_entries_scanned_total", "errors_total",
 			"callbacks_total", "callback_retries_total", "queue_wait_seconds", "fetch_duration_seconds", "scan_duration_seconds", "job_duration_seconds",
-			"artefact_size_bytes", "cache_lookups_total", "cache_errors_total", "cache_up", "requeued_total", "dead_total", "lease_lost_total", "valkey_up",
+			"artefact_size_bytes", "cache_lookups_total", "cache_errors_total", "cache_up", "requeued_total", "dead_total", "lease_lost_total", "unknown_seal_key_total", "valkey_up",
 			"valkey_errors_total", "clamd_up", "clamd_signature_version", "clamd_database_build_timestamp_seconds", "work_dir_free_bytes",
 			"work_dir_size_bytes", "engine_tmp_free_bytes", "build_info"},
 	}
