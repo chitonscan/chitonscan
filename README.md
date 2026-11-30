@@ -20,7 +20,7 @@ per-consumer secrets, shares and lanes; sealed credentials; leases, redelivery a
 burial of poison jobs; whole-file scanning through clamd and overlapping-chunk scanning of
 files over libclamav's 2 GiB limit; limit-exceeded classification; callbacks with retries;
 metrics, structured logs, health endpoints and Prometheus alerts; and a
-verdict cache, in the queue's Valkey, that skips the scan of content a consumer has already sent.
+verdict cache, in the queue's Valkey, that skips the scan of content already scanned, whoever sent it.
 
 Lanes with weighted polling (each consumer can have its own lane) and heavy slots (a few big scans
 cannot take every slot of a worker) are built.

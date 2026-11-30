@@ -56,7 +56,7 @@ func TestVerdictCacheServesTheSecondJob(t *testing.T) {
 		t.Fatalf("keys %v, %v", keys, err)
 	}
 	for _, k := range keys {
-		if !strings.HasPrefix(k, "chiton:cache:entrepot:") || !strings.HasSuffix(k, ":o") {
+		if !strings.HasPrefix(k, "chiton:cache:") || !strings.HasSuffix(k, ":o") {
 			t.Errorf("key %q", k)
 		}
 		ttl, _ := e.admin.TTL(ctx, k).Result()

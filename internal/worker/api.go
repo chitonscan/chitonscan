@@ -317,7 +317,7 @@ func (w *Worker) apiScan(rw http.ResponseWriter, r *http.Request) {
 		refuse(rw, http.StatusBadRequest, "the body could not be read", false)
 		return
 	}
-	job := pipeline.Job{Key: "api-" + id, Name: q.name, Options: pipeline.Options{Archives: q.archives, OnLimit: q.onlimit}, Scope: "api:" + tok.Name, Staged: st}
+	job := pipeline.Job{Key: "api-" + id, Name: q.name, Options: pipeline.Options{Archives: q.archives, OnLimit: q.onlimit}, UseCache: true, Staged: st}
 	if q.async {
 		// The body is staged: the client is told so, and the scan goes on without it.
 		store, hasStore := w.Queue.(ResultStore)

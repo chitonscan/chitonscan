@@ -1,5 +1,5 @@
 // Package cache is the verdict cache: keys in the queue's Valkey, under chiton:cache:, that
-// remember what a scan found, so identical content from the same consumer is not scanned twice.
+// remember what a scan found, so identical content is not scanned twice, whoever sends it.
 //
 // Nothing in it is needed to finish a job. A cache that is down, slow, full or
 // holding a broken entry is a miss on a read and a skipped write, never a failure,
@@ -62,17 +62,17 @@ func (e Entry) Scanned() time.Time { return time.Unix(e.At, 0) }
 // Cache is the verdict cache. Every method treats a problem as a miss or a skipped write.
 type Cache interface {
 	// Get returns the entry for the key, if there is a usable one.
-	Get(ctx context.Context, scope, sha256, profile string) (Entry, bool)
+	Get(ctx context.Context, sha256, profile string) (Entry, bool)
 	// Put stores a verdict for ttl.
-	Put(ctx context.Context, scope, sha256, profile string, e Entry, ttl time.Duration)
+	Put(ctx context.Context, sha256, profile string, e Entry, ttl time.Duration)
 	// Up is false while the breaker is open.
 	Up() bool
 }
 
-// Key is the key of a verdict. The scope is the consumer's name, so one consumer is
-// only ever served verdicts for content that it sent itself.
-func Key(scope, sha256, profile string) string {
-	return Prefix + scope + ":" + sha256 + ":" + profile
+// Key is the key of a verdict: one cache for every consumer, so the same content and profile
+// reuse a verdict whoever sent them.
+func Key(sha256, profile string) string {
+	return Prefix + sha256 + ":" + profile
 }
 
 // Hooks let the caller count and log what happens. Any may be nil.
@@ -197,14 +197,14 @@ func (v *Valkey) note(op string, err error, started int) {
 }
 
 // Get implements Cache.
-func (v *Valkey) Get(ctx context.Context, scope, sha256, profile string) (Entry, bool) {
+func (v *Valkey) Get(ctx context.Context, sha256, profile string) (Entry, bool) {
 	if !v.allowed() {
 		return Entry{}, false
 	}
 	g := v.begin()
 	ctx, cancel := context.WithTimeout(ctx, v.opt.Timeout)
 	defer cancel()
-	s, err := v.rdb.Get(ctx, Key(scope, sha256, profile)).Result()
+	s, err := v.rdb.Get(ctx, Key(sha256, profile)).Result()
 	if errors.Is(err, redis.Nil) {
 		v.note("get", nil, g)
 		return Entry{}, false
@@ -224,7 +224,7 @@ func (v *Valkey) Get(ctx context.Context, scope, sha256, profile string) (Entry,
 }
 
 // Put implements Cache.
-func (v *Valkey) Put(ctx context.Context, scope, sha256, profile string, e Entry, ttl time.Duration) {
+func (v *Valkey) Put(ctx context.Context, sha256, profile string, e Entry, ttl time.Duration) {
 	if !v.allowed() {
 		return
 	}
@@ -247,7 +247,7 @@ func (v *Valkey) Put(ctx context.Context, scope, sha256, profile string, e Entry
 		return // above the ceiling: the room is the queue's
 	}
 	// One SET with EX: the value and its lifetime are written together or not at all.
-	err = v.rdb.Set(ctx, Key(scope, sha256, profile), string(b), time.Duration(secs)*time.Second).Err()
+	err = v.rdb.Set(ctx, Key(sha256, profile), string(b), time.Duration(secs)*time.Second).Err()
 	if err != nil && ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return // the caller's own cancellation is not the cache's fault
 	}
