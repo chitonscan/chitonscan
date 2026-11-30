@@ -345,7 +345,7 @@ rm(lane, id)
 push(jk, lane)
 return 'ok'
 `,
-	// ARGV: parent worker epoch n sha256 form sigver cleanReuseMs excepted
+	// ARGV: parent worker epoch n sha256 form sigver cleanReuseMs
 	"admitbundle": `
 local jk, n = ARGV[1], ARGV[4]
 if not holds(jk, ARGV[2], ARGV[3]) then return 0 end
@@ -380,7 +380,7 @@ local t = now()
 redis.call('HSET', jobkey(bk),
   'v', 1, 'kind', 'bundle', 'parent', jk, 'pepoch', epoch, 'seq', n, 'state', 'queued', 'consumer', '', 'jobId', '', 'lane', p[1],
   'repo', p[4], 'format', p[5], 'name', p[3], 'version', p[6], 'opts', '', 'sealed', '', 'admitted', t, 'expires', p[2],
-  'attempts', 0, 'epoch', 0, 'yields', 0, 'lost', 0, 'sha', ARGV[5], 'form', ARGV[6], 'exc', ARGV[9], 'sid', '', 'worker', '', 'started', 0)
+  'attempts', 0, 'epoch', 0, 'yields', 0, 'lost', 0, 'sha', ARGV[5], 'form', ARGV[6], 'sid', '', 'worker', '', 'started', 0)
 redis.call('PEXPIRE', jobkey(bk), DAY)
 push(bk, '~' .. p[1])
 redis.call('SADD', P .. 'lanes', p[1])
@@ -418,16 +418,6 @@ rm('~' .. r[1], r[2])
 redis.call('DEL', leasekey(bk), jobkey(bk))
 if not live then return {1} end
 return {1, redis.call('HGETALL', subkey(jk))}
-`,
-	// ARGV: key name repository format version entry ttlMs
-	"noterejection": `
-local k = ARGV[1]
-local t = math.floor(now() / 1000)
-if redis.call('EXISTS', k) == 0 then redis.call('HSET', k, 'at', t, 'seen', 0) end
-redis.call('HSET', k, 'name', ARGV[2], 'repository', ARGV[3], 'format', ARGV[4], 'version', ARGV[5], 'entry', ARGV[6], 'last', t)
-redis.call('HINCRBY', k, 'seen', 1)
-redis.call('PEXPIRE', k, ARGV[7])
-return 1
 `,
 	// ARGV: jk
 	"revive": `

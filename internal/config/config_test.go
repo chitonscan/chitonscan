@@ -376,64 +376,6 @@ func TestAllowedHostsAndOptions(t *testing.T) {
 
 func parse(s string) net.IP { return net.ParseIP(s) }
 
-func consoleFixture(t *testing.T) *fixture {
-	f := newFixture(t, RoleConsole)
-	f.env["CHITOND_WAIVERS"] = "true"
-	f.env["CHITOND_OIDC_ISSUER"] = "https://idp.example"
-	f.env["CHITOND_OIDC_CLIENT_ID"] = "chitonscan-console"
-	f.env["CHITOND_OIDC_CLIENT_SECRET_FILE"] = f.write("oidc-secret", "s3cret\n")
-	f.env["CHITOND_OIDC_REDIRECT_URL"] = "https://console.example/auth/callback"
-	f.env["CHITOND_APPROVER_VALUE"] = "chitonscan-approvers"
-	f.env["CHITOND_SESSION_KEY_FILE"] = f.write("session-key", strings.Repeat("k", 32)+"\n")
-	return f
-}
-
-// FR-30: the console's defaults, and the rules it starts under.
-func TestConsoleConfig(t *testing.T) {
-	c, err := consoleFixture(t).load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	k := c.Console
-	if c.Valkey.User != "chitonscan-console" || k.ApproverClaim != "groups" || k.ApproverNameClaim != "email" ||
-		k.Session != 30*time.Minute || k.FreshAuth != 5*time.Minute || k.WaiverMaxDays != 30 || c.SealKeysFile != "" {
-		t.Fatalf("defaults: %+v, %+v", c, k)
-	}
-	for name, tc := range map[string]struct {
-		want string
-		env  map[string]string
-	}{
-		"waivers off":      {"rule 25", map[string]string{"CHITOND_WAIVERS": "false"}},
-		"redirect":         {"rule 25", map[string]string{"CHITOND_OIDC_REDIRECT_URL": "https://console.example/"}},
-		"fresh > session":  {"rule 25", map[string]string{"CHITOND_CONSOLE_FRESH_AUTH": "1h"}},
-		"short key":        {"rule 25", map[string]string{"CHITOND_SESSION_KEY_FILE": ""}},
-		"max days":         {"rule 24", map[string]string{"CHITOND_WAIVER_MAX_DAYS": "400"}},
-		"no approver":      {"CHITOND_APPROVER_VALUE", map[string]string{"CHITOND_APPROVER_VALUE": ""}},
-		"no issuer":        {"CHITOND_OIDC_ISSUER", map[string]string{"CHITOND_OIDC_ISSUER": ""}},
-		"no client secret": {"CHITOND_OIDC_CLIENT_SECRET_FILE", map[string]string{"CHITOND_OIDC_CLIENT_SECRET_FILE": ""}},
-	} {
-		f := consoleFixture(t)
-		for k, v := range tc.env {
-			if k == "CHITOND_SESSION_KEY_FILE" {
-				v = f.write("short", "tooshort\n")
-			}
-			f.env[k] = v
-		}
-		if _, err := f.load(); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
-		}
-	}
-	// The worker's own setting for the same length of an exception.
-	w := newFixture(t, RoleWorker)
-	w.env["CHITOND_WAIVER_MAX_DAYS"] = "0"
-	if _, err := w.load(); err == nil || !strings.Contains(err.Error(), "rule 24") {
-		t.Errorf("worker rule 24: %v", err)
-	}
-	if wc, err := newFixture(t, RoleWorker).load(); err != nil || wc.Worker.Waivers || wc.Worker.WaiverMaxDays != 30 {
-		t.Errorf("worker defaults: %v %+v", err, wc.Worker)
-	}
-}
-
 // NFR-10: every setting is documented. Every variable the code reads is in the README or in docs/settings.md, and nothing
 // in docs/settings.md is a variable the code does not read.
 func TestEverySettingIsDocumented(t *testing.T) {

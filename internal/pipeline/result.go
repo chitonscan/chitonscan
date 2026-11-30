@@ -95,9 +95,7 @@ type Result struct {
 	Verdict *Verdict
 	// CacheHit is set when a stored verdict stood in for the scan.
 	CacheHit bool
-	// Accepted is set when a password-protected archive was passed on under an exception (the result is clean, with one
-	// finding that says so). RejectedEntry is the path of the first encrypted entry of a rejected archive, when known.
-	Accepted      *Acceptance
+	// RejectedEntry is the path of the first encrypted entry of a rejected archive, when known.
 	RejectedEntry string
 }
 

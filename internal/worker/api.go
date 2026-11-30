@@ -416,7 +416,6 @@ func (w *Worker) apiRun(ctx context.Context, tok *apiToken, id string, job pipel
 		return apiResultBody{}, err
 	}
 	w.remember(res.Verdict)
-	w.noteAPIRejection(tok, job, res)
 	level := slog.LevelInfo
 	if res.Outcome == pipeline.Infected || res.Outcome == pipeline.Rejected || res.Outcome == pipeline.Limit {
 		level = slog.LevelWarn
@@ -426,17 +425,6 @@ func (w *Worker) apiRun(ctx context.Context, tok *apiToken, id string, job pipel
 	// The token's name, never the token; the file's name is only a label the caller chose.
 	w.log(level, "api.scan", "client", tok.Name, "outcome", string(res.Outcome), "mode", res.Mode, "bytes", res.Size, "sha256", res.SHA256, "total_ms", time.Since(started).Milliseconds())
 	return resultOf(res), nil
-}
-
-// noteAPIRejection leaves the note an approver looks for, as for a job, with the scope of the token.
-func (w *Worker) noteAPIRejection(tok *apiToken, job pipeline.Job, res pipeline.Result) {
-	if res.Outcome != pipeline.Rejected || !w.Cfg.Waivers {
-		return
-	}
-	if n, ok := w.Queue.(RejectionNoter); ok {
-		entry := strings.TrimPrefix(strings.TrimPrefix(res.RejectedEntry, job.Name), "!")
-		w.noteValkey(n.NoteRejection(w.bg, job.Scope, res.SHA256, queue.Rejection{Name: job.Name, Repository: "api", Entry: entry}))
-	}
 }
 
 func (w *Worker) apiResult(rw http.ResponseWriter, r *http.Request) {

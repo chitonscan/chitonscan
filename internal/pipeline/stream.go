@@ -308,42 +308,6 @@ func (b *rangeReader) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// digestByFetch reads the whole artefact again, hashing it, to learn the digest that an exception is bound to. A
-// streamed walk does not know the digest until it ends, so an archive with an encrypted entry is read a second time.
-func (r *run) digestByFetch(ctx context.Context) (string, bool) {
-	art, err := r.p.Fetcher.Open(ctx, r.job.ArtefactURL)
-	if err != nil {
-		return "", false
-	}
-	defer art.Body.Close()
-	if art.Status != 200 {
-		return "", false
-	}
-	s := newSrcReader(art.Body, r.p.Cfg.MaxTotalBytes)
-	if !s.drain() {
-		return "", false
-	}
-	return s.sum(), true
-}
-
-// lateException is asked once, at the first encrypted entry of a streamed archive, whether an approver has accepted
-// these exact bytes. The digest is not known yet, so it is learnt by reading the artefact again; an archive that cannot
-// be checked is rejected, never passed. When there is an exception the walk goes on where it is, skipping the encrypted
-// entries and scanning everything else, and the digest read here is compared with the stream's at its end.
-func (r *run) lateException(ctx context.Context) bool {
-	cfg := r.p.Cfg
-	if !cfg.Waivers || r.p.Waivers == nil || r.job.Scope == "" {
-		return false
-	}
-	sum, ok := r.digestByFetch(ctx)
-	if !ok {
-		return false
-	}
-	r.res.SHA256, r.lateDigest = sum, sum
-	r.lookupException(ctx)
-	return r.exception != nil
-}
-
 // walkSrc is what a walk reads: a tar or a gzip as a stream, a zip by random access. The same walk serves a staged
 // file and an artefact read in place.
 type walkSrc struct {
@@ -443,8 +407,7 @@ func (r *run) runStreamed(ctx context.Context) Result {
 		}
 		if src.rd.eof {
 			sum := src.rd.sum()
-			switch {
-			case src.checksum != "" && src.checksum != sum, r.lateDigest != "" && r.lateDigest != sum:
+			if src.checksum != "" && src.checksum != sum {
 				return r.fail(StageFetch, ErrChecksum) // nothing is stored
 			}
 			r.res.SHA256 = sum
@@ -453,8 +416,7 @@ func (r *run) runStreamed(ctx context.Context) Result {
 		r.res.Size = src.size
 	}
 	if r.res.SHA256 == "" {
-		r.res.SHA256 = r.lateDigest // known only when an exception was looked for
-		r.noCache = true
+		r.noCache = true // a walk that stopped early never learnt the digest
 	}
 	if err != nil {
 		return r.scanError(ctx, err)

@@ -118,7 +118,6 @@ type Metrics struct {
 	ScratchFree      prometheus.Gauge
 	BundlesTotal     *prometheus.CounterVec // result
 	BundlesReused    prometheus.Counter
-	WaiversUsed      *prometheus.CounterVec // consumer
 	JobsLost         prometheus.Counter
 	Errors           *prometheus.CounterVec // stage
 	Callbacks        *prometheus.CounterVec // outcome
@@ -250,7 +249,6 @@ func (m *Metrics) worker(o Options) {
 	m.ScratchLow = gauge("scratch_low", "1 while the volume's real free space is below the floor.")
 	m.ScratchFree = gauge("scratch_free_bytes", "The scratch volume's real free space, as last read every 10 seconds.")
 	m.BundlesTotal = counterVec("bundles_total", "Bundle jobs this pod ended.", "result")
-	m.WaiversUsed = counterVec("waivers_used_total", "Password-protected archives accepted without inspection under an exception.", "consumer")
 	m.BundlesReused = counter("bundles_reused_total", "Bundles an unpacker found already scanned by an earlier attempt, and so neither queued nor scanned.")
 	m.JobsLost = counter("jobs_lost_total", "Jobs the reaper requeued because their worker's pod had gone, so the take was given back.")
 	m.Errors = counterVec("errors_total", "Failures by stage.", "stage")
@@ -274,7 +272,7 @@ func (m *Metrics) worker(o Options) {
 	m.EngineTmpFree = gauge("engine_tmp_free_bytes", "Free space in the engine's temporary volume, when it can be read.")
 	m.Registry.MustRegister(m.JobsFinished, m.JobsRunning, m.Slots, m.HeavyJobsRunning, m.HeavySlots, m.JobsYielded,
 		m.HeavyOvercommit, m.APIRequests, m.BytesFetched, m.ChunksScanned, m.ContentNotOpened, m.ArchiveEntries,
-		m.UnpackersRunning, m.SpoolReserved, m.SpoolLimit, m.SpoolWaits, m.SpoolErrors, m.ScratchReserved, m.ScratchTotal, m.ScratchDeferrals, m.ScratchLow, m.ScratchFree, m.BundlesTotal, m.BundlesReused, m.WaiversUsed, m.JobsLost,
+		m.UnpackersRunning, m.SpoolReserved, m.SpoolLimit, m.SpoolWaits, m.SpoolErrors, m.ScratchReserved, m.ScratchTotal, m.ScratchDeferrals, m.ScratchLow, m.ScratchFree, m.BundlesTotal, m.BundlesReused, m.JobsLost,
 		m.Errors, m.Callbacks, m.CallbackRetries, m.QueueWait, m.FetchDuration, m.ScanDuration, m.JobDuration,
 		m.ArtefactSize, m.CacheLookups, m.CacheErrors, m.Requeued, m.Dead, m.LeaseLost, m.ClamdUp, m.ClamdSigVersion,
 		m.ClamdDBBuilt, m.WorkDirFree, m.WorkDirSize, m.EngineTmpFree)

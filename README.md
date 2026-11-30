@@ -56,16 +56,8 @@ stated its size; if it runs past, it is handed over (or, with no unpacker, a tar
 Below `CHITOND_SCRATCH_FLOOR` of real free space a worker is
 *scratch-low*: it takes no new lane job and answers a direct scan with 503, and when every worker is, for 30 seconds, ingress answers `busy`.
 
-A password-protected archive cannot be inspected, so it is rejected. With `CHITOND_WAIVERS=true`, a privileged approver can accept one
-archive on record, for one consumer, for a limited time, in the **approval console**: a role of `chitond` of its own
-(`CHITOND_ROLE=console`) with a web interface. People sign in through your OpenID Connect provider (authorisation code with PKCE); a person is
-an approver if the claim `CHITOND_APPROVER_CLAIM` holds `CHITOND_APPROVER_VALUE`, and the name on the record is taken from the token. An
-approver reviews a rejected archive, accepts a fixed risk statement and gives a reference, a reason and a number of days. The exception is the
-Valkey key `chitonw:{consumer}:{sha256}`, outside the `chiton:` prefix, so that no account that works the queue can write one: the
-workers' account gets read-only access to `chitonw:*` and read and write access to `chitonr:*` (the notes of rejected archives), and the
-console has an account of its own (`queue.WaiverACLRules`, `queue.ConsoleACLRules`). An excepted archive is scanned as far as it can be: the encrypted
-entries are skipped and an infection beside them is still found; the result is `clean` with one `ChitonScan.EncryptedArchiveAccepted`
-finding that names the exception.
+A password-protected archive cannot be inspected, so it is rejected at its first encrypted entry, before anything in it is expanded.
+The decision is made in one place in the pipeline (the walker's `encrypted`), which a later version that handles such archives changes.
 
 **Direct scans.** A worker with `CHITOND_API_TOKENS_FILE` also takes files straight from a person or a pipeline
 (`POST /v1/scan` with the bytes as the body, synchronous for a small file and `async=1` for a large one, with a result to poll at
@@ -132,7 +124,7 @@ Every setting, with its default and meaning, is in [docs/settings.md](docs/setti
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CHITOND_ROLE` | required | `ingress`, `worker` or `console` |
+| `CHITOND_ROLE` | required | `ingress`, `worker` or `unpacker` |
 | `CHITOND_LISTEN` | `:8080` | HTTP listener: the webhook (ingress); health, status and metrics (both) |
 | `CHITOND_VALKEY_ADDR`, `_USER`, `_PASSWORD_FILE`, `_TLS`, `_CA_FILE` | required, `chitonscan`, required | The queue's Valkey and its account |
 | `CHITOND_SEAL_KEYS_FILE` | required | The keys that seal the credentials in the queue |
@@ -144,10 +136,6 @@ Every setting, with its default and meaning, is in [docs/settings.md](docs/setti
 | `CHITOND_CHUNK_SIZE`, `CHITOND_CHUNK_OVERLAP` | `1G`, `16M` | Stride between chunks for larger files, and how far each reaches into the next (at least the longest signature span) |
 | `CHITOND_MAX_TOTAL_BYTES` | `4G` | Larger artefacts are reported unsupported; disk per worker is slots times this |
 | `CHITOND_JOB_TIMEOUT`, `CHITOND_LEASE`, `CHITOND_MAX_ATTEMPTS` | `2h`, `90s`, `3` | The job deadline, the lease, and the takes after which a job is buried |
-| `CHITOND_WAIVERS`, `CHITOND_WAIVER_MAX_DAYS` | `false`, `30` | Look up exceptions for password-protected archives, and the longest one may last |
-| Console: `CHITOND_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET_FILE`, `_REDIRECT_URL` | required | The identity provider and the client registered for the console; the redirect address ends `/auth/callback` |
-| Console: `CHITOND_APPROVER_CLAIM`, `_VALUE`, `_NAME_CLAIM` | `groups`, required, `email` | Who is an approver, and which claim names them on a record |
-| Console: `CHITOND_SESSION_KEY_FILE`, `CHITOND_CONSOLE_SESSION`, `CHITOND_CONSOLE_FRESH_AUTH` | required, `30m`, `5m` | The key that signs the session cookie (32 bytes or more), how long a session lasts, and how recent a sign-in a grant or revocation needs |
 | `CHITOND_MAX_LOST` | `10` | Times a worker may be lost with its pod while holding a job before the job is set aside. A loss with the pod is not an attempt; a container that restarts in place is |
 | `CHITOND_SPOOL`, `CHITOND_SPOOL_CREDENTIALS_FILE`, `CHITOND_SPOOL_LIMIT` | empty, required with a spool, required on an unpacker | How to reach the spool (`s3://host:port/bucket/prefix?tls=&region=&addressing=&ca=`), the file of its credentials, and the most the service may hold in it. Empty turns unpacking off |
 | `CHITOND_SCRATCH_LIMIT`, `CHITOND_SCRATCH_FLOOR` | empty (the volume), `1G` | The most scratch space the worker reserves, and the real free space under which it is scratch-low |

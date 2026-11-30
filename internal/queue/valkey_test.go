@@ -227,68 +227,6 @@ func TestKeyOf(t *testing.T) {
 
 var _ = config.Valkey{}
 
-// FR-30: the keys of the exceptions are outside the chiton: prefix, so that the account that works the queue cannot
-// write one. With exceptions on, the workers' account may read them and write only the rejection records; the
-// approval console's account writes the exceptions and cannot touch the queue.
-func TestWaiverAccounts(t *testing.T) {
-	a := admin(t)
-	reset(t, a)
-	ctx := context.Background()
-	user := func(name, rules string) *redis.Client {
-		args := append([]any{"ACL", "SETUSER", name, "reset", "on", ">test-password"}, toAny(strings.Fields(rules))...)
-		if err := a.Do(ctx, args...).Err(); err != nil {
-			t.Fatal(err)
-		}
-		c := redis.NewClient(&redis.Options{Addr: a.Options().Addr, Username: name, Password: "test-password", Protocol: 2, DisableIdentity: true})
-		t.Cleanup(func() { _ = c.Close() })
-		return c
-	}
-	// Exceptions off: the worker account cannot even read one.
-	off := user("worker-off", queue.ACLRules)
-	if err := off.HSet(ctx, "chitonw:c:abc", "ref", "x").Err(); err == nil {
-		t.Fatal("the queue's account wrote an exception")
-	}
-	on := user("worker-on", queue.ACLRules+queue.WaiverACLRules)
-	console := user("console", queue.ConsoleACLRules)
-
-	if err := console.HSet(ctx, "chitonw:c:abc", "ref", "SEC-1", "ack", "v1", "at", 1, "expires", time.Now().Add(time.Hour).Unix()).Err(); err != nil {
-		t.Fatalf("the console cannot write an exception: %v", err)
-	}
-	if err := console.HSet(ctx, "chiton:job:x", "state", "queued").Err(); err == nil {
-		t.Fatal("the console wrote under chiton:")
-	}
-	if err := on.HSet(ctx, "chitonw:c:abc", "ref", "forged").Err(); err == nil {
-		t.Fatal("a worker wrote an exception")
-	}
-	if err := on.Del(ctx, "chitonw:c:abc").Err(); err == nil {
-		t.Fatal("a worker deleted an exception")
-	}
-	q, _, err := queue.New(ctx, on, queue.Options{Lanes: []string{"default"}, Lease: time.Minute, ReapInterval: time.Second, MaxAttempts: 3, MaxYields: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w, ok, err := q.Waiver(ctx, "c", "abc")
-	if err != nil || !ok || w.Ref != "SEC-1" || w.Ack != "v1" {
-		t.Fatalf("the worker's lookup: %+v %v %v", w, ok, err)
-	}
-	if err := q.NoteRejection(ctx, "c", "abc", queue.Rejection{Name: "lodash", Entry: "a/b\x1b.zip"}); err != nil {
-		t.Fatalf("the worker cannot note a rejection: %v", err)
-	}
-	if err := q.NoteRejection(ctx, "c", "abc", queue.Rejection{Name: "lodash", Entry: "a/b.zip"}); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := a.HGetAll(ctx, "chitonr:c:abc").Result()
-	if got["seen"] != "2" || got["entry"] != "a/b.zip" || got["at"] == "" || got["last"] == "" {
-		t.Fatalf("the rejection record: %v", got)
-	}
-	if err := console.HSet(ctx, "chitonr:c:abc", "seen", 9).Err(); err == nil {
-		t.Fatal("the console wrote a rejection record")
-	}
-	if _, err := console.HGetAll(ctx, "chitonr:c:abc").Result(); err != nil {
-		t.Fatalf("the console cannot read a rejection record: %v", err)
-	}
-}
-
 // Ingress reads the workers' `scratch` field to know whether every worker is out of scratch space, and admit refuses on
 // the flag it is given, after the check for a repeat, so that a repeat of a queued job still gets its answer. Both run
 // with the account's own rights.

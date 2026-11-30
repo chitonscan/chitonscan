@@ -33,18 +33,18 @@ adds the size tests. A row marked **elsewhere** is proved by something this repo
 | FR-29 a stopping worker hands jobs back, up to a limit | `worker`: `TestShutdownYieldsRunningJobs`, `TestStopHandsBackAJobStillFetching`, `TestBundleOutlastingGraceIsTakenByAnotherWorker`; `queue`: contract `Yield`, `YieldExhausted` |
 | NFR-1 scales horizontally | the state a worker shares is the queue and the mirror only (`queue` contract, `worker` tests with two workers); linear throughput is **elsewhere** (load test) |
 | NFR-2 efficiency; pod ready in 3 minutes | a warm engine is reused (`worker`: `TestEndToEnd`); the start time is **elsewhere** (a cluster) |
-| NFR-3 least privilege, bounded resources | the image is distroless, non-root, read-only (`Dockerfile`); the manifests' security context is checked in chitonscan-helm; caps: `config` rules, `pipeline` budget tests, `worker`: `TestAPILimits`, `queue`: `TestAccessRefusesOtherCommands`, `TestWaiverAccounts` |
+| NFR-3 least privilege, bounded resources | the image is distroless, non-root, read-only (`Dockerfile`); the manifests' security context is checked in chitonscan-helm; caps: `config` rules, `pipeline` budget tests, `worker`: `TestAPILimits`, `queue`: `TestAccessRefusesOtherCommands` |
 | NFR-4 health, metrics, one log line per job, alerts | `obs`: `TestHealthEndpoints`, `TestLogLineShape`, `TestMetricsAtZero`, `TestPublishedMetricNames`; `worker`: `TestJobFlow` (the job line), `TestStatusAndHealth`; the alert rules are tested in chitonscan-helm |
 | NFR-5 no accepted job lost on a single failure | `queue` contract (lost pods, withdrawn fleet, results kept), `worker`: `TestUnpackerRestartScansOnlyWhatIsUnfinished`, `TestEngineUnreachableHandsTheJobBack`, `TestPoisonJobIsBuriedWithACallback`; two replicas and budgets are **elsewhere** |
 | NFR-6 portability, amd64 and arm64 | the image is built for both by the release workflow; the tests run on arm64 (this machine's own runs); no cluster-specific names: `internal` holds none |
 | NFR-7 performance baselines | **elsewhere** (`deploy/load/run.py`, recorded in `docs/load-baseline.md`); admission latency is observed by `frontdoor`: `TestAdmitDurationIsObserved` |
 | NFR-8 every requirement has a test; deterministic | this file; no test needs an unmocked outside service (the fake engine, a throwaway Valkey and `httptest` servers) |
 | NFR-9 ClamAV 1.x; wire-format conformance | `schemas`: `TestSchemas`, `TestSchemasAreTheDesigns`; `app`: `TestJobsConformToTheSchema`, `TestCallbacksAndResultsConformToTheSchemas`; every `pipeline` result body and every direct scan result is validated against the design's schemas; the real-engine pass runs the suite on the ClamAV image of `scripts/check.sh` |
-| NFR-10 environment configuration, validated at start, documented | `config`: `TestWorkerRules` (every rule, failing and passing), `TestRule*`, `TestConsoleConfig`, `TestBadValues`, `TestEverySettingIsDocumented` |
+| NFR-10 environment configuration, validated at start, documented | `config`: `TestWorkerRules` (every rule, failing and passing), `TestRule*`, `TestBadValues`, `TestEverySettingIsDocumented` |
 | NFR-11 Apache-2.0, ClamAV at arm's length | `LICENSE`; ClamAV is a separate process reached over a socket (`engine`, `clamd`) |
 | NFR-12 no credentials in logs | `obs`: `TestLogNeverContainsCredentials`; `frontdoor`: `TestNoCredentialsInLogsOrReplies`; `seal`: `TestCredentialsDoNotPrint`, `TestErrorsNeverQuoteAKey`; `worker`: `noLeaks` in the job tests; `TestAPISyncScan` (the token) |
 | NFR-13 throughput and latency | **elsewhere** (load test) |
-| NFR-14 OpenAPI | `app`: `TestOpenAPIRoutes`, `TestOpenAPIWebhookResponses`, `TestOpenAPIBodies`, `TestOpenAPIConsole`, `TestOpenAPIDirectScan`; the document is validated by check.sh |
+| NFR-14 OpenAPI | `app`: `TestOpenAPIRoutes`, `TestOpenAPIWebhookResponses`, `TestOpenAPIBodies`, `TestOpenAPIDirectScan`; the document is validated by check.sh |
 
 Could requirements built: FR-26 lanes (`queue`: `LanesWeighted`, `LanesIdleWake`; `app`: `TestLanesAreServedByWeight`) and FR-27 heavy slots (`worker`:
-`TestHeavy*`), FR-21 is not built, FR-30 exceptions (`pipeline`: `TestWaiver*`; `worker`: `TestWaiverEndToEnd`; `console`: all), FR-14 `chitonctl` is not built.
+`TestHeavy*`), FR-21 is not built, FR-14 `chitonctl` is not built.

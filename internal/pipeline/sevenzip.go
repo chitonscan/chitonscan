@@ -18,18 +18,13 @@ func (w *walker) sevenzip(ctx context.Context, ra io.ReaderAt, size int64, path 
 	zr, err := sevenzip.NewReader(ra, size)
 	if err != nil {
 		if sevenEncrypted(err) { // the names themselves are encrypted
-			if !w.firstEncrypted(ctx) {
-				return nil, rejectErr{path: path}
-			}
-			w.skipEncrypted(path) // accepted on record: nothing of it can be read
-			return nil, nil
+			return nil, w.encrypted(path)
 		}
 		return nil, limitErr{limFormat}
 	}
 	if len(zr.File) > w.cfg.ArchiveEntries {
 		return nil, limitErr{limEntries}
 	}
-	encrypted := map[*sevenzip.File]bool{}
 	seen := map[int]bool{}
 	for _, f := range zr.File {
 		if seen[f.Stream] || f.UncompressedSize == 0 {
@@ -48,23 +43,12 @@ func (w *walker) sevenzip(ctx context.Context, ra io.ReaderAt, size int64, path 
 		}
 		if err != nil {
 			if sevenEncrypted(err) {
-				if !w.firstEncrypted(ctx) {
-					return nil, rejectErr{path: joinPath(path, f.Name)}
-				}
-				w.skipEncrypted(joinPath(path, f.Name))
-				for _, g := range zr.File {
-					if g.Stream == f.Stream {
-						encrypted[g] = true
-					}
-				}
+				return nil, w.encrypted(joinPath(path, f.Name))
 			}
 			continue // anything else is met again, and counted, when the entry is read
 		}
 	}
 	for _, f := range zr.File {
-		if encrypted[f] {
-			continue
-		}
 		if err := w.tick(ctx); err != nil {
 			return nil, err
 		}

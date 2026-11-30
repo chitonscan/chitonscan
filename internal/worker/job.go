@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -270,7 +269,6 @@ func (w *Worker) runJob(e queue.Entry) {
 			return // the job is no longer held, or Valkey is gone: send nothing
 		}
 		w.remember(res.Verdict) // after the report, so a verdict is only ever kept for a result that stands
-		w.noteExceptions(rec, res)
 	}
 	s.outcome = string(outcome)
 
@@ -406,33 +404,4 @@ func (w *Worker) logFinished(s *summary) {
 		args = append(args, "stage", s.res.Stage, "err", s.res.Err)
 	}
 	w.log(level, obs.EventJobFinished, args...)
-}
-
-// RejectionNoter is implemented by a queue that can store the note of a rejected archive for the approval console.
-type RejectionNoter interface {
-	NoteRejection(ctx context.Context, scope, sha256 string, r queue.Rejection) error
-}
-
-// noteExceptions deals with the two things an exception changes in a result: an archive that was passed on under one is
-// logged and counted, and, with exceptions on, a rejected one is noted so that an approver can find it.
-func (w *Worker) noteExceptions(rec queue.Job, res pipeline.Result) {
-	if res.Accepted != nil {
-		w.Metrics.WaiversUsed.WithLabelValues(rec.Consumer).Inc()
-		// Never an entry's path.
-		w.log(slog.LevelWarn, "waiver.used", "job", rec.JobID, "consumer", rec.Consumer, "ref", res.Accepted.Ref, "sha256", res.SHA256, "by", res.Accepted.By)
-	}
-	if res.Outcome != pipeline.Rejected || !w.Cfg.Waivers {
-		return
-	}
-	n, ok := w.Queue.(RejectionNoter)
-	if !ok {
-		return
-	}
-	entry := strings.TrimPrefix(res.RejectedEntry, rec.Name) // the path inside the archive, after the archive's own name
-	entry = strings.TrimPrefix(entry, "!")
-	err := n.NoteRejection(w.bg, rec.Consumer, res.SHA256, queue.Rejection{Name: rec.Name, Repository: rec.Repo, Format: rec.Format, Version: rec.Version, Entry: entry})
-	w.noteValkey(err)
-	if err != nil {
-		w.log(slog.LevelWarn, "waiver.note_failed", "job", rec.JobID, "err", errText(err))
-	}
 }

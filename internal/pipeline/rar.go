@@ -136,11 +136,7 @@ func (w *walker) runRar(ctx context.Context, file, path string, depth int) (*hit
 	default:
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == w.cfg.RarEncryptedExit {
-			if !w.firstEncrypted(ctx) {
-				return nil, rejectErr{path: path}
-			}
-			w.skipEncrypted(path) // accepted on record: nothing of it can be read
-			return nil, nil
+			return nil, w.encrypted(path)
 		}
 		return nil, errRarCommand
 	}

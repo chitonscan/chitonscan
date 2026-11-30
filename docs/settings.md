@@ -10,7 +10,7 @@ The rules checked at start are in the design's configuration page; a process tha
 
 | Variable | Role | Default | Meaning |
 |---|---|---|---|
-| `CHITOND_ROLE` | B | required | `ingress`, `worker`, `unpacker`, `console` or `dashboard` |
+| `CHITOND_ROLE` | B | required | `ingress`, `worker` or `unpacker` |
 | `CHITOND_LISTEN` | B | `:8080` | The HTTP listener: the webhook on ingress; health, status and metrics on both |
 | `CHITOND_LOG_LEVEL` | B | `info` | `debug`, `info`, `warn` or `error` |
 | `CHITOND_VALKEY_ADDR` | B | required | `host:port` of the primary |
@@ -93,8 +93,6 @@ The rules checked at start are in the design's configuration page; a process tha
 | `CHITOND_RAR_COMMAND` | unset | The operator's own RAR tooling, as a command line run without a shell, in which `{file}` is replaced by the path of the staged archive. It must write the entries to standard output as a tar stream. Unset: a RAR above the largest file is not opened, and is reported as content not opened. ChitonScan ships no RAR tooling, and the operator is responsible for the right to use theirs. The command runs in an empty working directory, with an environment that carries none of the service's secrets, in a network namespace of its own where the kernel allows one (the log says when it does not), and under `CHITOND_RAR_TIMEOUT`. An unpacker that is to open RARs needs a scratch volume (`CHITOND_WORK_DIR`) sized for the largest one |
 | `CHITOND_RAR_ENCRYPTED_EXIT` | `11` | The exit status by which the command says the archive needs a password. The archive is then rejected, as any encrypted archive is. Any other non-zero status ends the archive `failed` |
 | `CHITOND_RAR_TIMEOUT` | `30m` | How long the command may run for one archive. A timeout ends the archive `failed` |
-| `CHITOND_WAIVERS` | `false` | Look up exceptions for password-protected archives (an approver can accept one file, on record). Off, every such archive is rejected and nothing is read |
-| `CHITOND_WAIVER_MAX_DAYS` | `30` | The longest an exception may last, from when it was granted. A longer one is ignored by the worker as well as refused by `chitonctl` |
 | Variable | Default | Meaning |
 |---|---|---|
 | `CHITOND_FETCH_ATTEMPTS` | `3` | Tries for the artefact |
@@ -118,21 +116,6 @@ The rules checked at start are in the design's configuration page; a process tha
 | `CHITOND_API_RESULT_TTL` | `1h` | How long a stored result of an asynchronous scan is kept |
 | `CHITOND_API_SLOTS` | `1` | The most direct scans one worker runs at once, so webhook work is never starved. At most `CHITOND_SLOTS` |
 | `CHITOND_API_SYNC_MAX` | `256M` | The largest artefact a synchronous scan accepts; larger ones must use `async=1` |
-
-## Console
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `CHITOND_OIDC_ISSUER` | required | The identity provider's issuer address |
-| `CHITOND_OIDC_CLIENT_ID` | required | The client id registered for the console |
-| `CHITOND_OIDC_CLIENT_SECRET_FILE` | required | File holding the client secret |
-| `CHITOND_OIDC_REDIRECT_URL` | required | The address the identity provider returns to, ending `/auth/callback` |
-| `CHITOND_APPROVER_CLAIM` | `groups` | The claim that names a person's groups or roles |
-| `CHITOND_APPROVER_VALUE` | required | The value of that claim that makes a person an approver |
-| `CHITOND_APPROVER_NAME_CLAIM` | `email` | The claim recorded as the approver's name |
-| `CHITOND_SESSION_KEY_FILE` | required | File holding the key that signs session cookies, at least 32 bytes |
-| `CHITOND_CONSOLE_SESSION` | `30m` | How long a session lasts |
-| `CHITOND_CONSOLE_FRESH_AUTH` | `5m` | How recent a sign-in a grant or a revocation needs. At most the session length |
 
 ## Also read by the code
 

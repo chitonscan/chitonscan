@@ -96,9 +96,9 @@ func (r *run) unpack(ctx context.Context) Result {
 		// It was an archive when a worker looked, and is not now: it cannot be scanned from here.
 		return r.fail(StageFetch, ErrFetchFailed)
 	}
-	// An archive is staged in the spool, as one item, when it needs random access (a zip) or when its digest must be known before the
-	// walk, for an exception to be looked up (exceptions on). Otherwise it is read as it streams in, and its digest is known at the end.
-	stage := kind.randomAccess() || (cfg.Waivers && p.Waivers != nil && r.job.Scope != "")
+	// An archive is staged in the spool, as one item, when it needs random access (a zip or a 7z). Otherwise it is read as it
+	// streams in, and its digest is known at the end.
+	stage := kind.randomAccess()
 	staged := int64(0)
 	if stage {
 		staged = art.Size
@@ -146,9 +146,6 @@ func (r *run) unpack(ctx context.Context) Result {
 		if art.Checksum != "" && art.Checksum != sum {
 			return r.fail(StageFetch, ErrChecksum)
 		}
-		r.lookupException(ctx)
-		w.excepted = r.exception != nil
-		u.excepted = w.excepted
 		r.archive = true
 		if res, ok := r.fromCache(ctx); ok {
 			return res
@@ -381,15 +378,7 @@ func (r *run) walkUnpacked(ctx context.Context, u *unpacker, src walkSrc) (engin
 			r.rar = true
 		case "archives":
 			r.someNested = true
-		case "encrypted": // an archive among the entries that the engine reported, accepted on record
-			r.accepted = true
 		}
-	}
-	if w.encrypted {
-		r.accepted, r.hitPath = true, w.encPath
-	}
-	if r.accepted {
-		r.noCache = true
 	}
 	// What a later job would see from the artefact alone cannot rebuild these findings.
 	r.noCache = r.noCache || r.someNested || r.rar || agg.First.Outcome == queue.OutcomeInfected || agg.First.Outcome == queue.OutcomeLimit
