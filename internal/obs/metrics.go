@@ -133,6 +133,7 @@ type Metrics struct {
 	Requeued         prometheus.Counter
 	Dead             prometheus.Counter
 	LeaseLost        prometheus.Counter
+	UnknownKey       prometheus.Counter
 	ClamdUp          prometheus.Gauge
 	ClamdSigVersion  prometheus.Gauge
 	ClamdDBBuilt     prometheus.Gauge
@@ -264,6 +265,7 @@ func (m *Metrics) worker(o Options) {
 	m.Requeued = counter("requeued_total", "Jobs requeued by the reaper.")
 	m.Dead = counter("dead_total", "Jobs buried.")
 	m.LeaseLost = counter("lease_lost_total", "Jobs abandoned because the lease was lost.")
+	m.UnknownKey = counter("unknown_seal_key_total", "Jobs put aside because they were sealed under a key this worker does not have.")
 	m.ClamdUp = gauge("clamd_up", "1 if the engine answered its last check.")
 	m.ClamdSigVersion = gauge("clamd_signature_version", "The signature set's version.")
 	m.ClamdDBBuilt = gauge("clamd_database_build_timestamp_seconds", "When the loaded signature set was built.")
@@ -274,7 +276,7 @@ func (m *Metrics) worker(o Options) {
 		m.HeavyOvercommit, m.APIRequests, m.BytesFetched, m.ChunksScanned, m.ContentNotOpened, m.ArchiveEntries,
 		m.UnpackersRunning, m.SpoolReserved, m.SpoolLimit, m.SpoolWaits, m.SpoolErrors, m.ScratchReserved, m.ScratchTotal, m.ScratchDeferrals, m.ScratchLow, m.ScratchFree, m.BundlesTotal, m.BundlesReused, m.JobsLost,
 		m.Errors, m.Callbacks, m.CallbackRetries, m.QueueWait, m.FetchDuration, m.ScanDuration, m.JobDuration,
-		m.ArtefactSize, m.CacheLookups, m.CacheErrors, m.Requeued, m.Dead, m.LeaseLost, m.ClamdUp, m.ClamdSigVersion,
+		m.ArtefactSize, m.CacheLookups, m.CacheErrors, m.Requeued, m.Dead, m.LeaseLost, m.UnknownKey, m.ClamdUp, m.ClamdSigVersion,
 		m.ClamdDBBuilt, m.WorkDirFree, m.WorkDirSize, m.EngineTmpFree)
 	if o.Cache {
 		m.CacheUp = gauge("cache_up", "0 while the worker's breaker is open, otherwise 1.")

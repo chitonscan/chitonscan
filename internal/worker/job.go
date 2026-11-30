@@ -175,9 +175,18 @@ func (w *Worker) runJob(e queue.Entry) {
 	creds, err := w.Sealer.Open(rec.Key, rec.Sealed)
 	if errors.Is(err, seal.ErrUnknownKey) {
 		// Sealed under a key this worker does not have yet (a rotation under way): not the
-		// job's fault. Leave it; the lease lapses and a worker with the key takes it.
-		w.log(slog.LevelError, "job.unknown_key", "job", rec.JobID, "attempts", rec.Attempts)
-		s.outcome = "cancelled"
+		// job's fault. Put it aside with defer, which gives the attempt back, so that a worker
+		// with the key takes it later. Letting the lease lapse instead would count an attempt
+		// (the reaper sees this worker alive), and three of them would bury a good job.
+		w.Metrics.UnknownKey.Inc()
+		w.log(slog.LevelError, "job.unknown_key", "job", rec.JobID, "attempts", rec.Attempts, "defer_ms", w.Cfg.HeavyDefer.Milliseconds())
+		ok, derr := w.holdCall(dctx, func(c context.Context) (bool, error) {
+			return w.Queue.Defer(c, hold, rec.Key, w.Cfg.HeavyDefer)
+		})
+		if derr == nil && !ok {
+			w.Metrics.LeaseLost.Inc()
+		}
+		s.outcome = "deferred"
 		return
 	}
 	if err != nil {

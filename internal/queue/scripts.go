@@ -301,7 +301,7 @@ stopsub(jk)
 redis.call('HSET', jobkey(jk), 'state', 'queued', 'worker', '')
 return 'requeued'
 `,
-	// ARGV: jk mode(worker|reaper) worker epoch maxAttempts reason
+	// ARGV: jk mode(worker|reaper) worker epoch maxAttempts reason maxLost
 	"bury": `
 local jk = ARGV[1]
 local r = redis.call('HMGET', jobkey(jk), 'lane', 'sid', 'consumer', 'state', 'attempts', 'kind', 'parent', 'pepoch', 'lost')
