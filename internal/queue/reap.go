@@ -66,13 +66,13 @@ func (q *Valkey) Reap(ctx context.Context, worker string, bury func(Job) error) 
 	}
 	// Delete group members with no pending entries that have been idle for an hour.
 	for _, m := range marks {
-		cs, err := q.rdb.XInfoConsumers(ctx, stream(m), groupOf(m)).Result()
+		cs, err := q.rdb.XInfoConsumers(ctx, stream(m), Group).Result()
 		if err != nil {
 			return st, errors.Join(append(errs, q.note(err))...)
 		}
 		for _, c := range cs {
 			if c.Pending == 0 && c.Idle >= time.Hour {
-				if err := q.rdb.XGroupDelConsumer(ctx, stream(m), groupOf(m), c.Name).Err(); err != nil {
+				if err := q.rdb.XGroupDelConsumer(ctx, stream(m), Group, c.Name).Err(); err != nil {
 					return st, errors.Join(append(errs, q.note(err))...)
 				}
 			}
@@ -87,7 +87,7 @@ func (q *Valkey) reapStream(ctx context.Context, mark string, bury func(Job) err
 	start := "-"
 	for {
 		ps, err := q.rdb.XPendingExt(ctx, &redis.XPendingExtArgs{
-			Stream: stream(mark), Group: groupOf(mark), Idle: q.opt.Lease, Start: start, End: "+", Count: 100,
+			Stream: stream(mark), Group: Group, Idle: q.opt.Lease, Start: start, End: "+", Count: 100,
 		}).Result()
 		if err != nil {
 			return q.note(err)
@@ -99,7 +99,7 @@ func (q *Valkey) reapStream(ctx context.Context, mark string, bury func(Job) err
 				return q.note(err)
 			}
 			if len(msgs) == 0 { // the entry was deleted behind the group's back
-				if err := q.rdb.XAck(ctx, stream(mark), groupOf(mark), p.ID).Err(); err != nil {
+				if err := q.rdb.XAck(ctx, stream(mark), Group, p.ID).Err(); err != nil {
 					return q.note(err)
 				}
 				st.Gone++
