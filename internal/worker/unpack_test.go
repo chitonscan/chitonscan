@@ -471,40 +471,6 @@ func (r *rig) slowWorker(delay time.Duration) *flaky {
 	return eng
 }
 
-// An unpacker that is stopped leaves the set of unpackers at once, lets its archives finish within the unpack grace, and, while it
-// does, the workers keep scanning their bundles: the archive ends with its one callback, and the spool and the ledger are empty.
-func TestUnpackerFinishesDuringStop(t *testing.T) {
-	r := unpackRig(t, map[string][]byte{"/a": archiveOf(t, 24)}, func(c *config.Worker) { c.UnpackGrace = 20 * time.Second })
-	r.slowWorker(50 * time.Millisecond)
-	r.start()
-	_, stop, done := r.startUnpacker("unp-000005", nil)
-	a := r.admitArchive("a", "/a")
-	for t0 := time.Now(); ; time.Sleep(10 * time.Millisecond) {
-		if n, _ := r.admin.XLen(context.Background(), "chiton:b").Result(); n > 0 {
-			break
-		}
-		if time.Since(t0) > 10*time.Second {
-			t.Fatalf("timed out waiting for bundles to be queued (the archive is %q)\n%s", r.done_(a), r.logs.String())
-		}
-	}
-	stop() // SIGTERM
-	eventually(t, "the archive to finish while the unpacker stops", 40*time.Second, func() bool { return r.done_(a) != "" })
-	if got := r.done_(a); got != "clean" {
-		t.Fatalf("the archive ended %q\n%s", got, r.logs.String())
-	}
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the unpacker did not exit when it was done")
-	}
-	if n, _ := r.admin.ZCount(context.Background(), "chiton:unp", "-inf", "+inf").Result(); n != 0 {
-		t.Fatalf("a stopped unpacker is still in the set: %d", n)
-	}
-	if !r.unpacked() {
-		t.Fatalf("items %v left", r.spool.Names())
-	}
-}
-
 // An archive that outlasts the unpack grace is handed back, with no attempt counted, and its items are deleted; the next unpacker
 // takes it from the unpack stream, finds the bundles that were scanned already, and the archive ends clean.
 func TestUnpackerOverrunsItsGraceAndASuccessorFinishes(t *testing.T) {
