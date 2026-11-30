@@ -80,6 +80,14 @@ type Deps struct {
 	Log     *slog.Logger
 	// Now is the process clock, used for the credential's expiry. Nil means time.Now.
 	Now func() time.Time
+	// Pod is this replica's name, under which it records its request rate.
+	Pod string
+}
+
+// RateStore records each ingress replica's request rate and adds them up, so that any replica can report the total.
+type RateStore interface {
+	SetIngressRate(ctx context.Context, pod string, perSecond float64) error
+	IngressRates(ctx context.Context) (perSecond float64, replicas int, err error)
 }
 
 // Front is the webhook endpoint.
@@ -98,6 +106,17 @@ type Front struct {
 	pingSeen    atomic.Bool
 	unauth      atomic.Int64 // unauthenticated rejections so far, for log sampling
 	qstat       atomic.Pointer[queueStat]
+
+	requests atomic.Int64            // webhook requests so far, whatever their reply
+	window   [3]int64                // requests in each of the last three 5-second steps; only Run touches it
+	lastReqs int64                   // the count at the last step; only Run touches it
+	ingStat  atomic.Pointer[ingStat] // the replicas' total, as the last step read it
+}
+
+// ingStat is every ingress replica's requests per second together, and how many replicas reported.
+type ingStat struct {
+	perSecond float64
+	replicas  int
 }
 
 // queueStat is the queue's figures as the last sample read them, which /status serves: the jobs
@@ -135,6 +154,11 @@ func (f *Front) Register(mux *http.ServeMux, h *obs.Health) {
 			"waiting": st.waiting, "bundlesWaiting": st.bundlesWaiting, "running": st.running, "unpackWaiting": st.unpackWaiting, "unpackDemand": st.unpack,
 			"demand": st.waiting + st.bundlesWaiting + st.running, "oldestWaitSeconds": st.oldest, "limit": f.in.QueueLimit,
 		}
+		ing := f.ingStat.Load()
+		if ing == nil {
+			ing = &ingStat{}
+		}
+		o["ingress"] = map[string]any{"replicas": ing.replicas, "requestsPerSecond": ing.perSecond}
 	})
 }
 
@@ -341,6 +365,7 @@ func remoteHost(r *http.Request) string {
 }
 
 func (f *Front) webhook(w http.ResponseWriter, r *http.Request) {
+	f.requests.Add(1) // every request counts towards the rate, whatever its reply
 	start := time.Now()
 	defer func() { f.Metrics.AdmitDuration.Observe(time.Since(start).Seconds()) }()
 
