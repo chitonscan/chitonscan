@@ -55,7 +55,6 @@ chitond_unpackers_running
 chitond_valkey_errors_total
 chitond_valkey_memory_ratio
 chitond_valkey_up
-chitond_waivers_used_total
 chitond_work_dir_free_bytes
 chitond_work_dir_size_bytes
 go_gc_duration_seconds
