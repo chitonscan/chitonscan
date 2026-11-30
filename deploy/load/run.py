@@ -293,11 +293,12 @@ def memory(r):
 
 def cache_hit_rate(r):
     """Cache: the same artefacts posted ten times. Nine in ten are served from the cache with no scan."""
-    r.cache_valkey()
     (_,) = start_ingress(r)
     (w,) = start_workers(r, 1, rig_mod.CACHE_ENV)
     names = 200
-    cache_used = lambda: int(re.search(r"used_memory:(\d+)", sh("exec", f"{RUN}-vcache", "valkey-cli", "-a", PASSWORD, "--no-auth-warning", "INFO", "memory").stdout).group(1))
+    # The cache shares the queue's Valkey: count only its own keys.
+    cache_used = lambda: int(r.vcli("EVAL", "local t = 0 for _, k in ipairs(redis.call('KEYS', ARGV[1])) do t = t + redis.call('MEMORY', 'USAGE', k) end return t",
+                                    "0", "chiton:cache:*").stdout.strip() or 0)
     empty = cache_used()
     for rnd in range(10):
         ids = [f"ch{rnd}-{i}" for i in range(names)]
@@ -365,8 +366,6 @@ def main():
                 r.flush()
                 for c in list(r.ports):
                     r.remove(c)
-                if sh("inspect", "-f", "{{.State.Running}}", f"{RUN}-vcache", check=False).stdout.strip() == "true":
-                    sh("rm", "-f", "-v", f"{RUN}-vcache", check=False)
                 fn(r)
                 status[name] = "ok"
             except (Fail, RuntimeError) as e:

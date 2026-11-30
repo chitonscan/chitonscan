@@ -78,7 +78,7 @@ func TestWorkerDefaults(t *testing.T) {
 	if w.OnLimit != OnLimitWarn || w.OnNotOpened != OnNotOpenedNote || w.Archives != ArchivesOpen || w.ScanMode != ModePath {
 		t.Errorf("policy defaults: %+v", w)
 	}
-	if w.Cache.Enabled() || w.Cache.User != "chitonscan-cache" || w.APISlots != 1 || w.APITokensFile != "" {
+	if !w.Cache.Enabled() || w.Cache.MemoryCeiling != 60 || w.APISlots != 1 || w.APITokensFile != "" {
 		t.Errorf("cache and api defaults: %+v", w.Cache)
 	}
 	if len(c.Lanes) != 1 || c.Lanes[0] != (Lane{"default", 1}) {
@@ -133,9 +133,6 @@ func TestRule1MissingFile(t *testing.T) {
 	f := newFixture(t, RoleWorker)
 	f.env["CHITOND_VALKEY_PASSWORD_FILE"] = filepath.Join(f.dir, "nope")
 	f.mustFail("rule 1")
-	f = newFixture(t, RoleWorker)
-	f.env["CHITOND_CACHE_ADDR"] = "cache:6379"
-	f.mustFail("CHITOND_CACHE_PASSWORD_FILE")
 }
 
 func TestBadValues(t *testing.T) {
@@ -366,11 +363,25 @@ func TestAllowedHostsAndOptions(t *testing.T) {
 	}
 	f.env["CHITOND_ALLOWED_HOSTS"] = "a.*.example"
 	f.mustFail("CHITOND_ALLOWED_HOSTS")
+}
+
+// The verdict cache is on by default, in the queue's Valkey; its memory ceiling stays below ingress's 80%.
+func TestCacheSettings(t *testing.T) {
+	f := newFixture(t, RoleWorker)
+	f.env["CHITOND_CACHE"] = "off"
+	if c, err := f.load(); err != nil || c.Worker.Cache.Enabled() {
+		t.Fatalf("off: %v", err)
+	}
+	f.env["CHITOND_CACHE"] = "maybe"
+	f.mustFail("CHITOND_CACHE")
 	f = newFixture(t, RoleWorker)
-	f.env["CHITOND_CACHE_ADDR"] = "cache:6379"
-	f.env["CHITOND_CACHE_PASSWORD_FILE"] = f.write("cpw", "x")
-	if c, err = f.load(); err != nil || !c.Worker.Cache.Enabled() {
-		t.Fatalf("cache: %v", err)
+	f.env["CHITOND_CACHE_MEMORY_CEILING"] = "70"
+	if c, err := f.load(); err != nil || c.Worker.Cache.MemoryCeiling != 70 {
+		t.Fatalf("ceiling: %v", err)
+	}
+	for _, bad := range []string{"0", "80", "95"} {
+		f.env["CHITOND_CACHE_MEMORY_CEILING"] = bad
+		f.mustFail("CHITOND_CACHE_MEMORY_CEILING")
 	}
 }
 
@@ -391,8 +402,8 @@ func TestEverySettingIsDocumented(t *testing.T) {
 			code[m[1]] = true
 		}
 	}
-	// Some are built from a prefix: the queue's Valkey and the cache's.
-	for _, p := range []string{"CHITOND_VALKEY", "CHITOND_CACHE"} {
+	// Some are built from a prefix: the queue's Valkey.
+	for _, p := range []string{"CHITOND_VALKEY"} {
 		delete(code, p)
 		for _, s := range []string{"_ADDR", "_USER", "_PASSWORD_FILE", "_TLS", "_CA_FILE"} {
 			code[p+s] = true
@@ -416,7 +427,7 @@ func TestEverySettingIsDocumented(t *testing.T) {
 	}
 	settings, _ := os.ReadFile("../../docs/settings.md")
 	for _, m := range regexp.MustCompile("`(CHITOND_[A-Z0-9_]+)`").FindAllStringSubmatch(string(settings), -1) {
-		if !code[m[1]] && !strings.HasPrefix(m[1], "CHITOND_CACHE_") && !strings.HasPrefix(m[1], "CHITOND_VALKEY_") {
+		if !code[m[1]] && !strings.HasPrefix(m[1], "CHITOND_VALKEY_") {
 			t.Errorf("docs/settings.md lists %s, which the code does not read", m[1])
 		}
 	}

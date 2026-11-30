@@ -5,6 +5,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chitonscan/chitonscan/internal/cache"
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/redis/go-redis/v9"
 )
 
 // FR-24: the second job with the same content from the same consumer is served from the cache:
@@ -47,22 +51,18 @@ func TestVerdictCacheServesTheSecondJob(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	keys, err := e.cacheDB.Keys(ctx, "chiton:v:*").Result()
+	keys, err := e.admin.Keys(ctx, "chiton:cache:*").Result()
 	if err != nil || len(keys) != 2 {
 		t.Fatalf("keys %v, %v", keys, err)
 	}
 	for _, k := range keys {
-		if !strings.HasPrefix(k, "chiton:v:entrepot:") || !strings.HasSuffix(k, ":o") {
+		if !strings.HasPrefix(k, "chiton:cache:entrepot:") || !strings.HasSuffix(k, ":o") {
 			t.Errorf("key %q", k)
 		}
-		ttl, _ := e.cacheDB.TTL(ctx, k).Result()
+		ttl, _ := e.admin.TTL(ctx, k).Result()
 		if ttl < 23*time.Hour && ttl < 160*time.Hour {
 			t.Errorf("%s ttl %v", k, ttl)
 		}
-	}
-	// The queue's database holds no verdicts, and the cache's holds no job.
-	if n, _ := e.admin.Keys(ctx, "chiton:v:*").Result(); len(n) != 0 {
-		t.Errorf("verdicts in the queue's Valkey: %v", n)
 	}
 	var st map[string]any
 	_, body := wk.get("/status")
@@ -71,14 +71,36 @@ func TestVerdictCacheServesTheSecondJob(t *testing.T) {
 	}
 }
 
+// A cache that is off is never called: every repeat is scanned.
+func TestVerdictCacheOff(t *testing.T) {
+	e := newEnv(t)
+	ing := e.start("ingress", nil)
+	wk := e.start("worker", nil)
+	eventually(t, "ready", 10*time.Second, func() bool { c, _ := wk.get("/readyz"); return c == 200 })
+	for i, id := range []string{"o1", "o2"} {
+		if resp, err := post(ing.addr, e.job(id, "/clean")); err != nil || resp.StatusCode != 202 {
+			t.Fatalf("post %s: %v %v", id, resp, err)
+		}
+		eventually(t, "callback of "+id, 15*time.Second, func() bool { return len(e.callbacks()) >= i+1 })
+	}
+	if keys, _ := e.admin.Keys(context.Background(), "chiton:cache:*").Result(); len(keys) != 0 {
+		t.Errorf("a cache that is off was written: %v", keys)
+	}
+	if _, m := wk.get("/metrics"); strings.Contains(m, "chitond_cache_up") {
+		t.Errorf("cache metrics with the cache off:\n%s", m)
+	}
+}
+
 // A cache that cannot be reached is a miss and a skipped write, never a failed job; the
 // breaker opens after three failures and shows in the metrics and in /status.
 func TestVerdictCacheDownNeverFailsAJob(t *testing.T) {
 	e := newEnv(t)
 	ing := e.start("ingress", nil)
-	vars := e.cacheVars()
-	vars["CHITOND_CACHE_ADDR"] = "127.0.0.1:1" // nothing listens
-	wk := e.start("worker", vars)
+	e.cacheDial = func(c config.Valkey, timeout time.Duration) (*redis.Client, error) {
+		c.Addr = "127.0.0.1:1" // nothing listens: the queue is reachable, the cache's connection is not
+		return cache.Dial(c, timeout)
+	}
+	wk := e.start("worker", e.cacheVars())
 	eventually(t, "ready", 10*time.Second, func() bool { c, _ := wk.get("/readyz"); return c == 200 })
 
 	for i, id := range []string{"d1", "d2", "d3", "d4"} {

@@ -199,15 +199,6 @@ class Rig:
         self.started.append(name)
         wait_for("the engine", 90, lambda: sh("exec", name, "clamdscan", "--config-file=/clamd.conf", "--ping", "1:1", check=False).returncode == 0)
 
-    def cache_valkey(self):
-        """The verdict cache's own Valkey: no persistence, least recently used out first."""
-        name = f"{RUN}-vcache"
-        sh("run", "-d", "--name", name, "--network", NET, "--network-alias", "vcache", VALKEY_IMAGE,
-           "valkey-server", "--requirepass", PASSWORD, "--save", "", "--appendonly", "no",
-           "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru")
-        self.started.append(name)
-        wait_for("the cache's Valkey", 30, lambda: sh("exec", name, "valkey-cli", "-a", PASSWORD, "--no-auth-warning", "PING", check=False).stdout.strip() == "PONG")
-
     def engine_up(self):
         name = f"{RUN}-clamd"
         sh("start", name)
@@ -228,6 +219,7 @@ class Rig:
             "CHITOND_MAX_TOTAL_BYTES": "256M", "CHITOND_LEASE": f"{LEASE}s", "CHITOND_REAP_INTERVAL": "2s",
             "CHITOND_JOB_TIMEOUT": "10m", "CHITOND_SHUTDOWN_GRACE": "3s", "CHITOND_BLOCK": "500ms",
             "CHITOND_STOP_DELAY": "0s", "CHITOND_SLOTS": "4",
+            "CHITOND_CACHE": "off",  # on where a scenario asks for it, so that elsewhere a repeat is scanned
         }
         e.update(env or {})
         args = ["run", "-d", "--name", cname, "--network", NET, "--add-host", "host.docker.internal:host-gateway",
@@ -484,12 +476,15 @@ def memory_ceiling(r):
     r.vcli("CONFIG", "SET", "maxmemory", "256mb")
 
 
-CACHE_ENV = {"CHITOND_CACHE_ADDR": "vcache:6379", "CHITOND_CACHE_USER": "default", "CHITOND_CACHE_PASSWORD_FILE": "/cfg/pw"}
+CACHE_ENV = {"CHITOND_CACHE": "on"}
+
+
+def cache_keys(r):
+    return [k for k in r.vcli("--scan", "--pattern", "chiton:cache:*").stdout.split() if k]
 
 
 def verdict_cache(r):
-    """The verdict cache: a repeat is served from it; losing it costs a rescan, never a job; the breaker closes when it returns."""
-    r.cache_valkey()
+    """The verdict cache, in the queue's Valkey: a repeat is served from it; above its memory ceiling nothing is written and jobs still finish."""
     r.worker("w1", CACHE_ENV)
     r.ingress("in1")
     hits = lambda: r.metric("w1", 'chitond_cache_lookups_total{result="hit"}')
@@ -498,27 +493,17 @@ def verdict_cache(r):
         wait_for(f"the callback of {i}", 60, lambda: r.sink.got(i))
     expect(hits() == 1, f"cache hits {hits()}")
     expect(r.sink.got("ca1")[0][2] == r.sink.got("ca2")[0][2], "the served verdict differs from the scan")
-    # Lose the cache. Jobs still finish, as misses; after three failures the breaker opens.
-    sh("stop", "-t", "2", f"{RUN}-vcache")
-    for i in ("ca3", "ca4", "ca5", "ca6"):
-        expect(r.post("in1", r.job(i, "bad")) == 202, f"{i} not accepted")
-        wait_for(f"the callback of {i} with the cache down", 60, lambda: r.sink.got(i))
-        expect('"vulnId"' in r.sink.got(i)[0][2], f"{i}: {r.sink.got(i)[0][2]}")
-    wait_for("the breaker to open", 20, lambda: r.metric("w1", "chitond_cache_up") == 0)
-    expect(r.http("w1", "/readyz")[0] == 200, "a down cache made the worker not ready")
-    expect('"cache.down"' in r.logs("w1"), "no cache.down event")
-    expect(r.metric("w1", "chitond_cache_errors_total") >= 3, "cache errors not counted")
-    # It returns empty. After the 30-second pause a call is tried, the breaker closes, and a
-    # repeat is served from the cache again once one scan has refilled it.
-    sh("start", f"{RUN}-vcache")
-    wait_for("the cache's Valkey", 30, lambda: sh("exec", f"{RUN}-vcache", "valkey-cli", "-a", PASSWORD, "--no-auth-warning", "PING", check=False).stdout.strip() == "PONG")
-    time.sleep(31)
-    before = hits()
-    for i in ("ca7", "ca8"):
-        expect(r.post("in1", r.job(i, "bad")) == 202, f"{i} not accepted")
-        wait_for(f"the callback of {i}", 60, lambda: r.sink.got(i))
-    wait_for("the breaker to close", 20, lambda: r.metric("w1", "chitond_cache_up") == 1)
-    expect(hits() == before + 1, f"hits {before} then {hits()}")
+    keys = cache_keys(r)
+    expect(len(keys) == 1 and keys[0].startswith("chiton:cache:entrepot:"), f"cache keys {keys}")
+    # Above the cache's ceiling (60%) and below ingress's (80%): new content is scanned and reported, and not cached.
+    used = int(re.search(r"used_memory:(\d+)", r.vcli("INFO", "memory").stdout).group(1))
+    r.vcli("CONFIG", "SET", "maxmemory", str(int(used / 0.7)))
+    time.sleep(16)  # a worker reads the memory in use at most every 15 seconds
+    expect(r.post("in1", r.job("ca3", "clean")) == 202, "ca3 not accepted")
+    wait_for("the callback of ca3 above the cache's ceiling", 60, lambda: r.sink.got("ca3"))
+    expect(len(cache_keys(r)) == 1, f"written above the ceiling: {cache_keys(r)}")
+    expect(r.metric("w1", "chitond_cache_up") == 1, "a skipped write opened the breaker")
+    r.vcli("CONFIG", "SET", "maxmemory", "256mb")
 
 
 def job_key(consumer, job_id):

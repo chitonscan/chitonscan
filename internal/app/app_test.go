@@ -50,13 +50,14 @@ func (s *safeBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(
 type callback struct{ path, auth, body string }
 
 type env struct {
-	t       *testing.T
-	valkey  string
-	dir     string
-	vars    map[string]string
-	admin   *redis.Client
-	cacheDB *redis.Client
-	srv     *httptest.Server
+	t      *testing.T
+	valkey string
+	dir    string
+	vars   map[string]string
+	admin  *redis.Client
+	// cacheDial, when set, replaces the verdict cache's connection.
+	cacheDial func(config.Valkey, time.Duration) (*redis.Client, error)
+	srv       *httptest.Server
 	// scanner and sig are what the engine reports for a clean scan and for the test marker.
 	scanner, sig string
 	mu           sync.Mutex
@@ -108,6 +109,7 @@ func newEnv(t *testing.T) *env {
 		"CHITOND_SHUTDOWN_GRACE":       "1s",
 		"CHITOND_STOP_DELAY":           "0s",
 		"CHITOND_BLOCK":                "200ms",
+		"CHITOND_CACHE":                "off", // on in the cache's own tests
 	}
 	e.scanner, e.sig = "ClamAV 1.5.5 / 28192", clamdtest.Signature
 	if eaddr, edir := os.Getenv("CHITOND_TEST_CLAMD"), os.Getenv("CHITOND_TEST_CLAMD_DIR"); eaddr != "" {
@@ -175,34 +177,22 @@ func (e *env) dial(c config.Valkey) (*redis.Client, error) {
 	return redis.NewClient(&redis.Options{Addr: c.Addr, Username: c.User, Password: string(pw), DB: 3, Protocol: 2, DisableIdentity: true}), nil
 }
 
-// dialCache connects to the verdict cache in its own database, with the cache's own account.
+// dialCache connects to the queue's database 3 for the verdict cache, as the queue's account, with the cache's bounds.
 func (e *env) dialCache(c config.Valkey, timeout time.Duration) (*redis.Client, error) {
+	if e.cacheDial != nil {
+		return e.cacheDial(c, timeout)
+	}
 	rdb, err := cache.Dial(c, timeout)
 	if err != nil {
 		return nil, err
 	}
-	rdb.Options().DB = 5
+	rdb.Options().DB = 3
 	return rdb, nil
 }
 
-// cacheVars give a worker the verdict cache in database 5, under an account with the documented
-// rules, and empty it.
+// cacheVars turn the verdict cache on for a worker. The other tests run with it off, so that a repeat is scanned.
 func (e *env) cacheVars() map[string]string {
-	ctx := context.Background()
-	args := append([]any{"ACL", "SETUSER", "chitonscan-cache-itest", "reset", "on", ">" + password}, toAny(strings.Fields(cache.ACLRules))...)
-	args = append(args, "+select")
-	if err := e.admin.Do(ctx, args...).Err(); err != nil {
-		e.t.Fatal(err)
-	}
-	e.cacheDB = redis.NewClient(&redis.Options{Addr: e.valkey, DB: 5, Protocol: 2, DisableIdentity: true})
-	e.t.Cleanup(func() { _ = e.cacheDB.Close() })
-	if err := e.cacheDB.FlushDB(ctx).Err(); err != nil {
-		e.t.Fatal(err)
-	}
-	return map[string]string{
-		"CHITOND_CACHE_ADDR": e.valkey, "CHITOND_CACHE_USER": "chitonscan-cache-itest",
-		"CHITOND_CACHE_PASSWORD_FILE": e.vars["CHITOND_VALKEY_PASSWORD_FILE"],
-	}
+	return map[string]string{"CHITOND_CACHE": "on"}
 }
 
 type proc struct {

@@ -197,9 +197,10 @@ status 1 and a log line that names the rule.
 ### ChitonavCacheErrors (warning)
 
 Lookups count as misses and jobs scan as usual, so nothing fails, but the cache is not helping. After three failures in a row a
-worker leaves the cache alone for 30 seconds (`chitond_cache_up` is 0 meanwhile). Check the cache's Valkey
-(`kubectl -n chitonscan get pod -l app.kubernetes.io/name=chitonscan-valkey-cache`); it has no volume, so a restart empties it, which
-costs rescans and nothing else. To run without a cache, remove the `CHITOND_CACHE_*` settings from the workers.
+worker leaves the cache alone for 30 seconds (`chitond_cache_up` is 0 meanwhile). The cache lives in the queue's Valkey, so check
+that first (see ChitonavQueueUnreachable), then the workers' `CHITOND_CACHE_TIMEOUT` against the Valkey's latency. Above
+`CHITOND_CACHE_MEMORY_CEILING` (60% of `maxmemory` by default) workers write no new entries, which is not an error: entries expire
+and the cache shrinks by itself. To run without a cache, set `CHITOND_CACHE=off` on the workers and unpackers.
 
 ## Before maintenance
 

@@ -45,7 +45,7 @@ type Options struct {
 	Listening func(net.Addr)
 	// Dial connects to a Valkey. Nil means queue.Dial.
 	Dial func(config.Valkey) (*redis.Client, error)
-	// DialCache connects to the verdict cache's Valkey. Nil means cache.Dial.
+	// DialCache connects to the queue's Valkey for the verdict cache, with the cache's bounds. Nil means cache.Dial.
 	DialCache func(config.Valkey, time.Duration) (*redis.Client, error)
 	// EngineWait overrides EngineWait.
 	EngineWait time.Duration
@@ -166,7 +166,7 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 			}
 			eng = e
 		}
-		vc, err := verdictCache(cfg.Worker.Cache, metrics, log, o.DialCache)
+		vc, err := verdictCache(cfg.Valkey, cfg.Worker.Cache, metrics, log, o.DialCache)
 		if err != nil {
 			return err
 		}
@@ -273,8 +273,6 @@ func podName() string {
 	return h
 }
 
-// verdictCache connects the verdict cache, or returns nil when none is configured. It does
-// not check that the cache answers: a cache that is down is a miss, never a failure.
 // quietRedis stops the Redis client printing its own unstructured lines: everything the process
 // says is a JSON log event, and the failures are counted and logged by the callers.
 type quietRedis struct{}
@@ -285,19 +283,23 @@ func (quietRedis) Printf(context.Context, string, ...interface{}) {}
 // counted error, the valkey.down event and /status, which is what an operator reads.
 func init() { redis.SetLogger(quietRedis{}) }
 
-func verdictCache(c config.Cache, m *obs.Metrics, log *slog.Logger, dial func(config.Valkey, time.Duration) (*redis.Client, error)) (cache.Cache, error) {
+// verdictCache connects the verdict cache, in the queue's Valkey, or returns nil when it is off. It has a
+// connection of its own, bounded by CHITOND_CACHE_TIMEOUT, so a slow cache call never waits behind the queue's
+// calls or holds them up. It does not check that the cache answers: a cache that is down is a miss, never a failure.
+func verdictCache(v config.Valkey, c config.Cache, m *obs.Metrics, log *slog.Logger, dial func(config.Valkey, time.Duration) (*redis.Client, error)) (cache.Cache, error) {
 	if !c.Enabled() {
 		return nil, nil
 	}
 	if dial == nil {
 		dial = cache.Dial
 	}
-	rdb, err := dial(c.Valkey, c.Timeout)
+	rdb, err := dial(v, c.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("verdict cache: %w", err)
 	}
 	return cache.New(rdb, cache.Options{
-		Timeout: c.Timeout,
+		Timeout:       c.Timeout,
+		MemoryCeiling: float64(c.MemoryCeiling) / 100,
 		Hooks: cache.Hooks{
 			Error: func(op string, _ error) { m.CacheErrors.WithLabelValues(op).Inc() },
 			State: func(up bool, err error) {
