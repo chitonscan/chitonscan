@@ -101,11 +101,8 @@ The rules checked at start are in the design's configuration page; a process tha
 | `CHITOND_CALLBACK_TIMEOUT` | `30s` | Time allowed for each callback attempt |
 | Variable | Default | Meaning |
 |---|---|---|
-| `CHITOND_CACHE_ADDR` | empty | `host:port` of the cache's own Valkey. Empty turns the cache off |
-| `CHITOND_CACHE_USER` | `chitonscan-cache` | The cache account's name |
-| `CHITOND_CACHE_PASSWORD_FILE` | required when the address is set | File holding the cache account's password |
-| `CHITOND_CACHE_TLS` | `false` | Use TLS to the cache |
-| `CHITOND_CACHE_CA_FILE` | system roots | CA bundle for the cache's certificate |
+| `CHITOND_CACHE` | `on` | Use the verdict cache, kept in the queue's Valkey under `chiton:cache:`. `off` scans every repeat |
+| `CHITOND_CACHE_MEMORY_CEILING` | `60` | The percentage of Valkey's `maxmemory` in use above which no cache entry is written (read with `INFO memory` at most every 15 seconds). From 1 to 79: below the 80% at which ingress refuses jobs |
 | `CHITOND_CACHE_TIMEOUT` | `200ms` | The most any call to the cache may take; beyond it the call counts as a miss or a skipped write. Three failures in a row bypass the cache for 30 seconds |
 | `CHITOND_CACHE_CLEAN_TTL` | `24h` | Lifetime of a clean verdict |
 | `CHITOND_CACHE_INFECTED_TTL` | `168h` | Lifetime of an infected verdict |

@@ -154,17 +154,18 @@ type Worker struct {
 	APISyncMax    int64
 }
 
-// Cache holds the verdict cache settings.
+// Cache holds the verdict cache settings. The cache lives in the queue's Valkey, under chiton:cache:.
 type Cache struct {
-	Valkey
-	Timeout     time.Duration
-	CleanTTL    time.Duration
-	InfectedTTL time.Duration
-	CleanReuse  time.Duration
+	On            bool
+	MemoryCeiling int // percentage of maxmemory in use above which no entry is written
+	Timeout       time.Duration
+	CleanTTL      time.Duration
+	InfectedTTL   time.Duration
+	CleanReuse    time.Duration
 }
 
-// Enabled reports whether a verdict cache is configured.
-func (c Cache) Enabled() bool { return c.Addr != "" }
+// Enabled reports whether the verdict cache is used.
+func (c Cache) Enabled() bool { return c.On }
 
 // Config is the complete configuration of one chitond process.
 type Config struct {
@@ -553,11 +554,12 @@ func (l *loader) worker() Worker {
 		CallbackTimeout:  l.duration("CHITOND_CALLBACK_TIMEOUT", 30*time.Second),
 
 		Cache: Cache{
-			Valkey:      l.valkey("CHITOND_CACHE", "chitonscan-cache", false),
-			Timeout:     l.duration("CHITOND_CACHE_TIMEOUT", 200*time.Millisecond),
-			CleanTTL:    l.duration("CHITOND_CACHE_CLEAN_TTL", 24*time.Hour),
-			InfectedTTL: l.duration("CHITOND_CACHE_INFECTED_TTL", 168*time.Hour),
-			CleanReuse:  l.duration("CHITOND_CACHE_CLEAN_REUSE", 6*time.Hour),
+			On:            l.oneOf("CHITOND_CACHE", "on", "on", "off") == "on",
+			MemoryCeiling: l.integer("CHITOND_CACHE_MEMORY_CEILING", 60),
+			Timeout:       l.duration("CHITOND_CACHE_TIMEOUT", 200*time.Millisecond),
+			CleanTTL:      l.duration("CHITOND_CACHE_CLEAN_TTL", 24*time.Hour),
+			InfectedTTL:   l.duration("CHITOND_CACHE_INFECTED_TTL", 168*time.Hour),
+			CleanReuse:    l.duration("CHITOND_CACHE_CLEAN_REUSE", 6*time.Hour),
 		},
 
 		APITokensFile: l.get("CHITOND_API_TOKENS_FILE"),
@@ -565,6 +567,10 @@ func (l *loader) worker() Worker {
 		APISyncMax:    l.size("CHITOND_API_SYNC_MAX", 256<<20),
 	}
 	w.APISlots = l.integer("CHITOND_API_SLOTS", 1)
+	// The cache may fill only the room the queue is not using: its ceiling stays below the 80% at which ingress refuses jobs.
+	if n := w.Cache.MemoryCeiling; n < 1 || n >= 80 {
+		l.fail("CHITOND_CACHE_MEMORY_CEILING", fmt.Errorf("must be from 1 to 79, below the 80%% at which ingress refuses jobs, not %d", n))
+	}
 	l.file("CHITOND_CLAMD_CONF", w.ClamdConf)
 	l.file("CHITOND_API_TOKENS_FILE", w.APITokensFile)
 	return w

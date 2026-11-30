@@ -20,7 +20,7 @@ per-consumer secrets, shares and lanes; sealed credentials; leases, redelivery a
 burial of poison jobs; whole-file scanning through clamd and overlapping-chunk scanning of
 files over libclamav's 2 GiB limit; limit-exceeded classification; callbacks with retries;
 metrics, structured logs, health endpoints and Prometheus alerts; and a
-verdict cache, in its own Valkey, that skips the scan of content a consumer has already sent.
+verdict cache, in the queue's Valkey, that skips the scan of content a consumer has already sent.
 
 Lanes with weighted polling (each consumer can have its own lane) and heavy slots (a few big scans
 cannot take every slot of a worker) are built.
@@ -100,7 +100,6 @@ This repository holds the application and publishes its images. The deployment i
 | `chitond-consumers` | `consumers.json` | `[{"name":"...","secret":"...","lane":"..."}]`: one entry per sender, each secret at least 32 characters and all different |
 | `chitond-seal` | `keys` | Lines of `<version>:<base64 of 32 random bytes>`; the highest version seals, every version opens |
 | `chitonscan-valkey-auth` | `password`, `users.acl` | The queue account's password, and Valkey's ACL file: the default account off, and `chitonscan` with `~chiton:*` and the commands in `queue.ACLRules` |
-| `chitonscan-valkey-cache-auth` | `password`, `users.acl` | The verdict cache account (`chitonscan-cache`): its password, and an ACL file with the default account off and `chitonscan-cache` with `~chiton:v:*` and the commands in `cache.ACLRules`. Leave it out, with the cache, to run without one |
 
 * **Ports, probes, settings.** `8080` (the webhook on ingress; health, status and metrics on both), `/healthz` and `/readyz`; the settings below. A worker's
   pod needs a termination grace period longer than `CHITOND_SHUTDOWN_GRACE`, an unpacker's longer than `CHITOND_UNPACK_GRACE`, by at least 10 seconds, and a worker's work

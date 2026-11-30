@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"os"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,33 +30,13 @@ func adminClient(t *testing.T) *redis.Client {
 	return a
 }
 
-// restricted connects as the account `chitonscan-cache` with the documented rules. The tests
-// work in database 4, so SELECT is added after the rules, which begin with -@all.
-func restricted(t *testing.T, a *redis.Client) *redis.Client {
-	t.Helper()
-	args := []any{"ACL", "SETUSER", "chitonscan-cache-test", "reset", "on", ">pw"}
-	for _, r := range strings.Fields(ACLRules) {
-		args = append(args, r)
-	}
-	args = append(args, "+select")
-	if err := a.Do(context.Background(), args...).Err(); err != nil {
-		t.Fatal(err)
-	}
-	c := redis.NewClient(&redis.Options{Addr: a.Options().Addr, DB: 4, Username: "chitonscan-cache-test", Password: "pw", Protocol: 2, DisableIdentity: true})
-	t.Cleanup(func() { _ = c.Close() })
-	return c
-}
-
 const sha = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
 
-func contract(t *testing.T, restrictedAccount bool) {
+// The cache's contract, in the queue's Valkey under chiton:cache:.
+func TestContract(t *testing.T) {
 	a := adminClient(t)
-	rdb := a
-	if restrictedAccount {
-		rdb = restricted(t, a)
-	}
 	ctx := context.Background()
-	c := New(rdb, Options{Timeout: time.Second})
+	c := New(a, Options{Timeout: time.Second, MemoryCeiling: 0.6})
 	e := Entry{Outcome: Infected, Sig: "Win.Test.Marker", SigVer: 28192, At: 1_700_000_000}
 
 	if _, ok := c.Get(ctx, "alice", sha, ProfileOpen); ok {
@@ -108,25 +87,57 @@ func contract(t *testing.T, restrictedAccount bool) {
 	})
 }
 
-func TestContractFullAccount(t *testing.T)       { contract(t, false) }
-func TestContractRestrictedAccount(t *testing.T) { contract(t, true) }
+func TestKeyPrefix(t *testing.T) {
+	if k := Key("alice", sha, ProfileOpen); k != "chiton:cache:alice:"+sha+":o" {
+		t.Fatalf("key %q", k)
+	}
+}
 
-// T15: the cache's account can reach verdicts and nothing else; it cannot read a job.
-func TestAccountCannotReadTheQueue(t *testing.T) {
+// Above the memory ceiling no entry is written, and the memory in use is read at most every 15 seconds.
+// A maxmemory of 0 is no ceiling.
+func TestMemoryCeiling(t *testing.T) {
 	a := adminClient(t)
-	r := restricted(t, a)
 	ctx := context.Background()
-	if err := a.Set(ctx, "chiton:job:abc", "secret", time.Minute).Err(); err != nil {
-		t.Fatal(err)
+	now := time.Unix(1_700_000_000, 0)
+	used, maxmemory := int64(70), int64(100)
+	var reads int
+	c := New(a, Options{
+		Timeout: time.Second, MemoryCeiling: 0.6, Now: func() time.Time { return now },
+		MemoryUse: func(context.Context) (int64, int64, error) { reads++; return used, maxmemory, nil },
+	})
+	e := Entry{Outcome: Clean, SigVer: 1, At: 1_700_000_000}
+	c.Put(ctx, "alice", sha, ProfileOpen, e, time.Hour)
+	if n, _ := a.Exists(ctx, Key("alice", sha, ProfileOpen)).Result(); n != 0 || reads != 1 {
+		t.Fatalf("written above the ceiling: exists %d, reads %d", n, reads)
 	}
-	if err := r.Get(ctx, "chiton:job:abc").Err(); err == nil || !strings.Contains(err.Error(), "NOPERM") {
-		t.Fatalf("reading a job record: %v", err)
+	if !c.Up() {
+		t.Fatal("a skipped write opened the breaker")
 	}
-	if err := r.Do(ctx, "KEYS", "*").Err(); err == nil || !strings.Contains(err.Error(), "NOPERM") {
-		t.Fatalf("KEYS: %v", err)
+	used = 50 // below now, but the last reading stands for 15 seconds
+	c.Put(ctx, "alice", sha, ProfileOpen, e, time.Hour)
+	if n, _ := a.Exists(ctx, Key("alice", sha, ProfileOpen)).Result(); n != 0 || reads != 1 {
+		t.Fatalf("read again within 15 seconds: exists %d, reads %d", n, reads)
 	}
-	if err := r.Do(ctx, "FLUSHDB").Err(); err == nil || !strings.Contains(err.Error(), "NOPERM") {
-		t.Fatalf("FLUSHDB: %v", err)
+	now = now.Add(MemoryEvery)
+	c.Put(ctx, "alice", sha, ProfileOpen, e, time.Hour)
+	if n, _ := a.Exists(ctx, Key("alice", sha, ProfileOpen)).Result(); n != 1 || reads != 2 {
+		t.Fatalf("not written below the ceiling: exists %d, reads %d", n, reads)
+	}
+	used, maxmemory = 1<<40, 0
+	now = now.Add(MemoryEvery)
+	c.Put(ctx, "bob", sha, ProfileOpen, e, time.Hour)
+	if n, _ := a.Exists(ctx, Key("bob", sha, ProfileOpen)).Result(); n != 1 {
+		t.Fatal("a maxmemory of 0 stopped writes")
+	}
+}
+
+// The default reading uses INFO memory on the same connection.
+func TestMemoryUseReadsInfo(t *testing.T) {
+	a := adminClient(t)
+	c := New(a, Options{Timeout: time.Second})
+	used, _, err := c.memoryUse(context.Background())
+	if err != nil || used <= 0 {
+		t.Fatalf("used %d, %v", used, err)
 	}
 }
 

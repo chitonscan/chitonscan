@@ -1,15 +1,21 @@
-// Package cache is the verdict cache: a separate Valkey that remembers what a
-// scan found, so identical content from the same consumer is not scanned twice.
+// Package cache is the verdict cache: keys in the queue's Valkey, under chiton:cache:, that
+// remember what a scan found, so identical content from the same consumer is not scanned twice.
 //
 // Nothing in it is needed to finish a job. A cache that is down, slow, full or
 // holding a broken entry is a miss on a read and a skipped write, never a failure,
 // and after three failures in a row the cache is left alone for 30 seconds.
+//
+// The instance runs with noeviction, so the cache can never crowd out the queue: every entry
+// has a lifetime, and no entry is written while the memory in use is above the cache's
+// ceiling, which is below the 80% at which ingress refuses jobs.
 package cache
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,9 +24,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// ACLRules are the rules of the cache's account `chitonscan-cache`: only the
-// verdict keys, and only these commands. It cannot read a job record.
-const ACLRules = "~chiton:v:* &* -@all +get +set +ping"
+// Prefix is the start of every verdict key.
+const Prefix = "chiton:cache:"
 
 // Outcomes a cache keeps. Failures, limit hits and unsupported results are never stored.
 const (
@@ -39,6 +44,9 @@ const (
 	breakAfter = 3
 	breakFor   = 30 * time.Second
 )
+
+// MemoryEvery is how often a write reads the instance's memory in use, with INFO memory.
+const MemoryEvery = 15 * time.Second
 
 // Entry is one verdict.
 type Entry struct {
@@ -64,7 +72,7 @@ type Cache interface {
 // Key is the key of a verdict. The scope is the consumer's name, so one consumer is
 // only ever served verdicts for content that it sent itself.
 func Key(scope, sha256, profile string) string {
-	return "chiton:v:" + scope + ":" + sha256 + ":" + profile
+	return Prefix + scope + ":" + sha256 + ":" + profile
 }
 
 // Hooks let the caller count and log what happens. Any may be nil.
@@ -78,7 +86,12 @@ type Hooks struct {
 // Options configure a Valkey cache.
 type Options struct {
 	Timeout time.Duration // CHITOND_CACHE_TIMEOUT: the most any call may take
-	Hooks   Hooks
+	// MemoryCeiling is the share of maxmemory (CHITOND_CACHE_MEMORY_CEILING / 100) above which no
+	// entry is written. 0 means no ceiling.
+	MemoryCeiling float64
+	// MemoryUse reads the instance's memory in use and its maxmemory. Nil means INFO memory.
+	MemoryUse func(ctx context.Context) (used, maxmemory int64, err error)
+	Hooks     Hooks
 	// Now is the clock the breaker uses. Nil means time.Now.
 	Now func() time.Time
 }
@@ -92,9 +105,12 @@ type Valkey struct {
 	fail   int        // failures in a row
 	open   time.Time  // the breaker is open until this time
 	gen    int        // changes each time the breaker opens
+
+	memAt   time.Time // when the memory in use was last read
+	memOver bool      // whether it was above the ceiling then
 }
 
-// Dial connects to the cache's Valkey. Every call is bounded by the timeout: the client is told
+// Dial connects to the queue's Valkey for the cache, with its own bounds. Every call is bounded by the timeout: the client is told
 // to honour a context's deadline, which it does not by default, and its own dial and I/O limits
 // are the same, so a cache that accepts a connection and never answers costs at most the timeout.
 // With TLS the first call includes the handshake: set CHITOND_CACHE_TIMEOUT to allow for it.
@@ -220,10 +236,70 @@ func (v *Valkey) Put(ctx context.Context, scope, sha256, profile string, e Entry
 	g := v.begin()
 	ctx, cancel := context.WithTimeout(ctx, v.opt.Timeout)
 	defer cancel()
+	over, err := v.full(ctx)
+	if err != nil {
+		if ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			v.note("put", err, g)
+		}
+		return
+	}
+	if over {
+		return // above the ceiling: the room is the queue's
+	}
 	// One SET with EX: the value and its lifetime are written together or not at all.
 	err = v.rdb.Set(ctx, Key(scope, sha256, profile), string(b), time.Duration(secs)*time.Second).Err()
 	if err != nil && ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return // the caller's own cancellation is not the cache's fault
 	}
 	v.note("put", err, g)
+}
+
+// full reports whether the instance's memory in use is above the ceiling. It reads INFO memory at
+// most once every MemoryEvery and otherwise answers from the last reading. A maxmemory of 0 means
+// there is no ceiling.
+func (v *Valkey) full(ctx context.Context) (bool, error) {
+	if v.opt.MemoryCeiling <= 0 {
+		return false, nil
+	}
+	v.mu.Lock()
+	if !v.memAt.IsZero() && v.opt.Now().Sub(v.memAt) < MemoryEvery {
+		over := v.memOver
+		v.mu.Unlock()
+		return over, nil
+	}
+	v.mu.Unlock()
+	read := v.opt.MemoryUse
+	if read == nil {
+		read = v.memoryUse
+	}
+	used, maxmemory, err := read(ctx)
+	if err != nil {
+		return false, err
+	}
+	over := maxmemory > 0 && float64(used) > v.opt.MemoryCeiling*float64(maxmemory)
+	v.mu.Lock()
+	v.memAt, v.memOver = v.opt.Now(), over
+	v.mu.Unlock()
+	return over, nil
+}
+
+// memoryUse reads used_memory and maxmemory with INFO memory.
+func (v *Valkey) memoryUse(ctx context.Context) (used, maxmemory int64, err error) {
+	info, err := v.rdb.Info(ctx, "memory").Result()
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, line := range strings.Split(info, "\n") {
+		k, val, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "used_memory":
+			used, _ = strconv.ParseInt(val, 10, 64)
+		case "maxmemory":
+			maxmemory, _ = strconv.ParseInt(val, 10, 64)
+		}
+	}
+	return used, maxmemory, nil
 }
