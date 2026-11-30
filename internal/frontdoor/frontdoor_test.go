@@ -994,7 +994,7 @@ func TestIngressRequestRate(t *testing.T) {
 		if i%2 == 0 {
 			r.want(r.job(scan(fmt.Sprintf("r%d", i), nil)), 202, "")
 		} else {
-			r.want(r.post(WebhookPath, scan("x", nil), "wrong-secret-wrong-secret-wrong-secret"), 401, "")
+			r.want(r.post(WebhookPath, scan("x", nil), "wrong-secret-wrong-secret-wrong-secret"), 401, "bad signature")
 		}
 	}
 	for range 15 {
