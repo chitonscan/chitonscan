@@ -498,3 +498,46 @@ func TestWorkerSpool(t *testing.T) {
 		t.Fatalf("%v %+v", err, c)
 	}
 }
+
+// A consumer's groups, and the groups and users its jobs may name.
+func TestConsumerLabels(t *testing.T) {
+	a := strings.Repeat("a", 32)
+	entry := func(extra string) string { return `[{"name":"x","secret":"` + a + `"` + extra + `}]` }
+	for name, extra := range map[string]string{
+		"nine groups":       `,"groups":["a","b","c","d","e","f","g","h","i"]`,
+		"repeated group":    `,"groups":["a","a"]`,
+		"bad group":         `,"groups":["a b"]`,
+		"group and groups":  `,"group":"a","groups":["b"]`,
+		"bad allowed group": `,"allowed_groups":["a b*"]`,
+		"bad allowed user":  `,"allowed_users":["*a b"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, RoleIngress)
+			f.consumers(entry(extra))
+			f.mustFail("CHITOND_CONSUMERS_FILE")
+		})
+	}
+	f := newFixture(t, RoleIngress)
+	f.consumers(entry(`,"group":"team-a","allowed_groups":["cust:*","sec"],"allowed_users":["*@example.org","ops"]`))
+	c, err := f.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cons := c.Ingress.Consumers[0]
+	if len(cons.Groups) != 1 || cons.Groups[0] != "team-a" || cons.Group != "" {
+		t.Fatalf("group not read as a one-item list: %+v", cons)
+	}
+	for g, want := range map[string]bool{"cust:1": true, "cust:": true, "sec": true, "secops": false, "cus": false} {
+		if cons.AllowsGroup(g) != want {
+			t.Errorf("group %q: want %v", g, want)
+		}
+	}
+	for u, want := range map[string]bool{"ann@example.org": true, "ops": true, "ann@example.com": false, "opsx": false} {
+		if cons.AllowsUser(u) != want {
+			t.Errorf("user %q: want %v", u, want)
+		}
+	}
+	if (Consumer{AllowedUsers: []string{"*"}}).AllowsUser("anyone") != true || (Consumer{}).AllowsGroup("a") {
+		t.Error("* allows any user; no allowance allows none")
+	}
+}

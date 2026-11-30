@@ -47,4 +47,6 @@ adds the size tests. A row marked **elsewhere** is proved by something this repo
 | NFR-14 OpenAPI | `app`: `TestOpenAPIRoutes`, `TestOpenAPIWebhookResponses`, `TestOpenAPIBodies`, `TestOpenAPIDirectScan`; the document is validated by check.sh |
 
 Could requirements built: FR-26 lanes (`queue`: `LanesWeighted`, `LanesIdleWake`; `app`: `TestLanesAreServedByWeight`) and FR-27 heavy slots (`worker`:
-`TestHeavy*`), FR-21 is not built, FR-14 `chitonctl` is not built.
+`TestHeavy*`), FR-21 is not built, FR-14 `chitonctl` is not built. FR-31 is in part: a webhook job's groups and user are checked against
+its consumer's entry (`config`: `TestConsumerLabels`; `frontdoor`: `TestGroupAndUserOptions`, `TestLabels`); the scan records and the
+dashboard are not built.
