@@ -143,12 +143,12 @@ type walker struct {
 
 	buf *[]byte
 
-	// u is set in unpack mode: entries go to bundles instead of to the engine.
-	u *unpacker
+	// u is set when the archive is fanned out: entries go to bundles in the spool instead of to the engine.
+	u *fanner
 }
 
 // encrypted is the encrypted-entry decision (scan pipeline, step 4a): every encrypted entry the walk meets, inline, in
-// an unpacker or in a bundle, comes here. In this version it always rejects, so the walk stops at the first one, before
+// a walk that fans out or in a bundle, comes here. In this version it always rejects, so the walk stops at the first one, before
 // anything in it is expanded. A later version that handles password-protected archives changes only this.
 func (w *walker) encrypted(path string) error {
 	return rejectErr{path: path}
@@ -370,7 +370,12 @@ func (w *walker) content(ctx context.Context, rd io.Reader, path string, size in
 // fit in what is left is scanned like any other entry: by the engine, or in chunks.
 func (w *walker) nestedRandom(ctx context.Context, rd io.Reader, kind akind, path string, size int64, depth int) (*hit, error) {
 	if w.u != nil {
-		return w.u.nestedRandom(ctx, rd, kind, path, size, depth)
+		// Fanned out, a zip or a 7z within the largest file is an entry like any other, which the engine opens when it scans its
+		// bundle. One above it is not opened, since that would need a copy of it on disk: it is scanned in chunks.
+		if size <= 0 || size > w.cfg.MaxFileBytes {
+			w.nested = true
+		}
+		return w.leaf(ctx, rd, path, size)
 	}
 	if depth+1 > w.cfg.ArchiveDepth {
 		return nil, limitErr{limDepth}

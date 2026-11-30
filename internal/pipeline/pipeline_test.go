@@ -95,7 +95,6 @@ func baseCfg(t *testing.T) config.Worker {
 type fixture struct {
 	t   *testing.T
 	p   *Pipeline
-	up  *Pipeline // an unpacker's: no engine, the spool and a queue that scans bundles with p
 	clk *clock
 	srv *httptest.Server
 	mux *http.ServeMux

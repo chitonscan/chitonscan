@@ -128,7 +128,7 @@ type rig struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	archiveURL string // the artefact server of unpackRig
+	archiveURL string // the artefact server of archiveRig
 	spool      *spool.Memory
 	archiveMux *http.ServeMux
 }

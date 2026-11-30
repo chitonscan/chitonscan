@@ -131,22 +131,27 @@ space, then the job fails with `no scratch space`. Lower `CHITOND_SLOTS` or `CHI
 
 ### A large archive keeps restarting, or is slow
 
-An archive over the engine's largest file is handed to an unpacker, which writes its entries to the spool, and the workers scan them. A rollout or a scale-in of an unpacker
-does not restart the scan: a stopping unpacker leaves the set of unpackers, finishes the archives it has within `CHITOND_UNPACK_GRACE` (the workers keep scanning their bundles), and hands back
-any it cannot with `yield`, which counts no attempt up to `CHITOND_MAX_YIELDS`; the next unpacker walks the archive again and does not scan again what was already scanned. A crash or a lost node
-restarts it at the cost of an attempt. `chitond_unpackers_running` shows how many archives an unpacker is reading, `queue.unpackDemand` on ingress's `/status` how many are waiting or being read (what the unpackers
-scale on), and `chitond_bundles_waiting` the bundles waiting for a worker. If archives wait and no unpacker is alive for 60 seconds, the reaper moves them back and a worker scans them inline: check the
-unpackers are running and ready (`/readyz` is not ready while the spool does not answer, and the unpacker leaves the set), and that the spool's credentials and `CHITOND_SPOOL` are right (the start-up
-check names the call that failed). `chitond_spool_reserved_bytes` against `chitond_spool_limit_bytes` shows the ledger; `chitond_spool_waits_total` rising is archives waiting for room (they free it as
-their bundles are scanned, so look at the workers first); `chitond_spool_errors_total` counts failed calls to the spool by operation. A bundle that cannot be read (`bundle.fetch_failed`) is an item gone
-from the spool or a spool out of reach: check that the workers' credentials may read and that the janitor or a lifecycle rule has not removed items of a live archive (`janitor.removed` in an unpacker's log).
+An archive over the engine's largest file is walked by the worker that takes it, which writes its entries to the spool, queues a bundle job
+for each and lets the archive go; any worker scans the bundles. A rollout or a scale-in does not restart the scan: a stopping worker hands a
+walk back at once with `yield`, which counts no attempt up to `CHITOND_MAX_YIELDS`, the bundles it queued go on being scanned, and the next
+worker resumes the walk from the last bundle queued (`chitond_walks_resumed_total{result="resumed"}`). It reads the archive again up to there,
+but writes and scans nothing twice. An archive that reads differently the second time is walked afresh (`result="afresh"`): a source that
+serves different bytes for the same artefact makes every resume start again. A crash or a lost node resumes the walk the same way, at the
+cost of an attempt. `queue.fanned` on ingress's `/status` is the archives being fanned out, at most `CHITOND_FANOUT_MAX`; one more waits,
+deferred, until a place is free, so a steady count at the limit with archives waiting means raising it (and the spool with it).
+`chitond_bundles_waiting` is the bundles waiting for a worker; they count in the demand the workers scale on. An archive whose bundles have
+not all ended by `CHITOND_JOB_TIMEOUT` is ended by the reaper as `scan timed out`. If no archive is fanned out at all, check that the spool
+answers (`spool.ok` in a worker's `/status`; `spool.down` and `spool.up` in its log) and that its credentials and `CHITOND_SPOOL` are right (the
+start-up check names the call that failed): while it does not answer, workers scan archives inline. `chitond_spool_errors_total` counts failed
+calls to the spool by operation. A bundle that cannot be read (`bundle.fetch_failed`) is an item gone from the spool or a spool out of reach:
+check that a lifecycle rule has not removed items of a live archive (the rule should expire items after a day, longer than the job deadline).
 
 ### Jobs are deferred, or ingress answers 503 and the workers say scratch-low
 
 A worker reserves scratch space for every job before it downloads. `chitond_scratch_deferrals_total` rising is jobs put back because the ledger
 (`chitond_scratch_reserved_bytes` of `chitond_scratch_total_bytes`) could not cover them yet: they are delayed, not lost, and any worker with room takes them, so look first
-at whether the autoscaler is adding workers, and whether senders state `Content-Length` (an artefact of unknown size reserves `CHITOND_MAX_TOTAL_BYTES` and the
-minimum spool until it ends within the largest file or is recognised as an archive to walk). A worker is *scratch-low* (`chitond_scratch_low` is 1) when the volume's real free space (`chitond_scratch_free_bytes`) is below
+at whether the autoscaler is adding workers, and whether senders state `Content-Length` (an artefact of unknown size reserves `CHITOND_MAX_TOTAL_BYTES`
+until it ends within the largest file or is recognised as an archive to walk). A worker is *scratch-low* (`chitond_scratch_low` is 1) when the volume's real free space (`chitond_scratch_free_bytes`) is below
 `CHITOND_SCRATCH_FLOOR`: it takes no new queue jobs and answers a direct scan with 503 while it still runs bundle jobs, which use none. Something other than the ledger is
 using the disk (leftover `job-*`, `bundle-*` and `unpack-*` files are removed at start; look for anything else on the volume), or `CHITOND_SCRATCH_LIMIT` is above the
 volume's real limit. When every worker has been scratch-low for 30 seconds ingress answers new jobs 503 `busy` (`admissions_total{result="scratch"}`) until one recovers; a
@@ -200,7 +205,7 @@ Lookups count as misses and jobs scan as usual, so nothing fails, but the cache 
 worker leaves the cache alone for 30 seconds (`chitond_cache_up` is 0 meanwhile). The cache lives in the queue's Valkey, so check
 that first (see ChitonavQueueUnreachable), then the workers' `CHITOND_CACHE_TIMEOUT` against the Valkey's latency. Above
 `CHITOND_CACHE_MEMORY_CEILING` (60% of `maxmemory` by default) workers write no new entries, which is not an error: entries expire
-and the cache shrinks by itself. To run without a cache, set `CHITOND_CACHE=off` on the workers and unpackers.
+and the cache shrinks by itself. To run without a cache, set `CHITOND_CACHE=off` on the workers.
 
 ## Before maintenance
 

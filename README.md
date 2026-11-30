@@ -29,29 +29,30 @@ records in Valkey under `chiton:ing:{pod}` every 5 seconds) from ingress's own `
 is needed to scale. The Deployments must not set `replicas` once autoscaled, or a GitOps tool
 will fight the autoscaler. What to do when an alert fires is in [docs/runbooks.md](docs/runbooks.md).
 
-An archive over the engine's largest file is not given to the engine and not scanned by the worker that took it. That worker reads its first
-bytes and, when it is a tar, gzip, zstd, xz, bzip2, zip, 7z or OCI layout (or a RAR, when `CHITOND_RAR_COMMAND` is set) and an **unpacker** is alive, hands it over and lets go of its slot without downloading the rest. An
-unpacker is a role of `chitond` (`CHITOND_ROLE=unpacker`) in its own Deployment, with no engine and no scratch disk: it fetches the archive afresh, opens
-it (nested to a depth limit), writes its entries to the **spool** as items (a plain tar of entries, or a chunk of an entry too large to be one), and queues
-a bundle job for each. Any worker takes a bundle job and streams the item from the spool into its engine, with nothing written to its own disk, checking the
-item's SHA-256 as it goes: bytes that are not what the unpacker queued fail the bundle, and nothing found in them is reported. The unpacker waits for every
-bundle, builds the verdict, calls back, and deletes the archive's items. A detection names the path inside the archive. An unpacker walks as many archives at
-once as the pod has processors (so its pod needs a CPU limit), and a pool of unpackers is scaled on `queue.unpackDemand` of ingress's `/status`, separately from the workers.
-Where there is no spool (`CHITOND_SPOOL` empty), or no unpacker is alive, a worker scans an archive's entries itself, one after another, as a direct scan always does.
+An archive over the engine's largest file is not given to the engine whole. With a spool, the worker that takes it reads its first bytes
+and, when it is a tar, gzip, zstd, xz, bzip2, zip, 7z or OCI layout (or a RAR, when `CHITOND_RAR_COMMAND` is set), takes one of the
+`CHITOND_FANOUT_MAX` places for archives **fanned out** at once (or defers the job, having downloaded nothing more, when none is free), and
+**walks** it: it writes its entries to the **spool** as items (a plain tar of entries, or a chunk of an entry too large to be one), with
+the entries' paths beside each, and queues a bundle job for each. When the walk ends the worker lets the archive go and takes other work:
+it never waits for a bundle. Any worker takes a bundle job and streams the item from the spool into its engine, with nothing written to its
+own disk, checking the item's SHA-256 as it goes: bytes that are not what the walk queued fail the bundle, and nothing found in them is
+reported. Whichever piece of work ends last, the last bundle or the walk, queues the archive to be finished; the worker that takes it
+builds the verdict from the archive's aggregate, calls back, and deletes the archive's items. A detection names the path inside the
+archive. If the walking worker is lost, its queued bundles stand and the next worker resumes the walk from the last bundle queued, after
+checking the archive's SHA-256 up to there; an archive that reads differently is walked afresh. Where there is no spool (`CHITOND_SPOOL`
+empty), or the spool does not answer, a worker scans an archive's entries itself, one after another, as a direct scan always does.
 
-The spool is a store that every worker and unpacker can reach, and the design names no product: it needs to write an item of unknown size that no reader sees until it is
-complete, read one whole or by range, delete, list by prefix, find and discard writes begun and never completed, and expire by age, with read-only credentials for
-workers and write access, in the service's own area, for unpackers. The first implementation is on an S3-compatible API
-(`CHITOND_SPOOL=s3://host:port/bucket/prefix`). The space it takes is accounted in Valkey by the byte, for the service as a whole, up to `CHITOND_SPOOL_LIMIT`: an archive
-reserves a minimum of 2 x L + 1 MiB (L is the largest item an unpacker writes) and, for an archive that has to be staged in the spool, its size as well, and an archive
-the ledger cannot cover yet is put back before anything is downloaded. Each unpacker also runs a janitor that removes what a lost unpacker left behind.
+The spool is a store that every worker can reach, and the design names no product: it needs to write an item of unknown size that no
+reader sees until it is complete, read one whole, delete by prefix, and expire by age. Every worker's credentials read, write and delete in
+the service's own area. The first implementation is on an S3-compatible API (`CHITOND_SPOOL=s3://host:port/bucket/prefix`). The spool
+holds at most `CHITOND_FANOUT_MAX` archives at their largest expanded size; the operator sizes it, or its quota, to that.
 
 Every job also reserves the scratch space it will use on its worker's disk, by the byte, at the response headers, before it downloads
 anything, in the worker's *scratch ledger* (the smaller of `CHITOND_SCRATCH_LIMIT` and the volume, less 64 MiB). A job the ledger cannot cover yet is put back
 (`chitond_scratch_deferrals_total`, not a failure); one that could never fit fails with `no scratch space`. A tar, a gzip, a zstd, an xz, a bzip2 and an OCI layout above the
 largest file are never staged by a worker that scans them itself: they are walked as they stream in, and a zip or a 7z is read by range requests when the server says `Accept-Ranges: bytes` and staged when it does not. A RAR is copied to the scratch directory for the operator's command.
 An artefact whose size is not stated is staged as it arrives, up to the largest file: if it ends within it, it is an ordinary artefact and is scanned whole, as fast as one that
-stated its size; if it runs past, it is handed over (or, with no unpacker, a tar or a compressed stream is walked from the staged part and the rest of the stream, and anything else is staged on).
+stated its size; if it runs past, a tar or a compressed stream is walked from the staged part and the rest of the stream, fanned out when it can be, and anything else is staged on.
 Below `CHITOND_SCRATCH_FLOOR` of real free space a worker is
 *scratch-low*: it takes no new queue job and answers a direct scan with 503, and when every worker is, for 30 seconds, ingress answers `busy`.
 
@@ -101,12 +102,12 @@ This repository holds the application and publishes its images. The deployment i
 | `chitonscan-valkey-auth` | `password`, `users.acl` | The queue account's password, and Valkey's ACL file: the default account off, and `chitonscan` with `~chiton:*`, `%R~chitona:*` and the commands in `queue.ACLRules` |
 
 * **Ports, probes, settings.** `8080` (the webhook on ingress; health, status and metrics on both), `/healthz` and `/readyz`; the settings below. A worker's
-  pod needs a termination grace period longer than `CHITOND_SHUTDOWN_GRACE`, an unpacker's longer than `CHITOND_UNPACK_GRACE`, by at least 10 seconds, and a worker's work
+  pod needs a termination grace period longer than `CHITOND_SHUTDOWN_GRACE` by at least 10 seconds, and a worker's work
   volume at least `CHITOND_MAX_TOTAL_BYTES` (jobs share what the volume holds by reservation, so more volume stages more at once). Set `CHITOND_SCRATCH_LIMIT` to the volume's
-  size limit in the deployment: an `emptyDir` reports the node's disk as its size. An unpacker needs no volume, a CPU limit (its walks at once are its processors), and memory of
-  at least, for each of them, a chunk (`CHITOND_STREAM_CHUNK` + `CHITOND_CHUNK_OVERLAP`) plus the spool's write buffers (one part per write open at once) plus 128 MiB.
-* **The spool**, when unpacking is on: a bucket (or the store's equivalent) and two credentials, a read-only one for the workers and one for the unpackers that may also write and
-  delete in the service's area, each in a file (`CHITOND_SPOOL_CREDENTIALS_FILE`: JSON with `accessKey` and `secretKey`); and a lifecycle rule that expires what nothing removed, after a few days.
+  size limit in the deployment: an `emptyDir` reports the node's disk as its size. A worker's memory allows for one walk: a chunk (`CHITOND_STREAM_CHUNK` +
+  `CHITOND_CHUNK_OVERLAP`) plus the spool's write buffers (one part per write open at once).
+* **The spool**, when fan-out is on: a bucket (or the store's equivalent) and one credential for the workers that may read, write and delete in the service's area,
+  in a file (`CHITOND_SPOOL_CREDENTIALS_FILE`: JSON with `accessKey` and `secretKey`); and a lifecycle rule that expires what nothing removed, after one day.
 
 Label the namespaces whose senders may call ingress `chitonscan-consumer: "true"`, then register a
 `webhook` scanner in your consumer pointing at `http://chitond-ingress.chitonscan.svc:8080/v1/webhook`
@@ -122,7 +123,7 @@ Every setting, with its default and meaning, is in [docs/settings.md](docs/setti
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CHITOND_ROLE` | required | `ingress`, `worker` or `unpacker` |
+| `CHITOND_ROLE` | required | `ingress` or `worker` |
 | `CHITOND_LISTEN` | `:8080` | HTTP listener: the webhook (ingress); health, status and metrics (both) |
 | `CHITOND_VALKEY_ADDR`, `_USER`, `_PASSWORD_FILE`, `_TLS`, `_CA_FILE` | required, `chitonscan`, required | The queue's Valkey and its account |
 | `CHITOND_SEAL_KEYS_FILE` | required | The keys that seal the credentials in the queue |
@@ -135,11 +136,10 @@ Every setting, with its default and meaning, is in [docs/settings.md](docs/setti
 | `CHITOND_MAX_TOTAL_BYTES` | `4G` | Larger artefacts are reported unsupported; disk per worker is slots times this |
 | `CHITOND_JOB_TIMEOUT`, `CHITOND_LEASE`, `CHITOND_MAX_ATTEMPTS` | `2h`, `90s`, `3` | The job deadline, the lease, and the takes after which a job is buried |
 | `CHITOND_MAX_LOST` | `10` | Times a worker may be lost with its pod while holding a job before the job is set aside. A loss with the pod is not an attempt; a container that restarts in place is |
-| `CHITOND_SPOOL`, `CHITOND_SPOOL_CREDENTIALS_FILE`, `CHITOND_SPOOL_LIMIT` | empty, required with a spool, required on an unpacker | How to reach the spool (`s3://host:port/bucket/prefix?tls=&region=&addressing=&ca=`), the file of its credentials, and the most the service may hold in it. Empty turns unpacking off |
+| `CHITOND_SPOOL`, `CHITOND_SPOOL_CREDENTIALS_FILE`, `CHITOND_FANOUT_MAX` | empty, required with a spool, `4` | How to reach the spool (`s3://host:port/bucket/prefix?tls=&region=&addressing=&ca=`), the file of its credentials, and the most archives fanned out at once. Empty turns fan-out off |
 | `CHITOND_SCRATCH_LIMIT`, `CHITOND_SCRATCH_FLOOR` | empty (the volume), `1G` | The most scratch space the worker reserves, and the real free space under which it is scratch-low |
 | `CHITOND_BUNDLE_BYTES`, `CHITOND_BUNDLE_ENTRIES` | `256M`, `2000` | A bundle is closed at this size or entry count |
 | `CHITOND_BUNDLE_TIMEOUT` | `30m` | A bundle job's deadline |
-| `CHITOND_UNPACK_GRACE` | `2h` | How long a stopping unpacker lets its archives finish, handing back any it cannot; the pod's `terminationGracePeriodSeconds` must exceed it by 10 seconds |
 | `CHITOND_ARCHIVES`, `CHITOND_ARCHIVE_DEPTH`, `_ENTRIES`, `_SIZE`, `_RATIO`, `_RATIO_AFTER` | `open`, `6`, `100000`, `32G`, `1000`, `1G` | Whether archives are opened, and the budgets that end an extraction (reported as not fully scanned). The ratio is all bytes expanded over the artefact's size, applied once more than `_RATIO_AFTER` has expanded. A password-protected archive is rejected |
 | `CHITOND_ON_LIMIT`, `CHITOND_ON_NOT_OPENED` | `warn`, `note` | How a limit hit and content that was not opened are reported |
 | `CHITOND_DECODER_MEMORY` | `256M` | The most memory one xz, zstd or bzip2 stream may use; more ends the archive with a `limit` naming `decoder` |

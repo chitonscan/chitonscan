@@ -35,7 +35,13 @@ const (
 	StateRunning  = "running"
 	StateReported = "reported"
 	StateDead     = "dead"
+	// StateFanned is an archive whose walk is over and whose bundles are not all done: held by no worker and in no stream.
+	StateFanned = "fanned"
 )
+
+// StageFinish is the stage of an archive whose bundles are all done, queued in the bundle stream only to build and deliver its
+// result.
+const StageFinish = "finish"
 
 // Outcome is how a job ended. The first five are reported by the scan;
 // Undelivered is given to Complete when the callback never got through.
@@ -50,6 +56,8 @@ const (
 	OutcomeFailed      Outcome = "failed"
 	OutcomeUnsupported Outcome = "unsupported"
 	OutcomeUndelivered Outcome = "undelivered"
+	// OutcomeSkipped ends a bundle that was not scanned because its archive had stopped: it counts, and adds nothing.
+	OutcomeSkipped Outcome = "skipped"
 )
 
 // Lifetimes of stored data.
@@ -92,11 +100,10 @@ const (
 	Scratch      AdmitResult = "scratch"
 )
 
-// The marks of the three streams: the queue, the bundle stream, and the unpack stream.
+// The marks of the two streams: the queue, and the bundle stream (bundle jobs, and archives to be finished).
 const (
 	QueueMark  = "q"
 	BundleMark = "~"
-	UnpackMark = "^"
 )
 
 // Entry is one stream entry that a worker read. Stream is the mark of the stream it is in, which tells the queue's scripts where
@@ -134,15 +141,15 @@ type Job struct {
 	Result                      string  // the callback body, once reported
 	Error                       string  // why it was set aside, once dead
 
-	// On a bundle job only: its parent's key, the parent's epoch when it was queued, its number, its form (tar or chunk), the
-	// SHA-256 of its item.
+	// On a bundle job only: its parent's key, the generation of the walk that queued it, its number, its form (tar or chunk),
+	// the SHA-256 of its item.
 	Kind   string
 	Parent JobKey
-	PEpoch int64
+	Gen    int64
 	Seq    int64
 	Form   string
 	SHA    string
-	// Stage is `unpack` while an archive that a worker handed over waits for an unpacker, or is read by one; empty otherwise.
+	// Stage is StageFinish for an archive whose bundles are all done, queued only to be finished; empty otherwise.
 	Stage string
 }
 
@@ -152,35 +159,70 @@ func (j Job) IsBundle() bool { return j.Kind == "bundle" }
 // BundleKey is the key of an archive's bundle job number n.
 func BundleKey(parent JobKey, n int) JobKey { return JobKey(fmt.Sprintf("%s.%d", parent, n)) }
 
-// BundleResult is what a bundle job, or the unpacker itself, found: the worst outcome (clean,
-// infected, rejected, limit or failed), the entry number and signature or limit name of a detection, and why
-// content was not opened.
+// BundleResult is what a bundle job, or the walk itself, found: the worst outcome (clean, infected, rejected, limit, failed,
+// or skipped for a bundle not scanned because the archive had stopped), the entry number and signature or limit name of a
+// detection, and why content was not opened. A chunk's entry is -(its bundle number + 1).
 type BundleResult struct {
 	Outcome   Outcome
 	Entry     int
 	Name      string
 	NotOpened []string
-	// SigVersion is the engine's signature version when the bundle was scanned, which decides whether a clean
-	// result may be reused by a later attempt.
-	SigVersion int64
 }
 
-// Best is the best result so far of an archive's scan.
+// Best is the best result so far of an archive's scan, with the bundle it came from (-1 for the walk's own), whose paths item
+// names the entry.
 type Best struct {
 	Outcome Outcome // empty when there is none yet
 	Entry   int
+	Seq     int64
 	Name    string
 }
 
-// Aggregate is an archive's bundle aggregate: how many bundles are queued and done, whether the
-// walk is over or the scan has stopped, the best result so far and why content was not opened.
+// Aggregate is an archive's aggregate, kept across attempts: the walk's generation, how many bundles are queued and done,
+// where in the archive the last queued bundle ended and the SHA-256 of the archive up to there, whether the walk is over or
+// the scan has stopped, the best result so far, why content was not opened, and the archive's SHA-256 and size once walked.
 type Aggregate struct {
-	Epoch        int64
+	Gen          int64
 	Queued, Done int64
+	ResumeAt     int64
+	ResumeSHA    string
 	Walked, Stop bool
 	First        Best
 	NotOpened    []string
+	SHA          string
+	Size         int64
 }
+
+// FanStatus is what Fanout answers.
+type FanStatus string
+
+// Answers of Fanout.
+const (
+	// FanBusy: CHITOND_FANOUT_MAX archives are being fanned out already, or the job is no longer held. The worker defers it.
+	FanBusy FanStatus = "busy"
+	// FanFresh: a new walk, of a new generation, with nothing queued.
+	FanFresh FanStatus = "fresh"
+	// FanResume: an earlier attempt's walk was lost part way; its queued bundles stand.
+	FanResume FanStatus = "resume"
+)
+
+// FanStart is the answer of Fanout and the aggregate it found or made.
+type FanStart struct {
+	Status FanStatus
+	Agg    Aggregate
+}
+
+// WalkedStatus is what Walked answers.
+type WalkedStatus string
+
+// Answers of Walked.
+const (
+	WalkedNotHeld WalkedStatus = ""
+	// WalkedFanned: bundles are outstanding; the archive waits for them, held by no worker.
+	WalkedFanned WalkedStatus = "fanned"
+	// WalkedFinish: every bundle was already done; the archive is queued in the bundle stream to be finished.
+	WalkedFinish WalkedStatus = "finish"
+)
 
 // HasResult reports whether a result is stored, so the job must not be scanned again.
 func (j Job) HasResult() bool { return j.Result != "" }
@@ -249,27 +291,8 @@ type Queue interface {
 	Admit(ctx context.Context, j NewJob) (AdmitResult, error)
 	// Read returns up to max entries for the worker, blocking up to block when the queue is empty.
 	Read(ctx context.Context, worker string, max int, block time.Duration) ([]Entry, error)
-	// ReadBundles is Read for the bundle streams only.
+	// ReadBundles is Read for the bundle stream only.
 	ReadBundles(ctx context.Context, worker string, max int, block time.Duration) ([]Entry, error)
-	// ReadUnpack reads the unpack streams, for an unpacker.
-	ReadUnpack(ctx context.Context, unpacker string, max int, block time.Duration) ([]Entry, error)
-	// Handover queues the archive that the worker holds for the unpackers, or says there is none to take it.
-	Handover(ctx context.Context, h Hold, key JobKey) (handed, held bool, err error)
-	// UnpackBeat records that an unpacker can do work; UnpackLeave that it cannot, or is stopping. UnpackDemand is the archives
-	// waiting in the unpack streams and being unpacked.
-	UnpackBeat(ctx context.Context, unpacker string) error
-	UnpackLeave(ctx context.Context, unpacker string) error
-	UnpackDemand(ctx context.Context) (int, error)
-	// UnpackWaiting is the archives in the unpack streams that no unpacker has read yet.
-	UnpackWaiting(ctx context.Context) (int, error)
-	// The spool ledger. Every call that changes a reservation names the job's epoch and is refused (false) unless the caller
-	// holds the job at it.
-	SpoolSetLimit(ctx context.Context, limit int64) error
-	SpoolReserve(ctx context.Context, h Hold, key JobKey, bytes int64) (bool, error)
-	SpoolGrow(ctx context.Context, h Hold, key JobKey, bytes int64) (bool, error)
-	SpoolShrink(ctx context.Context, h Hold, key JobKey, bytes, minimum int64) (bool, error)
-	SpoolFree(ctx context.Context, h *Hold, key JobKey) (bool, error)
-	SpoolState(ctx context.Context) (limit int64, reserved map[JobKey]int64, err error)
 	// Take starts a job for a worker.
 	Take(ctx context.Context, worker string, e Entry) (TakeResult, error)
 	// Renew restarts the lease, setting it again if it lapsed in an outage; false means the worker no longer holds the job.
@@ -287,26 +310,28 @@ type Queue interface {
 	// Reap runs one reaper cycle: release due deferrals, requeue or bury abandoned jobs.
 	// bury is called with the record of each job it set aside, to send the best-effort error callback.
 	Reap(ctx context.Context, worker string, bury func(Job) error) (ReapStats, error)
-	// AdmitBundle queues bundle n of the archive the worker holds. sum is the bundle's SHA-256 and the
-	// sealed credentials hold its address and token. known is true when an earlier attempt at the archive
-	// already scanned this very bundle: it is counted as done and nothing is queued. ok is false when the
-	// archive is no longer held or its scan has stopped.
-	// A detection or a rejection of the same bytes is reused; a clean result only on the same signature set (sigVer),
-	// or, when its coverage was whole, if younger than cleanReuse.
-	AdmitBundle(ctx context.Context, h Hold, parent JobKey, n int, sum, form string, sigVer int64, cleanReuse time.Duration) (a Aggregate, known, ok bool, err error)
+	// Fanout takes one of the max places for archives fanned out at once, for the archive the worker holds, and starts its
+	// aggregate, or finds the one an earlier attempt's walk left. afresh starts a new generation whatever there is.
+	Fanout(ctx context.Context, h Hold, key JobKey, max int, afresh bool) (FanStart, error)
+	// AdmitBundle queues bundle n of the archive's walk of generation gen, an item of the given form whose SHA-256 is sum.
+	// resumeAt and resumeSHA are where the walk had reached in the archive when the bundle closed, and the SHA-256 of the
+	// archive up to there. ok is false when the archive is no longer held, is of another generation, or has stopped.
+	AdmitBundle(ctx context.Context, h Hold, parent JobKey, gen int64, n int, form, sum string, resumeAt int64, resumeSHA string) (ok bool, err error)
+	// Walked ends the walk: it merges the walk's own result (nil for none), records the archive's SHA-256 (empty when the walk
+	// stopped early) and size, and lets the archive go until its bundles are done.
+	Walked(ctx context.Context, h Hold, parent JobKey, gen int64, sha string, size int64, own *BundleResult) (WalkedStatus, error)
+	// Aggregate reads an archive's aggregate; ok is false when there is none.
+	Aggregate(ctx context.Context, parent JobKey) (a Aggregate, ok bool, err error)
+	// Fanned is the number of archives being fanned out.
+	Fanned(ctx context.Context) (int, error)
 	// SetPod records that this worker is the newest to have started in its pod, so that the reaper can tell a
 	// pod whose container restarted from one that is gone.
 	SetPod(ctx context.Context, worker string) error
-	// UnpackState sets the walk's flags and merges the unpacker's own result (nil for none), and
-	// returns the aggregate. ok is false when the archive is no longer held.
-	UnpackState(ctx context.Context, h Hold, parent JobKey, walked, stop bool, own *BundleResult) (a Aggregate, ok bool, err error)
-	// BundleDone ends a bundle job with its result. held is false when the worker no longer holds the
-	// bundle; the aggregate is returned (zero when the archive has gone) so the worker can see it has stopped.
-	BundleDone(ctx context.Context, h Hold, key JobKey, r BundleResult) (a Aggregate, held bool, err error)
-	// Present reports, for each key, whether its job record still exists.
-	Present(ctx context.Context, keys []JobKey) ([]bool, error)
-	// Running is the number of entries the workers have read and not finished: the groups' pending
-	// entries, in the job streams and the bundle streams.
+	// BundleDone ends a bundle job with its result, and queues the archive to be finished when it was the last piece of work.
+	// held is false when the worker no longer holds the bundle.
+	BundleDone(ctx context.Context, h Hold, key JobKey, r BundleResult) (held bool, err error)
+	// Running is the number of entries the workers have read and not finished: the group's pending
+	// entries, in the queue and the bundle stream.
 	Running(ctx context.Context) (int, error)
 	// Depth reports waiting jobs and the age of the oldest.
 	Depth(ctx context.Context) (waiting int, oldest time.Duration, err error)

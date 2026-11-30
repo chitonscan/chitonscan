@@ -10,7 +10,7 @@ The rules checked at start are in the design's configuration page; a process tha
 
 | Variable | Role | Default | Meaning |
 |---|---|---|---|
-| `CHITOND_ROLE` | B | required | `ingress`, `worker` or `unpacker` |
+| `CHITOND_ROLE` | B | required | `ingress` or `worker` |
 | `CHITOND_LISTEN` | B | `:8080` | The HTTP listener: the webhook on ingress; health, status and metrics on both |
 | `CHITOND_LOG_LEVEL` | B | `info` | `debug`, `info`, `warn` or `error` |
 | `CHITOND_VALKEY_ADDR` | B | required | `host:port` of the primary |
@@ -51,10 +51,10 @@ The rules checked at start are in the design's configuration page; a process tha
 | Variable | Default | Meaning |
 |---|---|---|
 | `CHITOND_SLOTS` | `2` | Jobs one worker runs at once. This is per worker; the system's capacity is this multiplied by the number of workers |
-| `CHITOND_DEFER` | `30s` | How long a deferred job waits: one the worker's scratch space or spool cannot cover yet |
-| `CHITOND_SPOOL` | empty | How to reach the spool, where an unpacker writes the entries of an archive and any worker scans them. For an S3-compatible store it is `s3://host[:port]/bucket[/prefix]` with the optional parameters `tls` (default `true`), `region`, `addressing` (`path`, the default, or `virtual`) and `ca` (a file of certificates that the store's certificate is checked against). Empty turns unpacking off: the worker scans an archive's entries itself, one after another. Turn it on only once every worker and unpacker runs a release that has it |
-| `CHITOND_SPOOL_CREDENTIALS_FILE` | required when `CHITOND_SPOOL` is set | A file holding the credentials for the spool: JSON with `accessKey` and `secretKey`. A worker's must allow reading only; an unpacker's allows reading, writing and deleting in the service's area. It is never logged |
-| `CHITOND_SPOOL_LIMIT` | required on an unpacker | The most the service may hold in the spool, in bytes, so that it cannot starve others of the store. The store's own quota, if it has one, is a second line. At least `CHITOND_MAX_FILE_BYTES` + 2 x L + 1 MiB, where L is the largest of `CHITOND_BUNDLE_BYTES`, `CHITOND_STREAM_WHOLE_MAX` and `CHITOND_STREAM_CHUNK` + `CHITOND_CHUNK_OVERLAP` |
+| `CHITOND_DEFER` | `30s` | How long a deferred job waits: one the worker's scratch space cannot cover yet, or an archive that cannot be fanned out yet because `CHITOND_FANOUT_MAX` archives are |
+| `CHITOND_SPOOL` | empty | How to reach the spool, where the worker that walks an archive writes its entries and any worker scans them. For an S3-compatible store it is `s3://host[:port]/bucket[/prefix]` with the optional parameters `tls` (default `true`), `region`, `addressing` (`path`, the default, or `virtual`) and `ca` (a file of certificates that the store's certificate is checked against). Empty turns fan-out off: the worker scans an archive's entries itself, one after another. Turn it on only once every worker runs a release that has it |
+| `CHITOND_SPOOL_CREDENTIALS_FILE` | required when `CHITOND_SPOOL` is set | A file holding the credentials for the spool: JSON with `accessKey` and `secretKey`, allowing reading, writing and deleting in the service's area, since any worker may walk an archive. It is never logged |
+| `CHITOND_FANOUT_MAX` | `4` | The most archives fanned out at once across the service, at least 1. One more is deferred until a place is free. The spool must hold this many archives at their largest expanded size (`CHITOND_ARCHIVE_SIZE`) |
 | `CHITOND_BUNDLE_BYTES` | `256M` | A bundle is closed at this size. An entry larger than this and no larger than `CHITOND_MAX_FILE_BYTES` is a bundle of its own |
 | `CHITOND_BUNDLE_ENTRIES` | `2000` | A bundle is closed at this many entries |
 | `CHITOND_BUNDLE_TIMEOUT` | `30m` | The deadline of a bundle job, counted from its take |
@@ -65,7 +65,6 @@ The rules checked at start are in the design's configuration page; a process tha
 | `CHITOND_MAX_YIELDS` | `10` | Stops of a worker that hand a job back without counting an attempt; further ones count |
 | `CHITOND_JOB_TIMEOUT` | `2h` | The job deadline |
 | `CHITOND_SHUTDOWN_GRACE` | `2m` | How long a stopping worker lets running jobs finish |
-| `CHITOND_UNPACK_GRACE` | `2h` | How long a stopping worker lets an unpacker finish its archive, while it keeps serving the bundles and taking bundle jobs. The pod's termination grace period must exceed it by at least 10 seconds |
 | `CHITOND_BLOCK` | `2s` | How long a read of an empty queue blocks |
 | Variable | Default | Meaning |
 |---|---|---|
@@ -87,7 +86,7 @@ The rules checked at start are in the design's configuration page; a process tha
 | `CHITOND_ARCHIVE_RATIO` | `1000` | Expansion ratio: the bytes expanded so far at every depth, over the size of the artefact as fetched |
 | `CHITOND_ARCHIVE_RATIO_AFTER` | `1G` | The ratio is applied once more than this has expanded. Tests lower it |
 | `CHITOND_DECODER_MEMORY` | `256M` | The most memory one decompression stream (xz, zstd or bzip2) may use. A stream that needs more ends the archive with outcome `limit`, naming `decoder`. A 7z's decoders are not capped by it |
-| `CHITOND_RAR_COMMAND` | unset | The operator's own RAR tooling, as a command line run without a shell, in which `{file}` is replaced by the path of the staged archive. It must write the entries to standard output as a tar stream. Unset: a RAR above the largest file is not opened, and is reported as content not opened. ChitonScan ships no RAR tooling, and the operator is responsible for the right to use theirs. The command runs in an empty working directory, with an environment that carries none of the service's secrets, in a network namespace of its own where the kernel allows one (the log says when it does not), and under `CHITOND_RAR_TIMEOUT`. An unpacker that is to open RARs needs a scratch volume (`CHITOND_WORK_DIR`) sized for the largest one |
+| `CHITOND_RAR_COMMAND` | unset | The operator's own RAR tooling, as a command line run without a shell, in which `{file}` is replaced by the path of the staged archive. It must write the entries to standard output as a tar stream. Unset: a RAR above the largest file is not opened, and is reported as content not opened. ChitonScan ships no RAR tooling, and the operator is responsible for the right to use theirs. The command runs in an empty working directory, with an environment that carries none of the service's secrets, in a network namespace of its own where the kernel allows one (the log says when it does not), and under `CHITOND_RAR_TIMEOUT`. A worker that is to open RARs needs room on its scratch volume (`CHITOND_WORK_DIR`) for the largest one |
 | `CHITOND_RAR_ENCRYPTED_EXIT` | `11` | The exit status by which the command says the archive needs a password. The archive is then rejected, as any encrypted archive is. Any other non-zero status ends the archive `failed` |
 | `CHITOND_RAR_TIMEOUT` | `30m` | How long the command may run for one archive. A timeout ends the archive `failed` |
 | Variable | Default | Meaning |

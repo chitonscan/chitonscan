@@ -12,7 +12,6 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,16 +51,6 @@ type Runner interface {
 	Run(ctx context.Context, job pipeline.Job) (pipeline.Result, error)
 }
 
-// UnpackQueue is the part of the queue that an unpacker alone uses, besides the job calls.
-type UnpackQueue interface {
-	UnpackBeat(ctx context.Context, unpacker string) error
-	UnpackLeave(ctx context.Context, unpacker string) error
-	SpoolSetLimit(ctx context.Context, limit int64) error
-	SpoolState(ctx context.Context) (limit int64, reserved map[queue.JobKey]int64, err error)
-	SpoolFree(ctx context.Context, h *queue.Hold, key queue.JobKey) (bool, error)
-	Get(ctx context.Context, key queue.JobKey) (queue.Job, bool, error)
-}
-
 // Volume reports the size of a volume.
 type Volume interface {
 	VolumeBytes(dir string) (free, size int64, err error)
@@ -83,12 +72,9 @@ type Deps struct {
 	Volume   Volume
 	Cache    cache.Cache // optional: the verdict cache, written after a report
 
-	// Spool is where the items of an archive are kept, when there is one. A worker reads bundles from it; an unpacker writes.
+	// Spool is where the items of the archives being fanned out are kept, when there is one. A worker that walks an archive
+	// writes its bundles there; any worker reads a bundle from there to scan it; the worker that finishes the archive deletes them.
 	Spool spool.Store
-	// Unpacker makes this an unpacker: it takes archives from the unpack streams and runs as many walks as it has processors, and
-	// has no engine, no slots to set and no scratch volume. UnpackQueue is the queue's calls that only an unpacker makes.
-	Unpacker    bool
-	UnpackQueue UnpackQueue
 
 	// PodAnnotations is the file the drain watch reads. Empty uses /etc/podinfo/annotations.
 	PodAnnotations string
@@ -114,7 +100,7 @@ type Worker struct {
 	apiRunning map[string]*atomic.Int32 // direct scans running on this worker, by service account; guarded by mu
 	ledger     *scratch.Ledger
 	scratchLow atomic.Bool // the volume's real free space is below the floor
-	spoolOK    atomic.Bool // an unpacker's last call to the spool succeeded
+	spoolOK    atomic.Bool // the last call to the spool succeeded: archives are fanned out only while it did
 	engine     engineState
 	vk         valkeyState
 	workFree   int64
@@ -159,11 +145,6 @@ func New(d Deps) *Worker {
 	def(&d.ScratchEvery, 10*time.Second)
 	def(&d.DrainEvery, 10*time.Second)
 	def(&d.PingEvery, 2*time.Second)
-	if d.Unpacker {
-		// How many archives an unpacker walks at once is not a setting: it is the processors the pod is allowed, which the runtime sees
-		// (it follows the pod's CPU limit).
-		d.Cfg.Slots = max(1, runtime.GOMAXPROCS(0))
-	}
 	w := &Worker{Deps: d, slots: make(chan struct{}, d.Cfg.Slots), freed: make(chan struct{}, 1), running: map[queue.JobKey]*jobState{}}
 	for i := 0; i < d.Cfg.Slots; i++ {
 		w.slots <- struct{}{}
@@ -214,19 +195,12 @@ func (w *Worker) Start(ctx context.Context, wait time.Duration) error {
 		}
 	}
 	if w.Spool != nil {
-		// A worker checks that it can read the spool and that its credentials refuse a write; an unpacker, that it can write, read
-		// back, list and delete, and that the store expires what nothing removed. A failure is a start failure that names the call.
-		if err := w.Spool.Check(ctx, w.Unpacker); err != nil {
+		// Any worker may walk an archive, so every worker checks that it can write, read back, list and delete, and that the store
+		// expires what nothing removed. A failure is a start failure that names the call.
+		if err := w.Spool.Check(ctx, true); err != nil {
 			return err
 		}
-		if w.Unpacker {
-			if err := w.UnpackQueue.SpoolSetLimit(ctx, w.Cfg.SpoolLimit); err != nil {
-				return fmt.Errorf("the spool ledger: %w", err)
-			}
-		}
-	}
-	if w.Unpacker {
-		return nil // no engine to wait for
+		w.spoolOK.Store(true)
 	}
 	deadline := time.Now().Add(wait)
 	for {
@@ -281,35 +255,26 @@ func (w *Worker) Run(ctx context.Context) {
 	task(w.PingEvery, w.pingValkey)
 	task(w.Cfg.ReapInterval, w.reap)
 	task(w.StatusEvery, w.writeStatus)
-	if w.Unpacker {
-		// An unpacker says it can do work every 10 seconds, while its last call to the spool succeeded and it is not stopping; it
-		// removes itself when it starts to stop. Its janitor runs every minute.
-		task(10*time.Second, w.beat)
-		task(time.Minute, w.janitor)
-		w.beat(w.bg)
-	} else {
-		task(w.EngineEvery, func(c context.Context) { _ = w.checkEngine(c) })
-		task(w.ScratchEvery, w.checkScratch)
-		task(w.DrainEvery, w.watchDrain)
-		w.checkScratch(w.bg)
+	task(w.EngineEvery, func(c context.Context) { _ = w.checkEngine(c) })
+	task(w.ScratchEvery, w.checkScratch)
+	task(w.DrainEvery, w.watchDrain)
+	if w.Spool != nil {
+		task(10*time.Second, w.checkSpool)
 	}
+	w.checkScratch(w.bg)
 
 	w.pull(ctx)
 
-	// Stop. The worker takes no more jobs from the queue. A job has CHITOND_SHUTDOWN_GRACE to finish, an unpacker's archive
-	// CHITOND_UNPACK_GRACE, and the worker exits when nothing is left.
+	// Stop. The worker takes no more jobs from the queue. A job has CHITOND_SHUTDOWN_GRACE to finish, and the worker exits when
+	// nothing is left.
 	stopAt := time.Now()
 	w.stopping.Store(true)
 	grace := w.Cfg.ShutdownGrace
-	if w.Unpacker {
-		grace = w.Cfg.UnpackGrace
-		w.leave()
-	}
 	// A job still fetching or staging is handed back at once: it has little to lose and a short warning may not
 	// leave time for it. A job being scanned carries on.
 	w.mu.Lock()
 	for _, js := range w.running {
-		if !js.scanning.Load() && !w.Unpacker {
+		if !js.scanning.Load() {
 			js.stop(errShutdown)
 		}
 	}
@@ -373,7 +338,7 @@ func (w *Worker) takeFree(have int) int {
 }
 
 // pull is the pull loop: for every free slot it reads one entry, bundle jobs before queued jobs (the queue's order), and no queued
-// jobs at all while the worker is scratch-low. An unpacker reads the unpack stream.
+// jobs at all while the worker is scratch-low.
 func (w *Worker) pull(ctx context.Context) {
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -385,7 +350,7 @@ func (w *Worker) pull(ctx context.Context) {
 			continue
 		}
 		// While the scan engine is out of reach no work is taken; it is looked for again every second.
-		if !w.Unpacker && !w.engineUp() {
+		if !w.engineUp() {
 			_ = w.checkEngine(ctx)
 			if !w.engineUp() {
 				if sleep(ctx, time.Second) != nil {
@@ -404,8 +369,6 @@ func (w *Worker) pull(ctx context.Context) {
 		var entries []queue.Entry
 		var err error
 		switch {
-		case w.Unpacker:
-			entries, err = w.Queue.ReadUnpack(ctx, w.ID, free, w.Cfg.Block)
 		case w.scratchLow.Load():
 			// No new jobs from the queue on a scratch-low worker: only bundle jobs, which use no scratch space, wait for work here.
 			entries, err = w.Queue.ReadBundles(ctx, w.ID, free, w.Cfg.Block)
@@ -444,13 +407,6 @@ func (w *Worker) pull(ctx context.Context) {
 // jitter adds up to a quarter at random.
 func jitter(d time.Duration) time.Duration { return d + time.Duration(rand.Int63n(int64(d)/4+1)) }
 
-// signatureVersion is the engine's signature version as last read, 0 when none has been.
-func (w *Worker) signatureVersion() int64 {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.engine.version.Signature
-}
-
 // engineUp is whether the engine answered the last time it was asked.
 func (w *Worker) engineUp() bool {
 	w.mu.Lock()
@@ -485,9 +441,7 @@ func (w *Worker) Ready() error {
 		return errors.New("valkey is not answering")
 	case w.readFail >= 3:
 		return errors.New("reads from valkey are failing")
-	case w.Unpacker && w.Spool != nil && !w.spoolOK.Load():
-		return errors.New("the spool is not answering")
-	case !w.Unpacker && (!w.engine.up || !w.engine.have):
+	case !w.engine.up || !w.engine.have:
 		return errors.New("the scan engine is not answering")
 	}
 	return nil
@@ -517,7 +471,7 @@ func (w *Worker) Register(h *obs.Health) {
 			"databaseBuiltAt": w.engine.version.BuiltAt.UTC().Format(time.RFC3339),
 		}
 		o["slots"] = map[string]any{"total": w.Cfg.Slots, "running": len(w.running)}
-		o["spool"] = map[string]any{"configured": w.Spool != nil, "role": w.roleName(), "ok": w.spoolOK.Load()}
+		o["spool"] = map[string]any{"configured": w.Spool != nil, "ok": w.spoolOK.Load()}
 		o["limits"] = map[string]any{
 			"maxFileBytes": w.Cfg.MaxFileBytes, "chunkSize": w.Cfg.ChunkSize, "chunkOverlap": w.Cfg.ChunkOverlap,
 			"maxTotalBytes": w.Cfg.MaxTotalBytes, "onLimit": w.Cfg.OnLimit, "onNotOpened": w.Cfg.OnNotOpened,
@@ -632,11 +586,9 @@ func (w *Worker) writeStatus(ctx context.Context) {
 	f := map[string]any{
 		"pod": w.ID, "started": w.started.UnixMilli(), "version": w.Version, "engine": w.engine.version.Engine,
 		"sigver": w.engine.version.Signature, "slots": w.Cfg.Slots, "busy": len(w.running),
-		"role": w.roleName(), "store": w.storeName(),
-	}
-	if !w.Unpacker {
-		// Only a worker reports its scratch space: ingress refuses new jobs when every worker that does is out of it.
-		f["scratch"], f["scratch_free"], f["scratch_reserved"] = scratchState(w.scratchLow.Load()), w.workFree, w.ledger.Reserved()
+		"store": w.storeName(),
+		// Ingress refuses new jobs when every worker that reports its scratch space is out of it.
+		"scratch": scratchState(w.scratchLow.Load()), "scratch_free": w.workFree, "scratch_reserved": w.ledger.Reserved(),
 	}
 	w.mu.Unlock()
 	w.noteValkey(sw.WriteStatus(ctx, w.ID, f))

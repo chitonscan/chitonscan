@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -30,16 +29,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
-func freePort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port
-}
-
 func tarOf(t *testing.T, names []string, data [][]byte) []byte {
 	t.Helper()
 	var b bytes.Buffer
@@ -60,20 +49,17 @@ func filler(n int, seed int64) []byte {
 	return b
 }
 
-// unpackRig is a worker with the real pipeline and a fake engine, an archive server, and unpack mode
-
-// unpackRig is a worker with the real pipeline over a fake engine, an archive server, and a spool in memory that it can read: an
-// archive above the largest file is handed to an unpacker, which a test starts with startUnpacker.
-func unpackRig(t *testing.T, archives map[string][]byte, mods ...func(*config.Worker)) *rig {
+// archiveRig is a worker with the real pipeline over a fake engine, an archive server, and a spool in memory: an archive above the
+// largest file is fanned out over the workers.
+func archiveRig(t *testing.T, archives map[string][]byte, mods ...func(*config.Worker)) *rig {
 	t.Helper()
 	r := newRig(t, func(c *config.Worker) {
 		c.Slots = 4
 		c.MaxFileBytes, c.ChunkSize, c.ChunkOverlap, c.StreamWholeMax, c.StreamChunk = 8<<10, 4<<10, 256, 4<<10, 2<<10
 		c.BundleBytes, c.BundleEntries, c.BundleTimeout = 4<<10, 3, time.Minute
 		c.Archives, c.ArchiveDepth, c.ArchiveEntries, c.ArchiveSize, c.ArchiveRatio = config.ArchivesOpen, 6, 1000, 1<<20, 1000
-		c.SpoolLimit = 64 << 30
+		c.FanoutMax = 4
 		c.JobTimeout = 20 * time.Second
-		c.UnpackGrace = 10 * time.Second
 		for _, m := range mods {
 			m(c)
 		}
@@ -86,41 +72,39 @@ func unpackRig(t *testing.T, archives map[string][]byte, mods ...func(*config.Wo
 	r.archiveMux = mux
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	eng, err := engine.NewClamd(clamdtest.Start(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.spool = spool.NewMemory()
-	r.w.Spool = r.spool.ReadOnlyView() // a worker's credentials read and cannot write
-	pl := &pipeline.Pipeline{Cfg: r.cfg, Engine: eng, Fetcher: fetch.NewHTTP(nil, 5*time.Second), Metrics: r.w.Metrics}
-	r.w.Runner = pl
 	r.archiveURL = srv.URL
+	r.spool = spool.NewMemory()
+	r.w.Runner, r.w.Spool = r.pipeline(r.w.Metrics), r.spool
 	return r
 }
 
-// startUnpacker starts an unpacker on the same queue and spool as the rig's worker: no engine, and as many walks at once as the test's
-// processors. It is stopped when the test ends.
-func (r *rig) startUnpacker(id string, mod func(*config.Worker)) (*Worker, context.CancelFunc, chan struct{}) {
+// pipeline is a real pipeline over a fake engine, with the rig's spool and queue.
+func (r *rig) pipeline(m *obs.Metrics) *pipeline.Pipeline {
 	r.t.Helper()
-	cfg := r.cfg
-	if mod != nil {
-		mod(&cfg)
+	eng, err := engine.NewClamd(clamdtest.Start(r.t))
+	if err != nil {
+		r.t.Fatal(err)
 	}
-	met := obs.New(obs.Options{Role: "unpacker"})
-	pl := &pipeline.Pipeline{Cfg: cfg, Fetcher: fetch.NewHTTP(nil, 5*time.Second), Metrics: met, Spool: r.spool, UQ: r.q}
-	u := New(Deps{
-		Cfg: cfg, ID: id, Version: "test", Queue: r.q, Runner: pipeline.UnpackRunner{Pipeline: pl}, Sealer: r.sealer, Notifier: r.notif, Metrics: met,
-		Log: r.w.Log, Spool: r.spool, Unpacker: true, UnpackQueue: r.q, StatusEvery: time.Hour, PingEvery: 50 * time.Millisecond,
+	return &pipeline.Pipeline{Cfg: r.cfg, Engine: eng, Fetcher: fetch.NewHTTP(nil, 5*time.Second), Metrics: m, Spool: r.spool, FQ: r.q}
+}
+
+// another starts a second worker on the same queue and spool. It is stopped when the test ends.
+func (r *rig) another(id string) (*Worker, context.CancelFunc, chan struct{}) {
+	r.t.Helper()
+	met := obs.New(obs.Options{Role: "worker"})
+	w := New(Deps{
+		Cfg: r.cfg, ID: id, Version: "test", Queue: r.q, Runner: r.pipeline(met), Engine: &fakeEngine{}, Sealer: r.sealer, Notifier: r.notif,
+		Metrics: met, Log: r.w.Log, Spool: r.spool, StatusEvery: time.Hour, PingEvery: 50 * time.Millisecond, ScratchEvery: time.Hour,
 		PodAnnotations: filepath.Join(r.t.TempDir(), "annotations"),
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := u.Start(ctx, 5*time.Second); err != nil {
+	if err := w.Start(ctx, 5*time.Second); err != nil {
 		r.t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go func() { u.Run(ctx); close(done) }()
+	go func() { w.Run(ctx); close(done) }()
 	r.t.Cleanup(func() { cancel(); <-done })
-	return u, cancel, done
+	return w, cancel, done
 }
 
 // admitArchive admits a job whose artefact is the archive served at path.
@@ -149,18 +133,22 @@ func archiveOf(t *testing.T, n int, extra ...string) []byte {
 	return tarOf(t, names, data)
 }
 
-// unpacked is true when the spool holds nothing and nothing is reserved: every archive's items go, and its reservation is given back.
-func (r *rig) unpacked() bool {
-	_, reserved, err := r.q.SpoolState(context.Background())
-	return err == nil && len(r.spool.Names()) == 0 && r.spool.Writes() == 0 && len(reserved) == 0
+// cleared is true when nothing of the archives fanned out is left: no item or write in the spool, no aggregate, no place taken, and
+// no entry in the bundle stream.
+func (r *rig) cleared() bool {
+	ctx := context.Background()
+	subs, _ := r.admin.Keys(ctx, "chiton:sub:*").Result()
+	fan, _ := r.admin.ZCard(ctx, "chiton:fan").Result()
+	bs, _ := r.admin.XLen(ctx, "chiton:b").Result()
+	return len(r.spool.Names()) == 0 && r.spool.Writes() == 0 && len(subs) == 0 && fan == 0 && bs == 0
 }
 
-// FR-9: a worker hands an archive over the largest file to an unpacker, which writes its entries to the spool; the workers scan them
-// as bundle jobs, streaming from the spool; the result is the archive's one callback, naming the path that only the unpacker knew.
-func TestUnpackEndToEnd(t *testing.T) {
-	r := unpackRig(t, map[string][]byte{"/bad": archiveOf(t, 12, "lib/payload.bin"), "/good": archiveOf(t, 12)})
+// FR-9: the worker that takes an archive above the largest file walks it into the spool and lets it go; the workers scan its
+// entries as bundle jobs, streaming from the spool; the last of them queues the archive to be finished, and the result is its one
+// callback, naming the path that the walk wrote beside the bundle.
+func TestFanoutEndToEnd(t *testing.T) {
+	r := archiveRig(t, map[string][]byte{"/bad": archiveOf(t, 12, "lib/payload.bin"), "/good": archiveOf(t, 12)})
 	r.start()
-	r.startUnpacker("unp-000001", nil)
 	bad := r.admitArchive("bad", "/bad")
 	eventually(t, "the infected archive", 30*time.Second, func() bool { return r.done_(bad) != "" })
 	if got := r.done_(bad); got != "infected" {
@@ -178,18 +166,9 @@ func TestUnpackEndToEnd(t *testing.T) {
 	if n := testutil.ToFloat64(r.w.Metrics.BundlesTotal.WithLabelValues("clean")); n < 3 {
 		t.Fatalf("bundles that ended clean = %v", n)
 	}
-	// Nothing is left: nothing in the spool, no reservation, no bundle stream entries, no aggregates, no unpack stream entry.
-	eventually(t, "the spool to be empty", 10*time.Second, r.unpacked)
-	for _, s := range []string{"chiton:b", "chiton:u"} {
-		if n, _ := r.admin.XLen(context.Background(), s).Result(); n != 0 {
-			t.Fatalf("%s holds %d entries", s, n)
-		}
-	}
-	if keys, _ := r.admin.Keys(context.Background(), "chiton:sub:*").Result(); len(keys) != 0 {
-		t.Fatalf("aggregates left: %v", keys)
-	}
-	if !strings.Contains(r.logs.String(), `"event":"job.handed_over"`) {
-		t.Fatalf("the worker did not hand the archive over:\n%s", r.logs.String())
+	eventually(t, "nothing left of the archives", 10*time.Second, r.cleared)
+	if !strings.Contains(r.logs.String(), `"event":"job.fanned"`) {
+		t.Fatalf("the worker did not fan the archive out:\n%s", r.logs.String())
 	}
 	r.noLeaks()
 	if strings.Contains(r.logs.String(), "lib/payload.bin") {
@@ -197,52 +176,61 @@ func TestUnpackEndToEnd(t *testing.T) {
 	}
 }
 
-// With no unpacker alive the worker scans an archive itself, inline, and says nothing of a hand-over.
-func TestNoUnpackerAliveScansInline(t *testing.T) {
-	r := unpackRig(t, map[string][]byte{"/bad": archiveOf(t, 12, "lib/payload.bin")})
-	r.start()
-	j := r.admitArchive("bad", "/bad")
-	eventually(t, "the archive", 30*time.Second, func() bool { return r.done_(j) != "" })
-	if got := r.done_(j); got != "infected" {
-		t.Fatalf("done = %q\n%s", got, r.logs.String())
-	}
-	if strings.Contains(r.logs.String(), `"event":"job.handed_over"`) || len(r.spool.Names()) != 0 {
-		t.Fatalf("an archive was handed over with no unpacker alive:\n%s", r.logs.String())
-	}
-	if cb := r.notif.calls(); len(cb) != 1 || !strings.Contains(cb[0].body, `"package":"pkg!lib/payload.bin"`) {
-		t.Fatalf("callbacks = %+v", cb)
+// With no spool, or a spool that does not answer, the worker scans an archive itself, inline.
+func TestNoSpoolScansInline(t *testing.T) {
+	for name, down := range map[string]bool{"no spool": false, "spool down": true} {
+		t.Run(name, func(t *testing.T) {
+			r := archiveRig(t, map[string][]byte{"/bad": archiveOf(t, 12, "lib/payload.bin")})
+			if down {
+				r.spool.Down = true
+			} else {
+				r.w.Spool = nil
+			}
+			r.start()
+			if down {
+				r.w.checkSpool(context.Background())
+			}
+			j := r.admitArchive("bad", "/bad")
+			eventually(t, "the archive", 30*time.Second, func() bool { return r.done_(j) != "" })
+			if got := r.done_(j); got != "infected" {
+				t.Fatalf("done = %q\n%s", got, r.logs.String())
+			}
+			if strings.Contains(r.logs.String(), `"event":"job.fanned"`) || len(r.spool.Names()) != 0 {
+				t.Fatalf("an archive was fanned out:\n%s", r.logs.String())
+			}
+			if cb := r.notif.calls(); len(cb) != 1 || !strings.Contains(cb[0].body, `"package":"pkg!lib/payload.bin"`) {
+				t.Fatalf("callbacks = %+v", cb)
+			}
+		})
 	}
 }
 
-// An unpacker whose spool is out of reach leaves the set of unpackers and reports not ready, so a worker scans archives itself; it
-// comes back when the spool answers.
-func TestUnpackerLeavesWhenTheSpoolIsDown(t *testing.T) {
-	r := unpackRig(t, nil)
-	u, _, _ := r.startUnpacker("unp-000002", nil)
-	live := func() int64 {
-		n, _ := r.admin.ZCount(context.Background(), "chiton:unp", "-inf", "+inf").Result()
-		return n
+// A spool that stops answering is seen within one check, and seen again when it answers.
+func TestSpoolHealth(t *testing.T) {
+	r := archiveRig(t, nil)
+	r.start()
+	if !r.w.spoolOK.Load() || r.w.storeName() != "memory" {
+		t.Fatalf("a spool that answers: %v %q", r.w.spoolOK.Load(), r.w.storeName())
 	}
-	eventually(t, "the unpacker to be in the set", 5*time.Second, func() bool { return live() == 1 })
 	r.spool.Down = true
-	u.beat(context.Background())
-	if live() != 0 || u.Ready() == nil {
-		t.Fatalf("an unpacker with no spool: %d in the set, ready %v", live(), u.Ready())
+	r.w.checkSpool(context.Background())
+	if r.w.spoolOK.Load() || r.w.storeName() != "down" || r.w.Ready() != nil {
+		t.Fatalf("a spool that does not answer: ok %v, store %q, ready %v", r.w.spoolOK.Load(), r.w.storeName(), r.w.Ready())
 	}
 	r.spool.Down = false
-	u.beat(context.Background())
-	if live() != 1 {
-		t.Fatalf("the unpacker did not come back: %d", live())
+	r.w.checkSpool(context.Background())
+	if !r.w.spoolOK.Load() {
+		t.Fatal("the spool did not come back")
 	}
 }
 
-// A bundle whose item is not the bytes the unpacker wrote fails, and nothing found in those bytes is reported: the archive ends
+// A bundle whose item is not the bytes the walk wrote fails, and nothing found in those bytes is reported: the archive ends
 // failed, never clean and never infected.
 func TestBundleWithABadChecksumFailsAndReportsNothing(t *testing.T) {
-	r := unpackRig(t, map[string][]byte{"/bad": archiveOf(t, 12, "lib/payload.bin")})
+	r := archiveRig(t, map[string][]byte{"/bad": archiveOf(t, 12, "lib/payload.bin")})
 	var tampered atomic.Int32
 	r.spool.Tamper = func(name string, data []byte) []byte {
-		if !strings.HasSuffix(name, "/a") && len(data) > 0 {
+		if !strings.HasSuffix(name, ".p") && len(data) > 0 {
 			tampered.Add(1)
 			// The last byte is padding after the tar's end: the scan reads the detection first, and the hash is then wrong.
 			data = bytes.Clone(data)
@@ -251,7 +239,6 @@ func TestBundleWithABadChecksumFailsAndReportsNothing(t *testing.T) {
 		return data
 	}
 	r.start()
-	r.startUnpacker("unp-000003", nil)
 	j := r.admitArchive("bad", "/bad")
 	eventually(t, "the archive to end", 60*time.Second, func() bool { return r.done_(j) != "" })
 	if tampered.Load() == 0 {
@@ -264,45 +251,64 @@ func TestBundleWithABadChecksumFailsAndReportsNothing(t *testing.T) {
 	if n := testutil.ToFloat64(r.w.Metrics.BundlesTotal.WithLabelValues("failed")); n < 1 {
 		t.Fatalf("bundles that ended failed = %v", n)
 	}
-	eventually(t, "the spool to be empty", 10*time.Second, r.unpacked)
+	eventually(t, "nothing left of the archive", 10*time.Second, r.cleared)
 }
 
-// The janitor removes what an unpacker that was lost left behind: items and writes of jobs whose record is gone or whose epoch is not
-// the record's, and the reservation of a job that is gone; it leaves the items of an archive that is live.
-func TestJanitor(t *testing.T) {
-	r := unpackRig(t, nil)
-	u, _, _ := r.startUnpacker("unp-000004", nil)
-	ctx := context.Background()
-
-	// A live archive, held by the unpacker at epoch 1 (the worker's take was epoch 1 and the unpacker's is 2).
-	j := r.admit("live", nil)
-	wt, err := r.q.Take(ctx, "pod-w-000001", queue.Entry{})
-	_ = wt
-	_ = err
-	_ = j
-	put := func(name string, data string) {
-		w, _ := r.spool.Put(ctx, name)
-		_, _ = w.Write([]byte(data))
-		_, _ = w.Commit(ctx)
+// The walking worker stops part way: it hands the archive back, the bundles it queued go on being scanned, and the next worker
+// resumes the walk from the last bundle queued, writing none of those again. The archive ends with its one callback.
+func TestAWalkIsResumed(t *testing.T) {
+	data := archiveOf(t, 60, "lib/payload.bin")
+	r := archiveRig(t, nil, func(c *config.Worker) { c.ShutdownGrace = 100 * time.Millisecond })
+	var slow atomic.Bool
+	slow.Store(true)
+	r.archiveMux.HandleFunc("/a", func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+		for off := 0; off < len(data); off += 4 << 10 {
+			_, _ = w.Write(data[off:min(off+4<<10, len(data))])
+			w.(http.Flusher).Flush()
+			if slow.Load() {
+				select {
+				case <-time.After(50 * time.Millisecond):
+				case <-req.Context().Done():
+					return
+				}
+			}
+		}
+	})
+	r.start()
+	j := r.admitArchive("a", "/a")
+	eventually(t, "some bundles to be queued", 20*time.Second, func() bool {
+		n, _ := r.admin.HGet(context.Background(), "chiton:sub:"+string(j.Key), "queued").Int()
+		return n >= 5
+	})
+	var puts atomic.Int32
+	gen, _ := r.admin.HGet(context.Background(), "chiton:sub:"+string(j.Key), "gen").Result()
+	r.spool.Fail = func(op, name string) error {
+		if op == "put" && name == string(j.Key)+"/"+gen+"/0" {
+			puts.Add(1) // bundle 0, written again
+		}
+		return nil
 	}
-	put("gone-job/1/0", "x")                // the job has no record
-	put(string(j.Key)+"/9/0", "x")          // an epoch that is not the record's
-	put(string(j.Key)+"/0/0", "live items") // the record's epoch (0, as the job has not been taken)
-	if w, err := r.spool.Put(ctx, "gone-job/1/1"); err == nil {
-		_, _ = w.Write([]byte("half")) // a write begun and never completed
+	r.stop() // the walk is handed back at once
+	if rec, ok := r.record(j); !ok || rec.State != queue.StateQueued || rec.Attempts != 0 {
+		t.Fatalf("the archive was not handed back: %+v %v", rec, ok)
 	}
-	_ = r.admin.HSet(ctx, "chiton:spool", "r:ghost-job", 1000).Err()
-	u.janitor(ctx)
-	names := r.spool.Names()
-	if len(names) != 1 || names[0] != string(j.Key)+"/0/0" {
-		t.Fatalf("items after the janitor: %v", names)
+	slow.Store(false)
+	w2, _, _ := r.another("pod-b-000002")
+	eventually(t, "the archive", 60*time.Second, func() bool { return r.done_(j) != "" })
+	if got := r.done_(j); got != "infected" {
+		t.Fatalf("the archive ended %q\n%s", got, r.logs.String())
 	}
-	if r.spool.Writes() != 0 {
-		t.Fatalf("writes in progress after the janitor: %d", r.spool.Writes())
+	if n := testutil.ToFloat64(w2.Metrics.WalksResumed.WithLabelValues("resumed")); n != 1 {
+		t.Fatalf("walks resumed = %v\n%s", n, r.logs.String())
 	}
-	if _, reserved, _ := r.q.SpoolState(ctx); len(reserved) != 0 {
-		t.Fatalf("reservations after the janitor: %v", reserved)
+	if puts.Load() != 0 {
+		t.Fatal("a resumed walk wrote a bundle that was already queued")
 	}
+	if cb := r.notif.calls(); len(cb) != 1 || !strings.Contains(cb[0].body, `"package":"pkg!lib/payload.bin"`) {
+		t.Fatalf("callbacks = %+v", cb)
+	}
+	eventually(t, "nothing left of the archive", 10*time.Second, r.cleared)
 }
 
 // slowEngine delays every scan, so that an archive takes a while.
@@ -328,9 +334,6 @@ func (s slowEngine) ScanStream(ctx context.Context, r io.Reader) (engine.Reply, 
 	}
 	return s.Engine.ScanStream(ctx, r)
 }
-
-// A stopping worker takes no more queue jobs, but an unpacker is given time to finish its archive, and
-// the worker keeps taking the archive's bundle jobs meanwhile.
 
 // flaky is an engine that can be made unreachable.
 type flaky struct {
@@ -387,11 +390,8 @@ func (c *stepClock) sleep(ctx context.Context, d time.Duration) error {
 
 // The engine cannot be reached for a minute: the job is handed back without an attempt counted, the
 // worker takes no more work and reports not ready, and the job finishes when the engine is back.
-
-// The engine cannot be reached for a minute: the job is handed back without an attempt counted, the
-// worker takes no more work and reports not ready, and the job finishes when the engine is back.
 func TestEngineUnreachableHandsTheJobBack(t *testing.T) {
-	r := unpackRig(t, map[string][]byte{"/small": []byte("hello")})
+	r := archiveRig(t, map[string][]byte{"/small": []byte("hello")})
 	pl := r.w.Runner.(*pipeline.Pipeline)
 	eng := &flaky{Engine: pl.Engine}
 	clk := &stepClock{t: time.Unix(1_700_000_000, 0)}
@@ -428,7 +428,7 @@ func TestEngineUnreachableHandsTheJobBack(t *testing.T) {
 
 // A stop with a short warning: a job still fetching is handed back at once, without waiting for its grace.
 func TestStopHandsBackAJobStillFetching(t *testing.T) {
-	r := unpackRig(t, nil, func(c *config.Worker) { c.ShutdownGrace = time.Minute })
+	r := archiveRig(t, nil, func(c *config.Worker) { c.ShutdownGrace = time.Minute })
 	hit := make(chan struct{}, 1)
 	release := make(chan struct{})
 	r.archiveMux.HandleFunc("/slow", func(w http.ResponseWriter, req *http.Request) {
@@ -458,72 +458,4 @@ func TestStopHandsBackAJobStillFetching(t *testing.T) {
 	if !ok || rec.State != queue.StateQueued || rec.Attempts != 0 || rec.Yields != 1 {
 		t.Fatalf("the job was not handed back: %+v %v", rec, ok)
 	}
-}
-
-// An unpacker that is lost mid-walk does not make its successor scan again what was scanned: the results
-// are kept across attempts, and only the unfinished bundles reach the engine.
-
-// slowWorker makes the rig's scans take a while, so that an archive is still being scanned when a test stops the unpacker, and counts them.
-func (r *rig) slowWorker(delay time.Duration) *flaky {
-	pl := r.w.Runner.(*pipeline.Pipeline)
-	eng := &flaky{Engine: slowEngine{Engine: pl.Engine, delay: delay}}
-	pl.Engine = eng
-	return eng
-}
-
-// An archive that outlasts the unpack grace is handed back, with no attempt counted, and its items are deleted; the next unpacker
-// takes it from the unpack stream, finds the bundles that were scanned already, and the archive ends clean.
-func TestUnpackerOverrunsItsGraceAndASuccessorFinishes(t *testing.T) {
-	const entries = 45 // each of the 3 KiB entries is a bundle of its own at the bundle size of this rig
-	r := unpackRig(t, map[string][]byte{"/a": archiveOf(t, entries)}, func(c *config.Worker) {
-		c.UnpackGrace = 300 * time.Millisecond
-		c.ShutdownGrace = 200 * time.Millisecond
-		c.Cache.CleanReuse = time.Hour
-	})
-	eng := r.slowWorker(60 * time.Millisecond)
-	r.start()
-	_, stop, done := r.startUnpacker("unp-000006", nil)
-	a := r.admitArchive("a", "/a")
-	eventually(t, "some bundles to be scanned", 30*time.Second, func() bool {
-		return testutil.ToFloat64(r.w.Metrics.BundlesTotal.WithLabelValues("clean")) >= 4
-	})
-	stop()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the unpacker did not exit")
-	}
-	if got := r.done_(a); got != "" {
-		t.Fatalf("the archive finished at once (%q): the test needs it to be interrupted", got)
-	}
-	rec, ok := r.record(a)
-	if !ok || rec.State != queue.StateQueued || rec.Stage != "unpack" || rec.Attempts != 0 || rec.Yields != 1 {
-		t.Fatalf("the archive was not handed back to the unpack stream: %+v %v", rec, ok)
-	}
-	eventually(t, "the spool to be empty", 10*time.Second, r.unpacked)
-	scansBefore := eng.scans.Load()
-	doneBefore := int(testutil.ToFloat64(r.w.Metrics.BundlesTotal.WithLabelValues("clean")))
-
-	if keys, _ := r.admin.Keys(context.Background(), "chiton:bd:*").Result(); len(keys) == 0 {
-		t.Fatal("no results were kept across the attempts")
-	} else if h, _ := r.admin.HGetAll(context.Background(), keys[0]).Result(); len(h) < 5 {
-		t.Fatalf("kept results: %d", len(h))
-	}
-	u2, _, _ := r.startUnpacker("unp-000007", func(c *config.Worker) { c.UnpackGrace = 20 * time.Second })
-	eventually(t, "the archive", 60*time.Second, func() bool { return r.done_(a) != "" })
-	if n := testutil.ToFloat64(u2.Metrics.BundlesReused); n < float64(doneBefore)-4 {
-		t.Fatalf("the second unpacker reused %v bundles, %d had been scanned", n, doneBefore)
-	}
-	if got := r.done_(a); got != "clean" {
-		t.Fatalf("the archive ended %q\n%s", got, r.logs.String())
-	}
-	// What was scanned is not scanned again: the engine saw about one scan per bundle in all, not the bundles of two walks.
-	total := eng.scans.Load()
-	if total > int64(entries)+int64(doneBefore)/2 || total-scansBefore > int64(entries-doneBefore)+8 {
-		t.Fatalf("scans: %d before the restart, %d in all; %d bundles were finished before it", scansBefore, total, doneBefore)
-	}
-	if cb := r.notif.calls(); len(cb) != 1 {
-		t.Fatalf("callbacks = %+v", cb)
-	}
-	eventually(t, "the spool to be empty", 10*time.Second, r.unpacked)
 }

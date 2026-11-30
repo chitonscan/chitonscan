@@ -501,11 +501,10 @@ components:
         spool:
           description: The spool, on a pod that has one.
           type: object
-          required: [configured, role, ok]
+          required: [configured, ok]
           properties:
             configured: {type: boolean}
-            role: {enum: [worker, unpacker]}
-            ok: {type: boolean, description: An unpacker's last call to the spool succeeded.}
+            ok: {type: boolean, description: The worker's last call to the spool succeeded. While it did not, archives are scanned inline.}
           additionalProperties: false
         scratch:
           description: The scratch ledger. A worker is low when the volume's real free space is below the floor.
@@ -522,14 +521,13 @@ components:
         queue:
           description: Ingress's figures, sampled every 15 seconds. The same whichever ingress pod answers.
           type: object
-          required: [waiting, bundlesWaiting, running, unpackWaiting, unpackDemand, demand, oldestWaitSeconds, limit]
+          required: [waiting, bundlesWaiting, running, fanned, demand, oldestWaitSeconds, limit]
           properties:
             waiting: {type: integer, description: Jobs queued or delayed.}
             bundlesWaiting: {type: integer, description: Bundle jobs of large archives that are waiting.}
             running: {type: integer, description: Entries the workers have read and not finished.}
-            unpackWaiting: {type: integer, description: Archives in the unpack streams that no unpacker has read yet.}
-            unpackDemand: {type: integer, description: Archives waiting for an unpacker or being unpacked. The unpackers scale on it; it is not part of demand.}
-            demand: {type: integer, description: The three above added together.}
+            fanned: {type: integer, description: Archives being fanned out, at most CHITOND_FANOUT_MAX. Not part of demand.}
+            demand: {type: integer, description: Jobs waiting, bundle jobs waiting and entries running, added together.}
             oldestWaitSeconds: {type: number, description: The age of the oldest job waiting to be taken.}
             limit: {type: integer, description: The queue limit.}
           additionalProperties: false

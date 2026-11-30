@@ -51,11 +51,9 @@ func (q *Valkey) Reap(ctx context.Context, worker string, bury func(Job) error) 
 			return st, errors.Join(append(errs, err)...)
 		}
 	}
-	// An archive that has waited 60 seconds in the unpack stream with no unpacker alive goes back to the queue, to be scanned inline.
-	if res, err := q.call(ctx, "unpackback", ms(q.unpackWait())); err != nil {
-		errs = append(errs, err)
-	} else {
-		st.Requeued += int(asInt(res))
+	// An archive whose bundles have not all ended by the job deadline is ended as timed out.
+	if err := q.reapFanned(ctx, bury, &st, &errs); err != nil {
+		return st, errors.Join(append(errs, err)...)
 	}
 	// Trim the dead set of entries older than 7 days.
 	t, err := q.rdb.Time(ctx).Result()
@@ -143,12 +141,12 @@ func (q *Valkey) reapStream(ctx context.Context, mark string, bury func(Job) err
 					continue
 				}
 				st.Buried++
-				if bury == nil || mark == BundleMark {
-					continue // a bundle has no callback
+				if bury == nil {
+					continue
 				}
 				if j, found, err := q.Get(ctx, JobKey(jk)); err != nil {
 					return err
-				} else if found {
+				} else if found && !j.IsBundle() { // a bundle's record is gone, and it has no callback
 					if err := bury(j); err != nil {
 						*errs = append(*errs, fmt.Errorf("job %s: %w", jk, err))
 					}
@@ -161,4 +159,56 @@ func (q *Valkey) reapStream(ctx context.Context, mark string, bury func(Job) err
 			return nil
 		}
 	}
+}
+
+// reapFanned looks at the archives being fanned out that started longer ago than the job deadline. One whose record is gone is
+// removed from the set; one that is fanned, waiting for bundles that have not all ended in time, is buried as timed out, with
+// the best-effort error callback. One still being walked or finished is left to its lease.
+func (q *Valkey) reapFanned(ctx context.Context, bury func(Job) error, st *ReapStats, errs *[]error) error {
+	if q.opt.JobTimeout <= 0 {
+		return nil
+	}
+	t, err := q.rdb.Time(ctx).Result()
+	if err != nil {
+		return q.note(err)
+	}
+	old, err := q.rdb.ZRangeByScore(ctx, "chiton:fan", &redis.ZRangeBy{
+		Min: "-inf", Max: fmt.Sprint(t.Add(-q.opt.JobTimeout).UnixMilli()), Count: 100,
+	}).Result()
+	if err != nil {
+		return q.note(err)
+	}
+	for _, jk := range old {
+		j, found, err := q.Get(ctx, JobKey(jk))
+		if err != nil {
+			return err
+		}
+		if !found {
+			if err := q.rdb.ZRem(ctx, "chiton:fan", jk).Err(); err != nil {
+				return q.note(err)
+			}
+			continue
+		}
+		if j.State != StateFanned {
+			continue
+		}
+		ok, err := q.bury(ctx, JobKey(jk), "deadline", "", 0, "scan timed out")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		st.Buried++
+		if bury != nil {
+			if dead, found, err := q.Get(ctx, JobKey(jk)); err != nil {
+				return err
+			} else if found {
+				if err := bury(dead); err != nil {
+					*errs = append(*errs, fmt.Errorf("job %s: %w", jk, err))
+				}
+			}
+		}
+	}
+	return nil
 }

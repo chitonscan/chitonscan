@@ -56,7 +56,7 @@ func newAPIRig(t *testing.T, keys []mirrored, mods ...func(*config.Worker)) *api
 // newAPIRigQ is newAPIRig with the worker's queue wrapped before it starts.
 func newAPIRigQ(t *testing.T, keys []mirrored, wrap func(Queue) Queue, mods ...func(*config.Worker)) *apiRig {
 	t.Helper()
-	r := unpackRig(t, nil, append([]func(*config.Worker){func(c *config.Worker) {
+	r := archiveRig(t, nil, append([]func(*config.Worker){func(c *config.Worker) {
 		c.APISlots, c.APIResultTTL, c.APISyncMax = 2, time.Hour, 64<<10
 		c.Slots = 4
 	}}, mods...)...)

@@ -364,9 +364,10 @@ func TestUnknownSizeGivesItsReservationBack(t *testing.T) {
 	}
 }
 
-// With a spool, a worker hands an archive over to an unpacker when it has found one above the largest file, and downloads no more;
-// with none alive, or no spool, it scans the archive itself. A staged start of an artefact of unknown size is discarded.
-func TestWorkerHandsAnArchiveOver(t *testing.T) {
+// With a spool, a worker fans an archive above the largest file out, from its response headers: a tar or a gzip as it streams in,
+// a zip once staged; with Fan off (no spool that answers) it scans the archive itself. A staged start of an artefact of unknown
+// size is walked on into the spool, and nothing is left on the scratch volume.
+func TestWorkerFansAnArchiveOut(t *testing.T) {
 	big := tarOf(t, smallEnts(8)...)
 	for name, tc := range map[string]struct {
 		unknown bool
@@ -376,45 +377,45 @@ func TestWorkerHandsAnArchiveOver(t *testing.T) {
 		"a gzip of unknown size": {true, gz(big)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, probe := streamFixture(t, nil)
+			f, q := fanFixture(t, nil)
 			if tc.unknown {
 				f.serve("/a", tc.data)
 			} else {
 				f.serveSized("/a", tc.data)
 			}
-			var handed atomic.Int32
-			job := Job{Key: "k1", ArtefactURL: f.srv.URL + "/a", Name: "lodash", Handover: func(context.Context) (bool, error) { handed.Add(1); return true, nil }}
-			_, err := f.p.Run(context.Background(), job)
-			if !errors.Is(err, ErrHandedOver) || handed.Load() != 1 {
-				t.Fatalf("err = %v, handed over %d times", err, handed.Load())
+			job := f.fanJobOf("/a")
+			if _, err := f.p.Run(context.Background(), job); !errors.Is(err, ErrFanned) {
+				t.Fatalf("err = %v", err)
 			}
 			if m, _ := filepath.Glob(filepath.Join(f.p.Cfg.WorkDir, "*")); len(m) != 0 {
 				t.Fatalf("left behind: %v", m)
 			}
-			_ = probe
-			// No unpacker alive: the worker scans it itself.
-			job.Handover = func(context.Context) (bool, error) { return false, nil }
+			if res := f.finish(job, q); res.Outcome != Clean {
+				t.Fatalf("finished: %s %s", res.Outcome, res.Body)
+			}
+			// Without the spool: the worker scans it itself.
+			job.Fan = false
 			if res, err := f.p.Run(context.Background(), job); err != nil || res.Outcome != Clean {
 				t.Fatalf("inline: %v %s", err, res.Outcome)
 			}
 		})
 	}
-	// Nothing is handed over that is not an archive above the largest file, or when archives are skipped.
-	f, _ := streamFixture(t, nil)
-	var calls atomic.Int32
-	hand := func(context.Context) (bool, error) { calls.Add(1); return true, nil }
+	// Nothing is fanned out that is not an archive above the largest file, or when archives are skipped.
+	f, q := fanFixture(t, nil)
 	f.serveSized("/small", tarOf(t, ent{name: "a", data: filler(1 << 10)}))
 	f.serveSized("/plain", filler(40<<10))
 	for _, path := range []string{"/small", "/plain"} {
-		if res, err := f.p.Run(context.Background(), Job{Key: "k1", ArtefactURL: f.srv.URL + path, Name: "lodash", Handover: hand}); err != nil || res.Outcome != Clean {
+		if res, err := f.p.Run(context.Background(), f.fanJobOf(path)); err != nil || res.Outcome != Clean {
 			t.Fatalf("%s: %v %s", path, err, res.Outcome)
 		}
 	}
 	f.serveSized("/big", big)
-	if res, err := f.p.Run(context.Background(), Job{Key: "k1", ArtefactURL: f.srv.URL + "/big", Name: "lodash", Handover: hand, Options: Options{Archives: config.ArchivesSkip}}); err != nil || res.Outcome != Clean {
+	job := f.fanJobOf("/big")
+	job.Options = Options{Archives: config.ArchivesSkip}
+	if res, err := f.p.Run(context.Background(), job); err != nil || res.Outcome != Clean {
 		t.Fatalf("skip: %v %s", err, res.Outcome)
 	}
-	if calls.Load() != 0 {
-		t.Fatalf("handed over %d jobs that were not archives above the largest file", calls.Load())
+	if q.count() != 0 {
+		t.Fatalf("%d bundles of jobs that were not archives above the largest file", q.count())
 	}
 }

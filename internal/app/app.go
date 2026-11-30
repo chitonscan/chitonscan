@@ -49,9 +49,8 @@ type Options struct {
 	DialCache func(config.Valkey, time.Duration) (*redis.Client, error)
 	// EngineWait overrides EngineWait.
 	EngineWait time.Duration
-	// Spool replaces the spool that CHITOND_SPOOL names, which a test supplies in memory: it is asked for a store that may write (an
-	// unpacker's) or only read (a worker's).
-	Spool func(writer bool) spool.Store
+	// Spool replaces the spool that CHITOND_SPOOL names, which a test supplies in memory.
+	Spool func() spool.Store
 }
 
 // Run reads the settings through getenv, starts the process in its role and
@@ -70,7 +69,7 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 	}
 	// Logging comes before the configuration, so a refusal to start is logged.
 	role := getenv("CHITOND_ROLE")
-	if role != config.RoleIngress && role != config.RoleWorker && role != config.RoleUnpacker {
+	if role != config.RoleIngress && role != config.RoleWorker {
 		role = "process"
 	}
 	level := slog.LevelInfo
@@ -111,7 +110,7 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 		return err
 	}
 	defer rdb.Close()
-	qopt := queue.Options{Lease: cfg.Worker.Lease, ReapInterval: cfg.Worker.ReapInterval, MaxAttempts: cfg.Worker.MaxAttempts, MaxYields: cfg.Worker.MaxYields, MaxLost: cfg.Worker.MaxLost}
+	qopt := queue.Options{Lease: cfg.Worker.Lease, ReapInterval: cfg.Worker.ReapInterval, MaxAttempts: cfg.Worker.MaxAttempts, MaxYields: cfg.Worker.MaxYields, MaxLost: cfg.Worker.MaxLost, JobTimeout: cfg.Worker.JobTimeout}
 	if cfg.Role == config.RoleIngress { // ingress needs only the scripts it calls; the worker's settings do not apply
 		qopt.Lease, qopt.ReapInterval, qopt.MaxAttempts, qopt.MaxYields = time.Minute, time.Second, 1, 1
 	}
@@ -150,21 +149,16 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 		onStop = front.Stop
 		drain = cfg.Ingress.DrainTimeout
 		delay = cfg.Ingress.StopDelay
-	case config.RoleWorker, config.RoleUnpacker:
-		unpacker := cfg.Role == config.RoleUnpacker
-		var eng engine.Engine
-		if !unpacker {
-			e, err := engine.NewClamd(cfg.Worker.ClamdAddr)
-			if err != nil {
-				return err
-			}
-			eng = e
+	case config.RoleWorker:
+		eng, err := engine.NewClamd(cfg.Worker.ClamdAddr)
+		if err != nil {
+			return err
 		}
 		vc, err := verdictCache(cfg.Valkey, cfg.Worker.Cache, metrics, log, o.DialCache)
 		if err != nil {
 			return err
 		}
-		store, err := openSpool(cfg.Worker, unpacker, o)
+		store, err := openSpool(cfg.Worker, o)
 		if err != nil {
 			obs.Event(ctx, log, slog.LevelError, "config.invalid", "err", err.Error())
 			return err
@@ -173,25 +167,18 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 			Cfg: cfg.Worker, Engine: eng, Metrics: metrics, Log: log, Cache: vc,
 			Fetcher: fetch.NewHTTP(cfg.DenyNets, cfg.Worker.FetchTimeout).Allow(cfg.AllowedHosts),
 		}
-		var runner worker.Runner = pl
-		if unpacker {
-			pl.Spool, pl.UQ = store, q
-			runner = pipeline.UnpackRunner{Pipeline: pl}
-		}
 		deps := worker.Deps{
-			Cfg: cfg.Worker, ID: worker.NewID(podName()), Version: Version, Queue: q, Runner: runner, Engine: eng, Sealer: sealer,
+			Cfg: cfg.Worker, ID: worker.NewID(podName()), Version: Version, Queue: q, Runner: pl, Engine: eng, Sealer: sealer,
 			Notifier: notify.NewHTTP(cfg.DenyNets, cfg.Worker.CallbackAttempts, cfg.Worker.CallbackTimeout).Allow(cfg.AllowedHosts),
-			Metrics:  metrics, Log: log, Volume: config.OSHost{}, Cache: vc, Unpacker: unpacker,
+			Metrics:  metrics, Log: log, Volume: config.OSHost{}, Cache: vc,
 		}
 		if store != nil {
+			pl.Spool, pl.FQ = store, q
 			deps.Spool = store
-		}
-		if unpacker {
-			deps.UnpackQueue = q
 		}
 		w := worker.New(deps)
 		w.Register(health)
-		if !unpacker && cfg.Worker.API {
+		if cfg.Worker.API {
 			w.RegisterAPI(mux)
 		}
 		// The listener is up while the engine is awaited, so the pod's probes see a
@@ -305,13 +292,13 @@ func verdictCache(v config.Valkey, c config.Cache, m *obs.Metrics, log *slog.Log
 	}), nil
 }
 
-// openSpool opens the spool that the settings name, for reading (a worker) or for writing too (an unpacker). Without one it returns nil.
-func openSpool(w config.Worker, writer bool, o Options) (spool.Store, error) {
+// openSpool opens the spool that the settings name. Without one it returns nil.
+func openSpool(w config.Worker, o Options) (spool.Store, error) {
 	if w.Spool == "" {
 		return nil, nil
 	}
 	if o.Spool != nil {
-		return o.Spool(writer), nil
+		return o.Spool(), nil
 	}
 	c, err := spool.ParseS3(w.Spool)
 	if err != nil {
