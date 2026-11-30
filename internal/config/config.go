@@ -221,10 +221,10 @@ type Worker struct {
 
 	Cache Cache
 
-	APITokensFile string
-	APIResultTTL  time.Duration
-	APISlots      int
-	APISyncMax    int64
+	API          bool // CHITOND_API: serve the direct scan API
+	APIResultTTL time.Duration
+	APISlots     int
+	APISyncMax   int64
 }
 
 // Cache holds the verdict cache settings. The cache lives in the queue's Valkey, under chiton:cache:.
@@ -641,9 +641,9 @@ func (l *loader) worker() Worker {
 			CleanReuse:    l.duration("CHITOND_CACHE_CLEAN_REUSE", 6*time.Hour),
 		},
 
-		APITokensFile: l.get("CHITOND_API_TOKENS_FILE"),
-		APIResultTTL:  l.duration("CHITOND_API_RESULT_TTL", time.Hour),
-		APISyncMax:    l.size("CHITOND_API_SYNC_MAX", 256<<20),
+		API:          l.oneOf("CHITOND_API", "off", "on", "off") == "on",
+		APIResultTTL: l.duration("CHITOND_API_RESULT_TTL", time.Hour),
+		APISyncMax:   l.size("CHITOND_API_SYNC_MAX", 256<<20),
 	}
 	w.APISlots = l.integer("CHITOND_API_SLOTS", 1)
 	// The cache may fill only the room the queue is not using: its ceiling stays below the 80% at which ingress refuses jobs.
@@ -651,7 +651,6 @@ func (l *loader) worker() Worker {
 		l.fail("CHITOND_CACHE_MEMORY_CEILING", fmt.Errorf("must be from 1 to 79, below the 80%% at which ingress refuses jobs, not %d", n))
 	}
 	l.file("CHITOND_CLAMD_CONF", w.ClamdConf)
-	l.file("CHITOND_API_TOKENS_FILE", w.APITokensFile)
 	return w
 }
 

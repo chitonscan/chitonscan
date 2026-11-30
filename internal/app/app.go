@@ -197,11 +197,7 @@ func Run(ctx context.Context, getenv func(string) string, o Options) error {
 		}
 		w := worker.New(deps)
 		w.Register(health)
-		if !unpacker && cfg.Worker.APITokensFile != "" {
-			if err := w.LoadAPI(cfg.Worker.APITokensFile); err != nil {
-				obs.Event(ctx, log, slog.LevelError, "config.invalid", "err", err.Error())
-				return err
-			}
+		if !unpacker && cfg.Worker.API {
 			w.RegisterAPI(mux)
 		}
 		// The listener is up while the engine is awaited, so the pod's probes see a

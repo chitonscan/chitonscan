@@ -117,7 +117,7 @@ paths:
       operationId: directScan
       summary: Scan a file sent in the request.
       description: |
-        The direct scan API, served by a worker when `CHITOND_API_TOKENS_FILE` is set. The body is the file, as raw bytes, and
+        The direct scan API, served by a worker when `CHITOND_API` is on. The body is the file, as raw bytes, and
         the request must say how long it is. The scan takes a slot of the worker that receives it, so a worker with none free
         refuses with 503 and the client tries again. A large archive is scanned in inline mode: nothing is queued. A
         synchronous reply stays open for as long as the scan takes; a client that cannot hold a connection that long uses `async=1`.
@@ -138,6 +138,18 @@ paths:
           in: query
           description: "`1` answers 202 as soon as the body is staged and the result is fetched from `/v1/results/{id}`."
           schema: {enum: ["0", "1"]}
+        - name: group
+          in: query
+          description: |
+            A group the scan belongs to, up to 8 times; each must be one of the service account's groups. Without any, the scan
+            takes all the service account's groups, which must then be at most 8.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 8
+            uniqueItems: true
+            items: {type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$'}
       requestBody:
         required: true
         content:
@@ -161,10 +173,15 @@ paths:
             text/plain:
               schema: {type: string}
         "401":
-          description: No valid token.
+          description: No valid API key.
           content:
             text/plain:
               schema: {const: unauthorised}
+        "403":
+          description: A group the service account does not have.
+          content:
+            text/plain:
+              schema: {type: string}
         "411":
           description: No Content-Length.
           content:
@@ -176,7 +193,7 @@ paths:
             text/plain:
               schema: {type: string}
         "429":
-          description: The token already has its `concurrency` of scans running.
+          description: The service account already has its `concurrency` of scans running on this worker.
           headers:
             Retry-After:
               required: true
@@ -185,7 +202,7 @@ paths:
             text/plain:
               schema: {type: string}
         "503":
-          description: This worker has no free slot for a direct scan, or too little room on its scratch volume, or is stopping, or its engine is out of reach.
+          description: This worker has no free slot for a direct scan, or too little room on its scratch volume, or is stopping, or its engine is out of reach, or the API-key mirror cannot be read.
           headers:
             Retry-After:
               required: true
@@ -303,8 +320,9 @@ components:
       type: http
       scheme: bearer
       description: |
-        A token of the worker's tokens file (`cht_` and 43 characters of base64url), which holds only its SHA-256. A token has a
-        number of scans it may run at once.
+        An API key of a service account: `chk_`, an 8-character id, `_`, and 43 characters of base64url. A worker checks its
+        SHA-256 against the mirror of usable keys that the admin console keeps in Valkey. A service account has a number of scans
+        it may run at once.
     entrepotSignature:
       type: apiKey
       in: header

@@ -4,21 +4,22 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/scratch"
@@ -27,7 +28,8 @@ import (
 // The direct scan API (FR-12): a person or a pipeline sends the artefact's bytes in the request and gets the verdict back,
 // at once for a small file or by polling for a large one. It does not use the queue, since the bytes cannot go through it,
 // so the scan takes a slot of the worker that receives the request. It is served by the worker role, only when
-// CHITOND_API_TOKENS_FILE is set.
+// CHITOND_API is on. A request authenticates with a service account's API key, checked against the mirror the admin
+// console keeps in Valkey.
 
 // APIRoutes are the direct scan API's routes, as the mux and the API document (api/openapi.yaml) name them.
 var APIRoutes = []string{"POST /v1/scan", "GET /v1/results/{id}"}
@@ -43,53 +45,19 @@ const (
 	apiNotFound       = "not_found"
 )
 
-// apiToken is a token of the tokens file, held by the hash of its secret.
+// apiToken is the service account an API key belongs to, with the count of its direct scans running on this worker.
 type apiToken struct {
-	Name        string
-	sum         [sha256.Size]byte
-	concurrency int
-	running     atomic.Int32
+	queue.APIKey
+	running *atomic.Int32
 }
 
-// tokenLine is a line of the tokens file: [{"name":"ci-main","sha256":"<64 hex>","concurrency":2}].
-type tokenLine struct {
-	Name        string `json:"name"`
-	SHA256      string `json:"sha256"`
-	Concurrency int    `json:"concurrency"`
+// APIKeys reads the mirror of usable API keys that the admin console keeps in Valkey.
+type APIKeys interface {
+	GetAPIKey(ctx context.Context, sum string) (queue.APIKey, bool, error)
 }
 
-// LoadAPI reads the tokens file. A file that is unreadable or that holds a bad entry is an error: the worker does not
-// start with a token list it cannot trust.
-func (w *Worker) LoadAPI(path string) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("tokens file: %w", err)
-	}
-	var lines []tokenLine
-	if err := json.Unmarshal(b, &lines); err != nil {
-		return fmt.Errorf("tokens file: %w", err)
-	}
-	seen := map[string]bool{}
-	var toks []*apiToken
-	for i, l := range lines {
-		raw, err := hex.DecodeString(l.SHA256)
-		if err != nil || len(raw) != sha256.Size || l.Name == "" || len(l.Name) > 64 || l.Concurrency < 0 {
-			return fmt.Errorf("tokens file: entry %d is not a name, a 64-character SHA-256 and a concurrency", i+1)
-		}
-		if seen[l.Name] || seen[l.SHA256] {
-			return fmt.Errorf("tokens file: entry %d repeats a name or a token", i+1)
-		}
-		seen[l.Name], seen[l.SHA256] = true, true
-		t := &apiToken{Name: l.Name, concurrency: l.Concurrency}
-		if t.concurrency == 0 {
-			t.concurrency = 2
-		}
-		copy(t.sum[:], raw)
-		toks = append(toks, t)
-	}
-	w.api = toks
-	return nil
-}
+// apiKeyForm is an API key: chk_, an 8-character id, _, and 43 characters of unpadded base64url.
+var apiKeyForm = regexp.MustCompile(`^chk_[A-Za-z0-9]{8}_[A-Za-z0-9_-]{43}$`)
 
 // RegisterAPI adds the direct scan API's routes to mux.
 func (w *Worker) RegisterAPI(mux *http.ServeMux) {
@@ -97,21 +65,72 @@ func (w *Worker) RegisterAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/results/{id}", w.apiResult)
 }
 
-// authenticate finds the token a request presents: the hash of the bearer credential is compared in constant time with
-// each one in the file, so the response never shows how close a guess was.
-func (w *Worker) authenticate(r *http.Request) *apiToken {
+// authenticate finds the service account whose API key the request presents, by the key's SHA-256 in the mirror. A key
+// that is not of the form is refused without a lookup. unavailable is true when the mirror could not be read.
+func (w *Worker) authenticate(r *http.Request) (tok *apiToken, unavailable bool) {
 	h, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || h == "" {
-		return nil
+	if !ok || !apiKeyForm.MatchString(h) {
+		return nil, false
+	}
+	keys, ok := w.Queue.(APIKeys)
+	if !ok {
+		return nil, true
 	}
 	sum := sha256.Sum256([]byte(h))
-	var found *apiToken
-	for _, t := range w.api {
-		if subtle.ConstantTimeCompare(sum[:], t.sum[:]) == 1 {
-			found = t
+	k, found, err := keys.GetAPIKey(r.Context(), hex.EncodeToString(sum[:]))
+	w.noteValkey(err)
+	if err != nil {
+		return nil, true
+	}
+	if !found {
+		return nil, false
+	}
+	if k.Concurrency < 1 {
+		k.Concurrency = 2
+	}
+	w.mu.Lock()
+	if w.apiRunning == nil {
+		w.apiRunning = map[string]*atomic.Int32{}
+	}
+	n := w.apiRunning[k.Name]
+	if n == nil {
+		n = &atomic.Int32{}
+		w.apiRunning[k.Name] = n
+	}
+	w.mu.Unlock()
+	return &apiToken{APIKey: k, running: n}, false
+}
+
+// caller authenticates a request and answers it when it cannot go on: 401 for no usable key, 503 when the mirror cannot
+// be read.
+func (w *Worker) caller(rw http.ResponseWriter, r *http.Request) *apiToken {
+	tok, unavailable := w.authenticate(r)
+	switch {
+	case unavailable:
+		w.apiCount(nil, apiBusy)
+		refuse(rw, http.StatusServiceUnavailable, "busy", true)
+	case tok == nil:
+		w.apiCount(nil, apiUnauthorised)
+		refuse(rw, http.StatusUnauthorized, "unauthorised", false)
+	}
+	return tok
+}
+
+// scanGroups are the groups a direct scan is labelled with: those the request names, each of which must be one of the
+// service account's (403 otherwise), or else all of the service account's, of which there may then be at most 8.
+func scanGroups(named []string, k queue.APIKey) ([]string, int) {
+	if len(named) == 0 {
+		if len(k.Groups) > config.MaxGroups {
+			return nil, http.StatusBadRequest
+		}
+		return k.Groups, 0
+	}
+	for _, g := range named {
+		if !slices.Contains(k.Groups, g) {
+			return nil, http.StatusForbidden
 		}
 	}
-	return found
+	return named, 0
 }
 
 func (w *Worker) apiCount(t *apiToken, result string) {
@@ -133,6 +152,7 @@ func refuse(rw http.ResponseWriter, code int, text string, retry bool) {
 type scanQuery struct {
 	name, archives, onlimit string
 	async                   bool
+	groups                  []string // up to 8, each named once
 }
 
 func parseScanQuery(q url.Values) (scanQuery, bool) {
@@ -140,6 +160,17 @@ func parseScanQuery(q url.Values) (scanQuery, bool) {
 	for k := range q {
 		switch k {
 		case "name", "archives", "onlimit", "async":
+		case "group":
+			vs := q[k]
+			if len(vs) > config.MaxGroups {
+				return s, false
+			}
+			for i, g := range vs {
+				if !config.GroupName.MatchString(g) || slices.Contains(vs[:i], g) {
+					return s, false
+				}
+			}
+			s.groups = vs
 		default:
 			return s, false
 		}
@@ -250,16 +281,24 @@ func (w *Worker) reserve(size int64) (*scratch.Reservation, bool) {
 }
 
 func (w *Worker) apiScan(rw http.ResponseWriter, r *http.Request) {
-	tok := w.authenticate(r)
+	tok := w.caller(rw, r)
 	if tok == nil {
-		w.apiCount(nil, apiUnauthorised)
-		refuse(rw, http.StatusUnauthorized, "unauthorised", false)
 		return
 	}
 	q, ok := parseScanQuery(r.URL.Query())
 	if !ok {
 		w.apiCount(tok, apiBadRequest)
 		refuse(rw, http.StatusBadRequest, "bad parameter", false)
+		return
+	}
+	// The scan's groups. They label it for the dashboard; the scan itself does not depend on them.
+	if _, code := scanGroups(q.groups, tok.APIKey); code != 0 {
+		w.apiCount(tok, apiBadRequest)
+		if code == http.StatusForbidden {
+			refuse(rw, code, "group not allowed", false)
+		} else {
+			refuse(rw, code, "name the groups", false)
+		}
 		return
 	}
 	switch size := r.ContentLength; {
@@ -276,7 +315,7 @@ func (w *Worker) apiScan(rw http.ResponseWriter, r *http.Request) {
 		refuse(rw, http.StatusRequestEntityTooLarge, "use async=1", false)
 		return
 	}
-	if int(tok.running.Add(1)) > tok.concurrency {
+	if int(tok.running.Add(1)) > tok.Concurrency {
 		tok.running.Add(-1)
 		w.apiCount(tok, apiOverConcurrent)
 		refuse(rw, http.StatusTooManyRequests, "too many scans", true)
@@ -412,7 +451,7 @@ func (w *Worker) apiRun(ctx context.Context, tok *apiToken, id string, job pipel
 		if errors.Is(err, pipeline.ErrEngineDown) {
 			w.engineDown()
 		}
-		w.log(slog.LevelWarn, "api.scan_cancelled", "client", tok.Name, "err", errText(err))
+		w.log(slog.LevelWarn, "api.scan_cancelled", "client", tok.Name, "key", tok.ID, "err", errText(err))
 		return apiResultBody{}, err
 	}
 	w.remember(res.Verdict)
@@ -422,16 +461,14 @@ func (w *Worker) apiRun(ctx context.Context, tok *apiToken, id string, job pipel
 	} else if res.Outcome == pipeline.Failed {
 		level = slog.LevelError
 	}
-	// The token's name, never the token; the file's name is only a label the caller chose.
-	w.log(level, "api.scan", "client", tok.Name, "outcome", string(res.Outcome), "mode", res.Mode, "bytes", res.Size, "sha256", res.SHA256, "total_ms", time.Since(started).Milliseconds())
+	// The service account's name and the key's id, never the key; the file's name is only a label the caller chose.
+	w.log(level, "api.scan", "client", tok.Name, "key", tok.ID, "outcome", string(res.Outcome), "mode", res.Mode, "bytes", res.Size, "sha256", res.SHA256, "total_ms", time.Since(started).Milliseconds())
 	return resultOf(res), nil
 }
 
 func (w *Worker) apiResult(rw http.ResponseWriter, r *http.Request) {
-	tok := w.authenticate(r)
+	tok := w.caller(rw, r)
 	if tok == nil {
-		w.apiCount(nil, apiUnauthorised)
-		refuse(rw, http.StatusUnauthorized, "unauthorised", false)
 		return
 	}
 	id := r.PathValue("id")
@@ -451,7 +488,7 @@ func (w *Worker) apiResult(rw http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		w.apiCount(tok, apiBusy)
 		refuse(rw, http.StatusServiceUnavailable, "busy", true)
-	case !found || owner != tok.Name: // another token's result is not there for this one
+	case !found || owner != tok.Name: // another service account's result is not there for this one
 		w.apiCount(tok, apiNotFound)
 		refuse(rw, http.StatusNotFound, "not found", false)
 	case state != "done":
