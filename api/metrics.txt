@@ -51,6 +51,7 @@ chitond_spool_errors_total
 chitond_spool_limit_bytes
 chitond_spool_reserved_bytes
 chitond_spool_waits_total
+chitond_unknown_seal_key_total
 chitond_unpackers_running
 chitond_valkey_errors_total
 chitond_valkey_memory_ratio

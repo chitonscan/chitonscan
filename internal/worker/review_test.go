@@ -43,10 +43,11 @@ func TestReadErrorKeepsEntriesAndSlots(t *testing.T) {
 	}
 }
 
-// A job sealed under a key this worker lacks is left alone, not buried, so that
-// a worker that has the key can take it during a rotation.
+// A job sealed under a key this worker lacks is put aside with its attempt given
+// back, not buried, so that a worker that has the key can take it during a rotation.
 func TestUnknownKeyIsNotBuried(t *testing.T) {
-	r := newRig(t, nil, nil)
+	// A deferral long enough that the job is still put aside when it is looked at.
+	r := newRig(t, func(c *config.Worker) { c.HeavyDefer = 10 * time.Second }, nil)
 	r.start()
 	// Version 2 of the key, which the worker does not have.
 	j := r.admit("j1", func(j *queue.NewJob) {
@@ -58,6 +59,10 @@ func TestUnknownKeyIsNotBuried(t *testing.T) {
 	rec, ok := r.record(j)
 	if !ok || rec.State == queue.StateDead {
 		t.Fatalf("buried: %+v", rec)
+	}
+	// Deferred, and the take is not counted against the job.
+	if rec.State != queue.StateDelayed || rec.Attempts != 0 {
+		t.Fatalf("state %q, attempts %d; want delayed with 0 attempts", rec.State, rec.Attempts)
 	}
 	if len(r.notif.calls()) != 0 || r.run.calls.Load() != 0 {
 		t.Fatalf("%d callbacks, %d runs", len(r.notif.calls()), r.run.calls.Load())
