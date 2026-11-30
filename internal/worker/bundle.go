@@ -19,35 +19,15 @@ import (
 )
 
 // A bundle job is the scanning of one item of the spool. The worker streams the item into its engine, in one request, with nothing
-// written to its disk, and reports the result to the archive's aggregate. The unpacker, which wrote the item, deletes it when it sees
-// the result.
+// written to its disk, and reports the result to the archive's aggregate. The worker that finishes the archive deletes its items.
 
 // BundleScanner scans a bundle as it streams in. The pipeline is one.
 type BundleScanner interface {
 	ScanBundle(ctx context.Context, r io.Reader, form string, seq int) (queue.BundleResult, error)
 }
 
-// errBundleChecksum is a bundle that is not the bytes the unpacker said it wrote.
+// errBundleChecksum is a bundle that is not the bytes the walking worker said it wrote.
 var errBundleChecksum = errors.New("bundle checksum mismatch")
-
-// handoverHook is the pipeline's call, once it has found an archive above the largest file: it hands the job to the unpackers if
-// one is alive, and so the worker lets go of it at once.
-func (w *Worker) handoverHook(rec queue.Job, hold queue.Hold) func(ctx context.Context) (bool, error) {
-	if w.Spool == nil || w.Unpacker {
-		return nil // no spool: the worker scans an archive itself
-	}
-	return func(ctx context.Context) (bool, error) {
-		handed, held, err := w.Queue.Handover(ctx, hold, rec.Key)
-		w.noteValkey(err)
-		if err != nil {
-			return false, err
-		}
-		if !held {
-			return false, errLeaseLost
-		}
-		return handed, nil
-	}
-}
 
 // bundleStream is a bundle's item as the scanner reads it: it takes the SHA-256 and the byte count as the bytes go by, and remembers a
 // read that failed, which is not the end of the item.
@@ -68,9 +48,9 @@ func (b *bundleStream) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// itemName is the item of a bundle job: <archive's job key>/<its epoch>/<number>, with .c for a chunk.
+// itemName is the item of a bundle job: <archive's job key>/<its walk's generation>/<number>, with .c for a chunk.
 func itemName(rec queue.Job) string {
-	name := string(rec.Parent) + "/" + strconv.FormatInt(rec.PEpoch, 10) + "/" + strconv.FormatInt(rec.Seq, 10)
+	name := string(rec.Parent) + "/" + strconv.FormatInt(rec.Gen, 10) + "/" + strconv.FormatInt(rec.Seq, 10)
 	if rec.Form == pipeline.FormChunk {
 		name += ".c"
 	}
@@ -88,11 +68,16 @@ func (w *Worker) runBundle(js *jobState, sctx context.Context, rec queue.Job, ho
 	}
 	var res queue.BundleResult
 	t0 := time.Now()
+	// An archive that a detection has stopped needs no more scanning: the bundle is counted, unscanned.
+	if agg, ok, aerr := w.Queue.Aggregate(sctx, rec.Parent); aerr == nil && ok && agg.Stop {
+		w.endBundle(rec, hold, queue.BundleResult{Outcome: queue.OutcomeSkipped}, t0)
+		return
+	}
 	body, err := w.Spool.Get(sctx, itemName(rec))
 	js.scanning.Store(true) // opened, or not: from here a stopping worker lets it carry on or hands it back at its grace
 	if err == nil {
 		// The item is scanned as it streams in, with no file between. Its SHA-256 is taken on the stream and what the scan found is held
-		// until the item has ended, so that bytes that do not match what the unpacker wrote are never reported: the bundle fails,
+		// until the item has ended, so that bytes that do not match what the walking worker wrote are never reported: the bundle fails,
 		// with nothing from them. A mismatch discards everything found in those bytes.
 		bstream := &bundleStream{r: io.LimitReader(body, w.Cfg.MaxTotalBytes+1), h: sha256.New()}
 		var serr error
@@ -127,7 +112,7 @@ func (w *Worker) runBundle(js *jobState, sctx context.Context, rec queue.Job, ho
 			reason = "spool"
 		}
 		w.Metrics.BundlesTotal.WithLabelValues(reason).Inc()
-		w.log(slog.LevelWarn, "bundle.fetch_failed", "job_key", string(rec.Key), "seq", rec.Seq, "err", errText(err))
+		w.log(slog.LevelWarn, "bundle.fetch_failed", "job", string(rec.Parent), "bundle", rec.Seq, "reason", reason, "err", errText(err))
 		return
 	}
 	if sctx.Err() != nil {
@@ -141,12 +126,14 @@ func (w *Worker) runBundle(js *jobState, sctx context.Context, rec queue.Job, ho
 			return // the lease was lost
 		}
 	}
-	res.SigVersion = w.signatureVersion()
-	var agg queue.Aggregate
+	w.endBundle(rec, hold, res, t0)
+}
+
+// endBundle reports a bundle's result to its archive's aggregate, which queues the archive to be finished if this was the last
+// piece of work.
+func (w *Worker) endBundle(rec queue.Job, hold queue.Hold, res queue.BundleResult, t0 time.Time) {
 	held, herr := w.holdCall(w.bg, func(ctx context.Context) (bool, error) {
-		a, ok, err := w.Queue.BundleDone(ctx, hold, rec.Key, res)
-		agg = a
-		return ok, err
+		return w.Queue.BundleDone(ctx, hold, rec.Key, res)
 	})
 	if herr != nil || !held {
 		if herr == nil {
@@ -161,6 +148,6 @@ func (w *Worker) runBundle(js *jobState, sctx context.Context, rec queue.Job, ho
 	} else if res.Outcome == queue.OutcomeFailed {
 		level = slog.LevelError
 	}
-	w.log(level, "bundle.finished", "job", string(rec.Parent), "seq", rec.Seq, "outcome", string(res.Outcome),
-		"entry", res.Entry, "signature", res.Name, "attempts", rec.Attempts, "total_ms", time.Since(t0).Milliseconds(), "stopped", agg.Stop)
+	w.log(level, "bundle.finished", "job", string(rec.Parent), "bundle", rec.Seq, "outcome", string(res.Outcome),
+		"entry", res.Entry, "signature", res.Name, "attempts", rec.Attempts, "ms", time.Since(t0).Milliseconds())
 }

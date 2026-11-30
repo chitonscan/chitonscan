@@ -18,9 +18,6 @@ import (
 const (
 	RoleIngress = "ingress"
 	RoleWorker  = "worker"
-	// RoleUnpacker reads archives that workers hand over and writes their entries to the spool, where any worker scans them.
-	// It has no engine and no scratch disk.
-	RoleUnpacker = "unpacker"
 )
 
 // Policies and modes.
@@ -155,12 +152,12 @@ type Worker struct {
 	ScanMode     string
 	WorkDir      string
 	EngineTmpDir string
-	// Spool is how to reach the spool, in the implementation's own form; empty turns unpacking off and a worker scans an archive's
-	// entries itself. SpoolCredentialsFile holds the credentials for it, and SpoolLimit (an unpacker's) is the most the service
-	// may hold in it.
+	// Spool is how to reach the spool, in the implementation's own form; empty turns fan-out off and a worker scans an archive's
+	// entries itself. SpoolCredentialsFile holds the credentials for it, and FanoutMax is the most archives fanned out at once
+	// across the service.
 	Spool                string
 	SpoolCredentialsFile string
-	SpoolLimit           int64
+	FanoutMax            int
 	// ScratchLimit caps the scratch ledger below the volume's size; 0 means the volume's size.
 	ScratchLimit int64
 	// ScratchFloor is the real free space under which the worker is scratch-low.
@@ -171,7 +168,6 @@ type Worker struct {
 	BundleBytes   int64         // a bundle is closed at this size
 	BundleEntries int           // ... or at this many entries
 	BundleTimeout time.Duration // a bundle job's deadline, from its take
-	UnpackGrace   time.Duration // how long a stopping worker lets an unpacker finish its archive
 	Lease         time.Duration
 	ReapInterval  time.Duration
 	MaxAttempts   int
@@ -410,7 +406,7 @@ func (l *loader) valkey(prefix, defUser string, required bool) Valkey {
 func Load(get func(string) string) (*Config, error) {
 	l := &loader{get: get}
 	c := &Config{
-		Role:     l.oneOf("CHITOND_ROLE", "", RoleIngress, RoleWorker, RoleUnpacker),
+		Role:     l.oneOf("CHITOND_ROLE", "", RoleIngress, RoleWorker),
 		Listen:   l.str("CHITOND_LISTEN", ":8080"),
 		LogLevel: l.oneOf("CHITOND_LOG_LEVEL", "info", "debug", "info", "warn", "error"),
 	}
@@ -427,11 +423,6 @@ func Load(get func(string) string) (*Config, error) {
 		c.Ingress = l.ingress(c)
 	case RoleWorker:
 		c.Worker = l.worker()
-	case RoleUnpacker:
-		// An unpacker reads the settings of a worker that it uses (fetching, archives, chunks, the verdict cache),
-		// and the spool's, and has no engine and no scratch volume: the settings it does not use are read and ignored.
-		c.Worker = l.worker()
-		c.Worker.SpoolLimit = l.size("CHITOND_SPOOL_LIMIT", 0)
 	}
 	if l.err != nil {
 		return nil, l.err
@@ -559,6 +550,7 @@ func (l *loader) worker() Worker {
 		EngineTmpDir:         l.get("CHITOND_ENGINE_TMP_DIR"),
 		Spool:                l.get("CHITOND_SPOOL"),
 		SpoolCredentialsFile: l.get("CHITOND_SPOOL_CREDENTIALS_FILE"),
+		FanoutMax:            l.integer("CHITOND_FANOUT_MAX", 4),
 		ScratchLimit:         l.size("CHITOND_SCRATCH_LIMIT", 0),
 		ScratchFloor:         l.size("CHITOND_SCRATCH_FLOOR", 1<<30),
 
@@ -567,7 +559,6 @@ func (l *loader) worker() Worker {
 		BundleBytes:   l.size("CHITOND_BUNDLE_BYTES", 256<<20),
 		BundleEntries: l.integer("CHITOND_BUNDLE_ENTRIES", 2000),
 		BundleTimeout: l.duration("CHITOND_BUNDLE_TIMEOUT", 30*time.Minute),
-		UnpackGrace:   l.duration("CHITOND_UNPACK_GRACE", 2*time.Hour),
 		Lease:         l.duration("CHITOND_LEASE", 90*time.Second),
 		ReapInterval:  l.duration("CHITOND_REAP_INTERVAL", 15*time.Second),
 		MaxAttempts:   l.integer("CHITOND_MAX_ATTEMPTS", 3),
@@ -639,9 +630,6 @@ func (c *Config) validate() error {
 	}
 	if c.Role == RoleWorker {
 		rules = append(rules, workerRules...)
-	}
-	if c.Role == RoleUnpacker {
-		rules = append(rules, unpackerRules...)
 	}
 	for _, r := range rules {
 		if msg := r.check(c); msg != "" {

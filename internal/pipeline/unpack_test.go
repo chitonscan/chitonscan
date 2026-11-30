@@ -2,12 +2,13 @@ package pipeline
 
 import (
 	"archive/tar"
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -15,16 +16,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/spool"
 )
 
-// loopQueue stands in for the queue and the workers: a bundle that an unpacker queues is checked against the item in the spool, then
-// scanned by a goroutine with the pipeline's own ScanBundle, streaming the item from the spool, and its result goes into an aggregate
-// that merges as the queue's bundledone does. It also keeps the spool ledger.
+// loopQueue stands in for the queue and the workers: a bundle that the walk queues is checked against the item in the spool, then
+// scanned by a goroutine with the pipeline's own ScanBundle, streaming the item from the spool, and its result goes into an
+// aggregate that merges as the queue's bundledone does.
 type loopQueue struct {
 	t     *testing.T
 	scan  *Pipeline
@@ -32,33 +32,29 @@ type loopQueue struct {
 	mu    sync.Mutex
 	wg    sync.WaitGroup
 
+	busy      bool // Fanout answers that no place is free
 	agg       queue.Aggregate
 	sums      map[int]string // the SHA-256 of each bundle, as it was queued
 	forms     map[int]string
-	done      map[int]bool
 	published []int
-	held      bool // the archive is no longer held: State says so
-	delay     time.Duration
-
-	limit    int64
-	reserved map[queue.JobKey]int64
-	grows    int
+	walked    int
+	// onAdmit, when set, is called after each bundle is queued, with its number.
+	onAdmit func(n int)
 }
 
-var _ UnpackQueue = (*loopQueue)(nil)
+var _ FanQueue = (*loopQueue)(nil)
 
 func newLoopQueue(t *testing.T, scan *Pipeline, store *spool.Memory) *loopQueue {
-	return &loopQueue{t: t, scan: scan, store: store, sums: map[int]string{}, forms: map[int]string{}, done: map[int]bool{},
-		limit: 1 << 40, reserved: map[queue.JobKey]int64{}}
+	return &loopQueue{t: t, scan: scan, store: store, sums: map[int]string{}, forms: map[int]string{}}
 }
 
 var rank = map[queue.Outcome]int{queue.OutcomeInfected: 5, queue.OutcomeRejected: 4, queue.OutcomeFailed: 3, queue.OutcomeLimit: 2, queue.OutcomeClean: 1}
 
-// merge is the queue's rule: the better rank wins, the lower entry number on a tie.
-func (q *loopQueue) merge(r queue.BundleResult) {
+// merge is the queue's rule: the better rank wins, the lower entry number on a tie; a detection or a rejection stops the archive.
+func (q *loopQueue) merge(r queue.BundleResult, seq int64) {
 	b := q.agg.First
 	if b.Outcome == "" || rank[r.Outcome] > rank[b.Outcome] || (rank[r.Outcome] == rank[b.Outcome] && r.Outcome != queue.OutcomeClean && r.Entry < b.Entry) {
-		q.agg.First = queue.Best{Outcome: r.Outcome, Entry: r.Entry, Name: r.Name}
+		q.agg.First = queue.Best{Outcome: r.Outcome, Entry: r.Entry, Seq: seq, Name: r.Name}
 	}
 	for _, p := range r.NotOpened {
 		found := false
@@ -69,27 +65,44 @@ func (q *loopQueue) merge(r queue.BundleResult) {
 			q.agg.NotOpened = append(q.agg.NotOpened, p)
 		}
 	}
-	if r.Outcome == queue.OutcomeInfected || r.Outcome == queue.OutcomeRejected || r.Outcome == queue.OutcomeLimit {
+	if r.Outcome == queue.OutcomeInfected || r.Outcome == queue.OutcomeRejected {
 		q.agg.Stop = true
 	}
 }
 
-func (q *loopQueue) AdmitBundle(ctx context.Context, h queue.Hold, parent queue.JobKey, n int, sum, form string, _ int64, _ time.Duration) (queue.Aggregate, bool, bool, error) {
-	// What a worker would be given: the item, whose digest is the one sent, which for a tar has members named e<number> and nothing else.
-	name := fmt.Sprintf("%s/%d/%d", parent, h.Epoch, n)
+func (q *loopQueue) Fanout(_ context.Context, _ queue.Hold, _ queue.JobKey, _ int, afresh bool) (queue.FanStart, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.busy {
+		return queue.FanStart{Status: queue.FanBusy}, nil
+	}
+	if q.agg.Gen == 0 || afresh {
+		q.agg = queue.Aggregate{Gen: q.agg.Gen + 1}
+		return queue.FanStart{Status: queue.FanFresh, Agg: q.agg}, nil
+	}
+	return queue.FanStart{Status: queue.FanResume, Agg: q.agg}, nil
+}
+
+func (q *loopQueue) AdmitBundle(ctx context.Context, _ queue.Hold, parent queue.JobKey, gen int64, n int, form, sum string, at int64, atSum string) (bool, error) {
+	// What a worker would be given: the item, whose digest is the one sent, which for a tar has members named e<number> and nothing
+	// else, and the paths beside it.
+	name := fmt.Sprintf("%s/%d/%d", parent, gen, n)
 	if form == FormChunk {
 		name += ".c"
 	}
 	data, ok := q.store.Bytes(name)
 	if !ok {
 		q.t.Errorf("bundle %d: no item %s in the spool when it was queued", n, name)
-		return queue.Aggregate{}, false, false, errors.New("no item")
+		return false, errors.New("no item")
+	}
+	if _, ok := q.store.Bytes(fmt.Sprintf("%s/%d/%d.p", parent, gen, n)); !ok {
+		q.t.Errorf("bundle %d: no paths beside it", n)
 	}
 	if d := sha256.Sum256(data); hex.EncodeToString(d[:]) != sum {
 		q.t.Errorf("bundle %d: the digest sent is not the item's", n)
 	}
 	if form == FormTar {
-		tr := tar.NewReader(strings.NewReader(string(data)))
+		tr := tar.NewReader(bytes.NewReader(data))
 		for {
 			hdr, err := tr.Next()
 			if err != nil {
@@ -101,104 +114,67 @@ func (q *loopQueue) AdmitBundle(ctx context.Context, h queue.Hold, parent queue.
 		}
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.agg.Stop || q.held {
-		return q.agg, false, false, nil
+	if gen != q.agg.Gen || q.agg.Stop {
+		q.mu.Unlock()
+		return false, nil
+	}
+	if int64(n) < q.agg.Queued {
+		q.mu.Unlock()
+		return true, nil
+	}
+	if int64(n) != q.agg.Queued {
+		q.mu.Unlock()
+		q.t.Errorf("bundle %d queued after %d", n, q.agg.Queued)
+		return false, errors.New("out of order")
 	}
 	q.agg.Queued++
+	q.agg.ResumeAt, q.agg.ResumeSHA = at, atSum
 	q.sums[n], q.forms[n] = sum, form
 	q.published = append(q.published, n)
 	q.wg.Add(1)
+	q.mu.Unlock()
 	go func() {
 		defer q.wg.Done()
-		time.Sleep(q.delay)
 		var res queue.BundleResult
-		rc, err := q.store.Get(ctx, name)
+		rc, err := q.store.Get(context.Background(), name)
 		if err != nil {
-			res = queue.BundleResult{Outcome: queue.OutcomeFailed, Name: "bundle gone"} // the archive ended and took its items away
+			res = queue.BundleResult{Outcome: queue.OutcomeFailed, Name: "bundle gone"}
 		} else {
-			res, _ = q.scan.ScanBundle(ctx, rc, form, n)
+			res, _ = q.scan.ScanBundle(context.Background(), rc, form, n)
 			_ = rc.Close()
 		}
 		q.mu.Lock()
 		defer q.mu.Unlock()
+		if gen != q.agg.Gen {
+			return // a bundle of an earlier generation
+		}
 		q.agg.Done++
-		q.merge(res)
-		q.done[n] = true
+		q.merge(res, int64(n))
 	}()
-	return q.agg, false, true, nil
+	if q.onAdmit != nil {
+		q.onAdmit(n)
+	}
+	return true, nil
+}
+
+func (q *loopQueue) Walked(_ context.Context, _ queue.Hold, _ queue.JobKey, gen int64, sha string, size int64, own *queue.BundleResult) (queue.WalkedStatus, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if gen != q.agg.Gen {
+		return queue.WalkedNotHeld, nil
+	}
+	if own != nil {
+		q.merge(*own, -1)
+	}
+	q.agg.Walked, q.agg.SHA, q.agg.Size = true, sha, size
+	q.walked++
+	if q.agg.Done == q.agg.Queued {
+		return queue.WalkedFinish, nil
+	}
+	return queue.WalkedFanned, nil
 }
 
 var memberName = regexp.MustCompile(`^e[0-9]+$`)
-
-func (q *loopQueue) UnpackState(_ context.Context, _ queue.Hold, _ queue.JobKey, walked, stop bool, own *queue.BundleResult) (queue.Aggregate, bool, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.held {
-		return queue.Aggregate{}, false, nil
-	}
-	q.agg.Walked = q.agg.Walked || walked
-	q.agg.Stop = q.agg.Stop || stop
-	if own != nil {
-		q.merge(*own)
-	}
-	return q.agg, true, nil
-}
-
-func (q *loopQueue) Present(_ context.Context, keys []queue.JobKey) ([]bool, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	out := make([]bool, len(keys))
-	for i, k := range keys {
-		var n int
-		_, _ = fmt.Sscanf(string(k)[strings.LastIndex(string(k), ".")+1:], "%d", &n)
-		out[i] = !q.done[n]
-	}
-	return out, nil
-}
-
-func (q *loopQueue) use() int64 {
-	var n int64
-	for _, v := range q.reserved {
-		n += v
-	}
-	return n
-}
-
-func (q *loopQueue) SpoolReserve(_ context.Context, _ queue.Hold, k queue.JobKey, b int64) (bool, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.use()-q.reserved[k]+b > q.limit {
-		return false, nil
-	}
-	q.reserved[k] = b
-	return true, nil
-}
-
-func (q *loopQueue) SpoolGrow(_ context.Context, _ queue.Hold, k queue.JobKey, b int64) (bool, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.use()+b > q.limit {
-		return false, nil
-	}
-	q.reserved[k] += b
-	q.grows++
-	return true, nil
-}
-
-func (q *loopQueue) SpoolShrink(_ context.Context, _ queue.Hold, k queue.JobKey, b, minimum int64) (bool, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.reserved[k] = max(q.reserved[k]-b, minimum)
-	return true, nil
-}
-
-func (q *loopQueue) SpoolFree(_ context.Context, _ *queue.Hold, k queue.JobKey) (bool, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	delete(q.reserved, k)
-	return true, nil
-}
 
 func (q *loopQueue) count() int {
 	q.mu.Lock()
@@ -206,47 +182,59 @@ func (q *loopQueue) count() int {
 	return len(q.published)
 }
 
-// unpackFixture is a fixture whose archives are handed to an unpacker: f.up has no engine and writes to the spool, and the queue
-// scans each bundle with f.p.
-func unpackFixture(t *testing.T, mod func(*config.Worker)) (*fixture, *loopQueue) {
+func (q *loopQueue) aggregate() queue.Aggregate {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.agg
+}
+
+// fanFixture is a fixture whose archives above the largest file are fanned out: the pipeline has a spool and a queue that scans each
+// bundle with the same pipeline.
+func fanFixture(t *testing.T, mod func(*config.Worker)) (*fixture, *loopQueue) {
 	f := archiveFixture(t, func(c *config.Worker) {
 		c.BundleBytes, c.BundleEntries = 4<<10, 3
 		c.ArchiveEntries, c.ArchiveSize = 10000, 64<<20
+		c.FanoutMax = 4
 		if mod != nil {
 			mod(c)
 		}
 	})
 	store := spool.NewMemory()
 	q := newLoopQueue(t, f.p, store)
-	f.up = &Pipeline{Cfg: f.p.Cfg, Fetcher: f.p.Fetcher, Metrics: f.p.Metrics, Now: f.p.Now, Sleep: f.p.Sleep, Cache: f.p.Cache,
-		Spool: store, UQ: q}
+	f.p.Spool, f.p.FQ = store, q
 	return f, q
 }
 
-// unpackJob hands an archive to the unpacker, as a worker would, and returns its result.
-func (f *fixture) unpackJob(path string, data []byte, q *loopQueue) Result {
+func (f *fixture) fanJobOf(path string) Job {
+	return Job{Key: "k1", ArtefactURL: f.srv.URL + path + "?token=secret-token", Name: "lodash", Version: "4.17.20",
+		UseCache: true, Fan: true, Hold: queue.Hold{Worker: "w1", Epoch: 1}}
+}
+
+// fanJob runs an archive as a worker would: the walk fans it out and lets it go, the bundles are scanned, and then the archive is
+// finished from its aggregate, and its items deleted. data is served at path, unless it is nil and path is served already.
+func (f *fixture) fanJob(path string, data []byte, q *loopQueue) Result {
 	f.t.Helper()
-	f.serveSized(path, data)
-	f.up.Cache = f.p.Cache
-	res, err := f.up.RunUnpack(context.Background(), Job{Key: "k1", ArtefactURL: f.srv.URL + path + "?token=secret-token", Name: "lodash", Version: "4.17.20",
-		UseCache: true, Hold: queue.Hold{Worker: "u1", Epoch: 1}})
-	if err != nil {
-		f.t.Fatalf("RunUnpack: %v", err)
+	if data != nil {
+		f.serveSized(path, data)
 	}
+	job := f.fanJobOf(path)
+	if _, err := f.p.Run(context.Background(), job); !errors.Is(err, ErrFanned) {
+		f.t.Fatalf("Run = %v, want the archive fanned out", err)
+	}
+	return f.finish(job, q)
+}
+
+func (f *fixture) finish(job Job, q *loopQueue) Result {
+	f.t.Helper()
 	q.wg.Wait()
-	// Nothing is left in the spool, and nothing is reserved: whatever the end, the archive's items go and its reservation is given back.
 	st := q.store
-	if names := st.Names(); len(names) != 0 {
-		f.t.Errorf("items left in the spool: %v", names)
-	}
 	if st.Writes() != 0 {
 		f.t.Errorf("%d writes left open", st.Writes())
 	}
-	q.mu.Lock()
-	left := q.use()
-	q.mu.Unlock()
-	if left != 0 {
-		f.t.Errorf("%d bytes still reserved", left)
+	res := f.p.Finish(context.Background(), job, q.aggregate())
+	f.p.DeleteItems(context.Background(), job.Key)
+	if names := st.Names(); len(names) != 0 {
+		f.t.Errorf("items left in the spool: %v", names)
 	}
 	return res
 }
@@ -259,22 +247,22 @@ func smallEntries(t *testing.T, n, size int, extra ...ent) []byte {
 	return tarOf(t, append(es, extra...)...)
 }
 
-// FR-9: the entries go to bundles, any worker scans them, and the result names the entry's path, which the unpacker kept: no path was
-// in a bundle.
-func TestUnpackFindsAnEntryByNumber(t *testing.T) {
-	f, q := unpackFixture(t, nil)
+// FR-9: the entries go to bundles, any worker scans them, and the result names the entry's path, which the walk wrote beside the
+// bundle: no path was in a bundle.
+func TestFanoutFindsAnEntryByNumber(t *testing.T) {
+	f, q := fanFixture(t, nil)
 	data := smallEntries(t, 20, 3<<10, ent{name: "lib/payload.bin", data: marker()})
-	res := f.unpackJob("/u", gz(data), q)
+	res := f.fanJob("/u", gz(data), q)
 	wantInfected(t, res, "lodash!lib/payload.bin")
 	if n := q.count(); n < 2 {
 		t.Fatalf("one bundle for twenty entries and a bundle entry limit of three: %d", n)
 	}
 }
 
-func TestUnpackCleanIsCacheable(t *testing.T) {
-	f, q := unpackFixture(t, nil)
+func TestFanoutCleanIsCacheable(t *testing.T) {
+	f, q := fanFixture(t, nil)
 	data := gz(smallEntries(t, 12, 3<<10))
-	res := f.unpackJob("/c", data, q)
+	res := f.fanJob("/c", data, q)
 	if res.Outcome != Clean || res.Mode != ModeArchive || !strings.Contains(res.Body, `"findings":[]`) {
 		t.Fatalf("%s %s %s", res.Outcome, res.Mode, res.Body)
 	}
@@ -285,10 +273,10 @@ func TestUnpackCleanIsCacheable(t *testing.T) {
 }
 
 // An entry larger than a bundle is a bundle of its own.
-func TestUnpackBigEntryIsABundleOfItsOwn(t *testing.T) {
-	f, q := unpackFixture(t, nil)
+func TestFanoutBigEntryIsABundleOfItsOwn(t *testing.T) {
+	f, q := fanFixture(t, func(c *config.Worker) { c.MaxFileBytes = 4 << 10 })
 	data := tarOf(t, ent{name: "a", data: filler(1 << 10)}, ent{name: "big.bin", data: filler(3<<10 + 512)}, ent{name: "b", data: filler(1 << 10)})
-	res := f.unpackJob("/b", data, q)
+	res := f.fanJob("/b", data, q)
 	if res.Outcome != Clean {
 		t.Fatalf("%s %s", res.Outcome, res.Body)
 	}
@@ -299,11 +287,11 @@ func TestUnpackBigEntryIsABundleOfItsOwn(t *testing.T) {
 
 // An entry above the whole-entry limit is written as chunks, which the workers scan, and a detection in one names the entry's path;
 // the chunks overlap, so a signature that crosses a boundary is whole in one of them.
-func TestUnpackWritesAnEntryTooLargeAsChunks(t *testing.T) {
-	f, q := unpackFixture(t, nil)
+func TestFanoutWritesAnEntryTooLargeAsChunks(t *testing.T) {
+	f, q := fanFixture(t, nil)
 	big := filler(20 << 10)
-	copy(big[10<<10:], clamdMarker())
-	res := f.unpackJob("/o", tarOf(t, ent{name: "small", data: filler(1 << 10)}, ent{name: "huge.bin", data: big}), q)
+	copy(big[10<<10:], marker())
+	res := f.fanJob("/o", tarOf(t, ent{name: "small", data: filler(1 << 10)}, ent{name: "huge.bin", data: big}), q)
 	wantInfected(t, res, "lodash!huge.bin")
 	q.mu.Lock()
 	chunks := 0
@@ -317,17 +305,17 @@ func TestUnpackWritesAnEntryTooLargeAsChunks(t *testing.T) {
 		t.Fatalf("chunks = %d", chunks)
 	}
 
-	// A marker across a chunk boundary: with stride W = 2048 and overlap O = 256, chunk 1 starts at 2048 and holds 2048-... of the
-	// marker's first bytes in chunk 0's tail too.
-	f3, q3 := unpackFixture(t, nil)
+	// A marker across a chunk boundary: with stride W = 2048 and overlap O = 256, it straddles the end of chunk 0 (bytes 0 to 2304)
+	// and the start of chunk 1 (from 2048).
+	f3, q3 := fanFixture(t, nil)
 	across := filler(20 << 10)
-	m := clamdMarker()
-	copy(across[2048+256-len(m)/2:], m) // straddles the end of chunk 0 (bytes 0 to 2304) and the start of chunk 1 (from 2048)
-	res = f3.unpackJob("/x", tarOf(t, ent{name: "huge.bin", data: across}), q3)
+	m := marker()
+	copy(across[2048+256-len(m)/2:], m)
+	res = f3.fanJob("/x", tarOf(t, ent{name: "huge.bin", data: across}), q3)
 	wantInfected(t, res, "lodash!huge.bin")
 
-	f2, q2 := unpackFixture(t, nil)
-	res = f2.unpackJob("/oc", tarOf(t, ent{name: "huge.bin", data: filler(20 << 10)}), q2)
+	f2, q2 := fanFixture(t, nil)
+	res = f2.fanJob("/oc", tarOf(t, ent{name: "huge.bin", data: filler(20 << 10)}), q2)
 	if res.Outcome != Clean || strings.Contains(res.Body, "ChitonScan.") {
 		t.Fatalf("%s %s", res.Outcome, res.Body)
 	}
@@ -337,9 +325,9 @@ func TestUnpackWritesAnEntryTooLargeAsChunks(t *testing.T) {
 }
 
 // A gzip's content has no declared size: it is written as chunks, and an entry that ends within one chunk is one chunk.
-func TestUnpackEntryOfUnknownSizeIsChunks(t *testing.T) {
-	f, q := unpackFixture(t, nil)
-	res := f.unpackJob("/g", gz(filler(9<<10)), q)
+func TestFanoutEntryOfUnknownSizeIsChunks(t *testing.T) {
+	f, q := fanFixture(t, nil)
+	res := f.fanJob("/g", gz(filler(9<<10)), q)
 	if res.Outcome != Clean {
 		t.Fatalf("%s %s", res.Outcome, res.Body)
 	}
@@ -356,85 +344,162 @@ func TestUnpackEntryOfUnknownSizeIsChunks(t *testing.T) {
 }
 
 // A budget ends the walk as a limit, whatever the bundles say.
-func TestUnpackBudget(t *testing.T) {
-	f, q := unpackFixture(t, func(c *config.Worker) { c.ArchiveEntries = 5 })
-	res := f.unpackJob("/e", smallEntries(t, 20, 1<<10), q)
+func TestFanoutBudget(t *testing.T) {
+	f, q := fanFixture(t, func(c *config.Worker) { c.ArchiveEntries = 5 })
+	res := f.fanJob("/e", smallEntries(t, 20, 1<<10), q)
 	wantLimit(t, res, limEntries)
 }
 
-// The ledger: an archive reserves at least 2L + 1 MiB up front, and what a staged copy takes as well; an archive the ledger cannot
-// cover yet is put back before anything is downloaded.
-func TestUnpackReservesAtTheStartAndIsDeferredWhenThereIsNoRoom(t *testing.T) {
-	f, q := unpackFixture(t, nil)
+// With every place taken, an archive is deferred at its response headers, having downloaded nothing more and written nothing.
+func TestFanoutBusyDefers(t *testing.T) {
+	f, q := fanFixture(t, nil)
+	q.busy = true
 	data := gz(smallEntries(t, 12, 3<<10))
-	var bodyRead atomic.Int32
+	var bodies atomic.Int32
 	f.mux.HandleFunc("/c", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		w.WriteHeader(200)
 		_, _ = w.Write(data[:600]) // the headers and the first bytes, which a sniff needs: the rest is never read
 		w.(http.Flusher).Flush()
-		bodyRead.Add(1)
+		bodies.Add(1)
 	})
-	q.limit = f.p.Cfg.SpoolMin() - 1
-	_, err := f.up.RunUnpack(context.Background(), Job{Key: "k1", ArtefactURL: f.srv.URL + "/c", Name: "lodash", Hold: queue.Hold{Worker: "u1", Epoch: 1}})
-	if !errors.Is(err, ErrSpoolBusy) {
-		t.Fatalf("err = %v, want the spool has no room yet", err)
+	if _, err := f.p.Run(context.Background(), f.fanJobOf("/c")); !errors.Is(err, ErrSpoolBusy) {
+		t.Fatalf("err = %v, want no place yet", err)
 	}
-	if len(q.store.Names()) != 0 || q.use() != 0 {
+	if len(q.store.Names()) != 0 || q.count() != 0 {
 		t.Fatal("a deferred archive left something behind")
 	}
-	// With room it goes.
-	q.limit = 1 << 40
-	if res := f.unpackJob("/c2", data, q); res.Outcome != Clean {
+	// A place is free: it goes.
+	q.busy = false
+	if res := f.fanJob("/c2", data, q); res.Outcome != Clean {
 		t.Fatalf("%s %s", res.Outcome, res.Body)
 	}
 }
 
-// With no ledger room beyond the minimum the walk waits for bundles to be scanned, takes the room again, and finishes; the items it
-// has written never exceed what it reserved.
-func TestUnpackWaitsForRoomAndFinishes(t *testing.T) {
-	f, q := unpackFixture(t, nil)
-	data := gz(smallEntries(t, 400, 3<<10)) // 1.2 MB of entries, over the 1 MiB minimum
-	q.delay = 5 * time.Millisecond
-	q.limit = f.p.Cfg.SpoolMin()
-	res := f.unpackJob("/s", data, q)
-	if res.Outcome != Clean {
-		t.Fatalf("%s %s", res.Outcome, res.Body)
-	}
-	if n := q.count(); n < 100 {
-		t.Fatalf("bundles = %d", n)
-	}
-}
-
-// Cancelling the job aborts the write in progress and removes every item, and frees the reservation (the helper checks).
-func TestUnpackCancelLeavesNothing(t *testing.T) {
-	f, q := unpackFixture(t, nil)
-	q.delay = time.Hour
-	q.limit = f.p.Cfg.SpoolMin()
-	data := gz(smallEntries(t, 400, 3<<10))
+// A stop part way leaves no write open, and the bundles queued so far stand, with their items, for the next walk to resume from.
+func TestFanoutStopLeavesTheBundles(t *testing.T) {
+	f, q := fanFixture(t, nil)
+	data := gz(smallEntries(t, 40, 3<<10))
 	f.serveSized("/k", data)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	errStop := errors.New("shutdown")
-	go func() { time.Sleep(300 * time.Millisecond); cancel(errStop) }()
-	_, err := f.up.RunUnpack(ctx, Job{Key: "k1", ArtefactURL: f.srv.URL + "/k", Name: "n", Hold: queue.Hold{Worker: "u1", Epoch: 1}})
-	if !errors.Is(err, errStop) {
+	q.onAdmit = func(n int) {
+		if n == 3 {
+			cancel(errStop)
+		}
+	}
+	if _, err := f.p.Run(ctx, f.fanJobOf("/k")); !errors.Is(err, errStop) {
 		t.Fatalf("err = %v", err)
 	}
-	if names := q.store.Names(); len(names) != 0 {
-		t.Fatalf("items left: %v", names)
+	q.wg.Wait()
+	if q.store.Writes() != 0 {
+		t.Fatalf("%d writes left open", q.store.Writes())
 	}
-	if q.store.Writes() != 0 || q.use() != 0 {
-		t.Fatalf("writes %d, reserved %d", q.store.Writes(), q.use())
+	if a := q.aggregate(); a.Queued != 4 || a.Walked {
+		t.Fatalf("aggregate = %+v", a)
+	}
+	if len(q.store.Names()) < 8 {
+		t.Fatalf("the queued bundles' items went: %v", q.store.Names())
 	}
 }
 
-// The same archive makes the same bundles, byte for byte, so that a later attempt can tell what an earlier one scanned.
-func TestUnpackBundlesAreDeterministic(t *testing.T) {
+// A walk taken over from a lost one reads the archive again, forms the same bundles, writes and queues none of those already
+// queued, checks the archive up to where the lost walk stopped, and goes on from there.
+func TestFanoutResumes(t *testing.T) {
+	f, q := fanFixture(t, nil)
+	data := gz(smallEntries(t, 40, 3<<10, ent{name: "lib/payload.bin", data: marker()}))
+	f.serveSized("/r", data)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	q.onAdmit = func(n int) {
+		if n == 4 {
+			cancel(errors.New("lost"))
+		}
+	}
+	if _, err := f.p.Run(ctx, f.fanJobOf("/r")); err == nil || errors.Is(err, ErrFanned) {
+		t.Fatalf("err = %v", err)
+	}
+	q.wg.Wait()
+	first := q.aggregate()
+	if first.Queued != 5 {
+		t.Fatalf("queued before the loss = %d", first.Queued)
+	}
+	var puts atomic.Int32
+	var rewritten atomic.Int32
+	q.store.Fail = func(op, name string) error {
+		if op == "put" {
+			puts.Add(1)
+			for n := 0; n < 5; n++ {
+				if name == fmt.Sprintf("k1/%d/%d", first.Gen, n) {
+					rewritten.Add(1)
+				}
+			}
+		}
+		return nil
+	}
+	q.onAdmit = nil
+	job := f.fanJobOf("/r")
+	job.Hold.Epoch = 2
+	if _, err := f.p.Run(context.Background(), job); !errors.Is(err, ErrFanned) {
+		t.Fatalf("resumed Run = %v", err)
+	}
+	if rewritten.Load() != 0 || puts.Load() == 0 {
+		t.Fatalf("a resumed walk wrote %d items again, and %d in all", rewritten.Load(), puts.Load())
+	}
+	q.mu.Lock()
+	gen := q.agg.Gen
+	q.mu.Unlock()
+	if gen != first.Gen {
+		t.Fatalf("a resumed walk started a new generation")
+	}
+	q.wg.Wait()
+	q.store.Fail = nil
+	wantInfected(t, f.finish(job, q), "lodash!lib/payload.bin")
+}
+
+// A walk taken over from a lost one that finds the archive different up to where the lost one stopped starts afresh: a new
+// generation, the old items deleted, and the archive handed back, since what it read has gone by.
+func TestFanoutResumeOfAChangedArchiveStartsAfresh(t *testing.T) {
+	f, q := fanFixture(t, nil)
+	var serve atomic.Value
+	serve.Store(gz(smallEntries(t, 40, 3<<10)))
+	f.mux.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		b := serve.Load().([]byte)
+		w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+		_, _ = w.Write(b)
+	})
+	ctx, cancel := context.WithCancelCause(context.Background())
+	q.onAdmit = func(n int) {
+		if n == 2 {
+			cancel(errors.New("lost"))
+		}
+	}
+	_, _ = f.p.Run(ctx, f.fanJobOf("/a"))
+	q.wg.Wait()
+	q.onAdmit = nil
+	old := q.aggregate()
+	serve.Store(gz(smallEntries(t, 40, 3<<10))) // the same shape, other bytes
+	if _, err := f.p.Run(context.Background(), f.fanJobOf("/a")); !errors.Is(err, ErrStreamBroke) {
+		t.Fatalf("err = %v, want the archive handed back", err)
+	}
+	if a := q.aggregate(); a.Gen != old.Gen+1 || a.Queued != 0 {
+		t.Fatalf("aggregate = %+v, want a new generation", a)
+	}
+	if names := q.store.Names(); len(names) != 0 {
+		t.Fatalf("items of the old generation left: %v", names)
+	}
+	// The next walk is a fresh one, and goes to the end.
+	if res := f.fanJob("/a", nil, q); res.Outcome != Clean {
+		t.Fatalf("%s %s", res.Outcome, res.Body)
+	}
+}
+
+// The same archive makes the same bundles, byte for byte.
+func TestFanoutBundlesAreDeterministic(t *testing.T) {
 	data := gz(smallEntries(t, 20, 3<<10))
 	var first map[int]string
 	for i := 0; i < 2; i++ {
-		f, q := unpackFixture(t, nil)
-		f.unpackJob("/d", data, q)
+		f, q := fanFixture(t, nil)
+		f.fanJob("/d", data, q)
 		if i == 0 {
 			first = q.sums
 			continue
@@ -450,52 +515,64 @@ func TestUnpackBundlesAreDeterministic(t *testing.T) {
 	}
 }
 
-// A zip is staged in the spool as one item, read back by ranges, and kept until the archive ends; it has its digest.
-func TestUnpackStagesAZip(t *testing.T) {
-	f, q := unpackFixture(t, nil)
+// A zip is staged on the scratch volume, not in the spool, and walked from there; it has its digest.
+func TestFanoutStagesAZip(t *testing.T) {
+	f, q := fanFixture(t, nil)
 	data := zipOf(t, ent{name: "x.bin", data: filler(20 << 10)}, ent{name: "lib/payload.bin", data: marker()})
-	var staged int
-	f.up.Spool.(*spool.Memory).Fail = func(op, name string) error {
-		if op == "commit" && strings.HasSuffix(name, "/a") {
-			staged++
-		}
-		return nil
-	}
-	res := f.unpackJob("/z", data, q)
+	res := f.fanJob("/z", data, q)
 	wantInfected(t, res, "lodash!lib/payload.bin")
-	if staged != 1 {
-		t.Fatalf("staged copies = %d", staged)
-	}
 	if res.SHA256 != digest(data) {
 		t.Fatalf("a staged archive has its digest: %q", res.SHA256)
 	}
 }
 
-// A nested zip is opened only if it can be reserved at once; otherwise it is scanned as an entry, with a not-opened finding naming archives.
-func TestUnpackNestedZip(t *testing.T) {
-	inner := zipOf(t, ent{name: "in.bin", data: marker()})
+// A nested zip within the largest file is copied aside on the scratch volume and walked, as inline, and its entries go to bundles.
+// One above it is scanned in chunks, not opened, with a not-opened finding naming archives.
+func TestFanoutNestedZip(t *testing.T) {
+	inner := storedZip(t, ent{name: "in.bin", data: marker()})
 	data := tarOf(t, ent{name: "fill", data: filler(20 << 10)}, ent{name: "vendor.zip", data: inner})
-	f, q := unpackFixture(t, nil)
-	wantInfected(t, f.unpackJob("/n", data, q), "lodash!vendor.zip!in.bin")
+	f, q := fanFixture(t, nil)
+	wantInfected(t, f.fanJob("/n", data, q), "lodash!vendor.zip!in.bin")
 
-	// With no room to grow by the zip's size, it is not opened: it is an ordinary entry and the finding says so.
-	f2, q2 := unpackFixture(t, nil)
-	q2.limit = f2.p.Cfg.SpoolMin()
-	res := f2.unpackJob("/n2", data, q2)
-	if _, _, real := realEngine(); real {
-		// A real engine opens the zip itself, as an entry, and finds what is inside it.
-		wantInfected(t, res, "lodash!vendor.zip")
-		return
-	}
+	big := zipOf(t, ent{name: "fill", data: filler(20 << 10)}, ent{name: "in.bin", data: []byte("fine")})
+	f2, q2 := fanFixture(t, nil)
+	res := f2.fanJob("/n2", tarOf(t, ent{name: "fill", data: filler(4 << 10)}, ent{name: "vendor.zip", data: big}), q2)
 	if res.Outcome != Clean || !strings.Contains(res.Body, "scanned as an ordinary entry") || res.Verdict != nil {
 		t.Fatalf("%s %s verdict %v", res.Outcome, res.Body, res.Verdict)
+	}
+}
+
+// storedZip is a zip whose entries are stored, not compressed, so that what is in them is in its bytes.
+func storedZip(t *testing.T, es ...ent) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for _, e := range es {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: e.name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write(e.data)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// An encrypted entry stops the walk: the archive is rejected, naming the entry, which the walk wrote beside its bundles.
+func TestFanoutEncryptedIsRejected(t *testing.T) {
+	f, q := fanFixture(t, nil)
+	res := f.fanJob("/e", testdata(t, "encrypted.7z"), q)
+	if res.Outcome != Rejected || !strings.HasPrefix(res.RejectedEntry, "lodash") {
+		t.Fatalf("%s %q %s", res.Outcome, res.RejectedEntry, res.Body)
 	}
 }
 
 // A bundle whose item is scanned on a worker sees the form: a chunk is one scan, with its result named by -(n+1).
 func TestScanBundleForms(t *testing.T) {
 	f := archiveFixture(t, nil)
-	res, err := f.p.ScanBundle(context.Background(), strings.NewReader(string(append(filler(100), clamdMarker()...))), FormChunk, 4)
+	res, err := f.p.ScanBundle(context.Background(), strings.NewReader(string(append(filler(100), marker()...))), FormChunk, 4)
 	if err != nil || res.Outcome != queue.OutcomeInfected || res.Entry != -5 {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -527,9 +604,3 @@ func tarOfMembers(t *testing.T, m map[string][]byte) []byte {
 	_ = tw.Close()
 	return []byte(b.String())
 }
-
-func clamdMarker() []byte { return marker() }
-
-func init() { pollEvery = 10 * time.Millisecond }
-
-var _ = io.EOF

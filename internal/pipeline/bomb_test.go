@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"os"
@@ -15,8 +17,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/engine"
 )
 
-// Bomb cases (testing.md): a decompression bomb is stopped cheaply, in inline mode and in unpack mode,
-// with the same outcome in each.
+// Bomb cases (testing.md): a decompression bomb is stopped cheaply, inline and with a spool, with the same outcome in each.
 
 func wantRejected(t *testing.T, res Result, pkg string) {
 	t.Helper()
@@ -112,7 +113,7 @@ func bombCfg(c *config.Worker) {
 	c.BundleBytes, c.BundleEntries = 128<<10, 50
 }
 
-// mode runs a case in inline mode and in unpack mode.
+// mode runs a case in inline mode and with a spool, where an archive above the largest file is fanned out.
 type mode struct {
 	name string
 	run  func(t *testing.T, mod func(*config.Worker), data []byte) (Result, int)
@@ -129,15 +130,24 @@ var modes = []mode{
 		res := f.archive("/bomb", data)
 		return res, int(counterValue(f.p.Metrics.ArchiveEntries))
 	}},
-	{"unpack", func(t *testing.T, mod func(*config.Worker), data []byte) (Result, int) {
-		f, q := unpackFixture(t, func(c *config.Worker) {
+	{"fanout", func(t *testing.T, mod func(*config.Worker), data []byte) (Result, int) {
+		f, q := fanFixture(t, func(c *config.Worker) {
 			bombCfg(c)
 			if mod != nil {
 				mod(c)
 			}
 		})
-		res := f.unpackJob("/bomb", data, q)
-		return res, q.count()
+		f.serveSized("/bomb", data)
+		job := f.fanJobOf("/bomb")
+		res, err := f.p.Run(context.Background(), job)
+		switch {
+		case errors.Is(err, ErrFanned):
+			return f.finish(job, q), q.count()
+		case err != nil:
+			t.Fatal(err)
+		}
+		// Within the largest file, or ended at once: scanned inline, as a worker with a spool does too.
+		return res, int(counterValue(f.p.Metrics.ArchiveEntries))
 	}},
 }
 

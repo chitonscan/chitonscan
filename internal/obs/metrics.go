@@ -24,14 +24,16 @@ var (
 	Outcomes         = []string{"clean", "infected", "limit", "failed", "unsupported", "expired", "undelivered"}
 	Modes            = []string{"whole", "chunked", "archive", "cached"}
 	YieldResults     = []string{"requeued", "exhausted"}
-	BundleResults    = []string{"clean", "infected", "rejected", "limit", "failed", "gone"}
+	BundleResults    = []string{"clean", "infected", "rejected", "limit", "failed", "skipped", "gone"}
 	APIResults       = []string{"ok", "bad_request", "unauthorised", "busy", "over_concurrency", "too_large"}
 	ErrorStages      = []string{"fetch", "scan", "callback", "disk", "engine"}
 	CallbackOutcomes = []string{"ok", "rejected", "failed"}
 	CacheResults     = []string{"hit", "miss", "stale"}
 	CacheOps         = []string{"get", "put"}
 	SpoolOps         = []string{"put", "commit", "get", "delete", "list"}
-	NotOpenedCauses  = []string{"rar", "archives"}
+	// WalkResumeResults are the ways a walk taken over from a lost worker begins.
+	WalkResumeResults = []string{"resumed", "afresh"}
+	NotOpenedCauses   = []string{"rar", "archives"}
 )
 
 // Options say which optional metrics a process has.
@@ -102,18 +104,14 @@ type Metrics struct {
 	ChunksScanned    prometheus.Counter
 	ContentNotOpened *prometheus.CounterVec // cause
 	ArchiveEntries   prometheus.Counter
-	UnpackersRunning prometheus.Gauge
-	SpoolReserved    prometheus.Gauge
-	SpoolLimit       prometheus.Gauge
-	SpoolWaits       prometheus.Counter
 	SpoolErrors      *prometheus.CounterVec // op
+	WalksResumed     *prometheus.CounterVec // result
 	ScratchReserved  prometheus.Gauge
 	ScratchTotal     prometheus.Gauge
 	ScratchDeferrals prometheus.Counter
 	ScratchLow       prometheus.Gauge
 	ScratchFree      prometheus.Gauge
 	BundlesTotal     *prometheus.CounterVec // result
-	BundlesReused    prometheus.Counter
 	JobsLost         prometheus.Counter
 	Errors           *prometheus.CounterVec // stage
 	Callbacks        *prometheus.CounterVec // outcome
@@ -190,7 +188,7 @@ func New(o Options) *Metrics {
 	switch o.Role {
 	case "ingress":
 		m.ingress(o)
-	case "worker", "unpacker":
+	case "worker":
 		m.worker(o)
 	}
 	return m
@@ -227,18 +225,14 @@ func (m *Metrics) worker(o Options) {
 	m.ChunksScanned = counter("chunks_scanned_total", "Chunks sent to the engine.")
 	m.ContentNotOpened = counterVec("content_not_opened_total", "Clean results that carried a not-opened finding, by why.", "cause")
 	m.ArchiveEntries = counter("archive_entries_scanned_total", "Archive entries sent to the engine.")
-	m.UnpackersRunning = gauge("unpackers_running", "Archives this unpacker is reading. For dashboards and alerts only: no scaling or shutdown decision reads it.")
-	m.SpoolReserved = gauge("spool_reserved_bytes", "What the live archives have reserved of the spool, as the ledger says.")
-	m.SpoolLimit = gauge("spool_limit_bytes", "The most the service may hold in the spool (CHITOND_SPOOL_LIMIT).")
-	m.SpoolWaits = counter("spool_waits_total", "Times an unpacker waited for room in the spool, while it deleted the items of finished bundles.")
 	m.SpoolErrors = counterVec("spool_errors_total", "Failed calls to the spool, by operation.", "op")
+	m.WalksResumed = counterVec("walks_resumed_total", "Walks of a large archive taken over from a lost worker: resumed from the last queued bundle, or started afresh because the archive read differently.", "result")
 	m.ScratchReserved = gauge("scratch_reserved_bytes", "Scratch space reserved by jobs.")
 	m.ScratchTotal = gauge("scratch_total_bytes", "The scratch ledger's total: the smaller of the limit and the volume, less 64 MiB.")
 	m.ScratchDeferrals = counter("scratch_deferrals_total", "Jobs put back because the scratch ledger could not cover them yet.")
 	m.ScratchLow = gauge("scratch_low", "1 while the volume's real free space is below the floor.")
 	m.ScratchFree = gauge("scratch_free_bytes", "The scratch volume's real free space, as last read every 10 seconds.")
 	m.BundlesTotal = counterVec("bundles_total", "Bundle jobs this pod ended.", "result")
-	m.BundlesReused = counter("bundles_reused_total", "Bundles an unpacker found already scanned by an earlier attempt, and so neither queued nor scanned.")
 	m.JobsLost = counter("jobs_lost_total", "Jobs the reaper requeued because their worker's pod had gone, so the take was given back.")
 	m.Errors = counterVec("errors_total", "Failures by stage.", "stage")
 	m.Callbacks = counterVec("callbacks_total", "Callbacks by result. failed means the consumer never got the verdict.", "outcome")
@@ -262,7 +256,7 @@ func (m *Metrics) worker(o Options) {
 	m.EngineTmpFree = gauge("engine_tmp_free_bytes", "Free space in the engine's temporary volume, when it can be read.")
 	m.Registry.MustRegister(m.JobsFinished, m.JobsRunning, m.Slots, m.JobsYielded,
 		m.APIRequests, m.BytesFetched, m.ChunksScanned, m.ContentNotOpened, m.ArchiveEntries,
-		m.UnpackersRunning, m.SpoolReserved, m.SpoolLimit, m.SpoolWaits, m.SpoolErrors, m.ScratchReserved, m.ScratchTotal, m.ScratchDeferrals, m.ScratchLow, m.ScratchFree, m.BundlesTotal, m.BundlesReused, m.JobsLost,
+		m.SpoolErrors, m.WalksResumed, m.ScratchReserved, m.ScratchTotal, m.ScratchDeferrals, m.ScratchLow, m.ScratchFree, m.BundlesTotal, m.JobsLost,
 		m.Errors, m.Callbacks, m.CallbackRetries, m.QueueWait, m.FetchDuration, m.ScanDuration, m.JobDuration,
 		m.ArtefactSize, m.CacheLookups, m.CacheErrors, m.Requeued, m.Dead, m.LeaseLost, m.UnknownKey, m.ClamdUp, m.ClamdSigVersion,
 		m.ClamdDBBuilt, m.WorkDirFree, m.WorkDirSize, m.EngineTmpFree)
@@ -275,6 +269,7 @@ func (m *Metrics) worker(o Options) {
 	zero(m.BundlesTotal, BundleResults...)
 	zero(m.ContentNotOpened, NotOpenedCauses...)
 	zero(m.SpoolErrors, SpoolOps...)
+	zero(m.WalksResumed, WalkResumeResults...)
 	zero(m.Errors, ErrorStages...)
 	zero(m.Callbacks, CallbackOutcomes...)
 	zero(m.CacheLookups, CacheResults...)

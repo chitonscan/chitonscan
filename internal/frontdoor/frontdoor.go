@@ -119,11 +119,11 @@ type ingStat struct {
 }
 
 // queueStat is the queue's figures as the last sample read them, which /status serves: the jobs
-// waiting (queued and delayed), the bundle jobs waiting, the jobs running, and the age of the oldest
-// job waiting to be taken. The autoscaler reads demand, their sum, and the age.
+// waiting (queued and delayed), the bundle jobs waiting, the jobs running, the archives being fanned out, and the age of the
+// oldest job waiting to be taken. The autoscaler reads demand, the sum of the first three, and the age.
 type queueStat struct {
-	waiting, bundlesWaiting, running, unpack, unpackWaiting int
-	oldest                                                  float64
+	waiting, bundlesWaiting, running, fanned int
+	oldest                                   float64
 }
 
 // New prepares the front door. Its Cfg must be an ingress configuration.
@@ -147,7 +147,7 @@ func (f *Front) Register(mux *http.ServeMux, h *obs.Health) {
 			st = &queueStat{}
 		}
 		o["queue"] = map[string]any{
-			"waiting": st.waiting, "bundlesWaiting": st.bundlesWaiting, "running": st.running, "unpackWaiting": st.unpackWaiting, "unpackDemand": st.unpack,
+			"waiting": st.waiting, "bundlesWaiting": st.bundlesWaiting, "running": st.running, "fanned": st.fanned,
 			"demand": st.waiting + st.bundlesWaiting + st.running, "oldestWaitSeconds": st.oldest, "limit": f.in.QueueLimit,
 		}
 		ing := f.ingStat.Load()

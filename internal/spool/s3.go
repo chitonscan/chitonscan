@@ -366,27 +366,27 @@ func (s *S3) Check(ctx context.Context, write bool) error {
 		return nil
 	}
 	if err := put(); err != nil {
-		return fmt.Errorf("spool: the unpacker cannot write under its prefix (PutObject): %w", err)
+		return fmt.Errorf("spool: the worker cannot write under its prefix (PutObject): %w", err)
 	}
 	defer func() { _ = s.Delete(context.Background(), name) }()
 	r, err := s.Get(ctx, name)
 	if err != nil {
-		return fmt.Errorf("spool: the unpacker cannot read back what it wrote (GetObject): %w", err)
+		return fmt.Errorf("spool: the worker cannot read back what it wrote (GetObject): %w", err)
 	}
 	got, err := io.ReadAll(r)
 	_ = r.Close()
 	if err != nil || string(got) != string(probe) {
-		return errors.New("spool: what the unpacker read back is not what it wrote (GetObject)")
+		return errors.New("spool: what the worker read back is not what it wrote (GetObject)")
 	}
 	items, err := s.List(ctx, "check/")
 	if err != nil || len(items) == 0 {
-		return fmt.Errorf("spool: the unpacker cannot list under its prefix (ListObjectsV2): %v", err)
+		return fmt.Errorf("spool: the worker cannot list under its prefix (ListObjectsV2): %v", err)
 	}
 	if _, err := s.ListIncomplete(ctx, "check/"); err != nil {
-		return fmt.Errorf("spool: the unpacker cannot list incomplete writes (ListMultipartUploads): %w", err)
+		return fmt.Errorf("spool: the worker cannot list incomplete writes (ListMultipartUploads): %w", err)
 	}
 	if err := s.Delete(ctx, name); err != nil {
-		return fmt.Errorf("spool: the unpacker cannot delete (DeleteObject): %w", err)
+		return fmt.Errorf("spool: the worker cannot delete (DeleteObject): %w", err)
 	}
 	if err := s.checkLifecycle(ctx); err != nil {
 		return err
@@ -400,8 +400,8 @@ func (s *S3) checkLifecycle(ctx context.Context) error {
 	cfg, err := s.cli.GetBucketLifecycle(ctx, s.bucket)
 	if err != nil {
 		if e := mapErr(err); errors.Is(e, ErrDenied) {
-			// Some stores (Garage) let only the bucket's owner read its lifecycle rules, and an unpacker's key should not be one: the
-			// rules are the operator's to set, and the janitor removes what is left, so this is a warning and not a failure.
+			// Some stores (Garage) let only the bucket's owner read its lifecycle rules, and a worker's key should not be one: the
+			// rules are the operator's to set, so this is a warning and not a failure.
 			s.warning = "the bucket's lifecycle rules cannot be read with these credentials, so they were not checked; the operator is to have set a rule that expires items under the service's prefix"
 			return nil
 		} else {
@@ -428,7 +428,7 @@ func (s *S3) checkLifecycle(ctx context.Context) error {
 	}
 	if !aborts {
 		// Not every store can say it (MinIO does not keep the rule, and clears stale uploads itself): this is a warning, not a failure.
-		s.warning = "the bucket has no lifecycle rule that aborts incomplete uploads under the service's prefix; the janitor removes them, and the store may as well"
+		s.warning = "the bucket has no lifecycle rule that aborts incomplete uploads under the service's prefix; the store may remove them itself"
 	}
 	return nil
 }

@@ -927,7 +927,7 @@ func TestStatusQueue(t *testing.T) {
 		t.Fatalf("%v: %s", err, rec.Body.String())
 	}
 	q := st.Queue
-	if q["waiting"] != 2 || q["bundlesWaiting"] != 1 || q["running"] != 1 || q["demand"] != 4 || q["limit"] != 100 || q["oldestWaitSeconds"] < 0.05 {
+	if q["waiting"] != 2 || q["bundlesWaiting"] != 1 || q["running"] != 1 || q["fanned"] != 0 || q["demand"] != 4 || q["limit"] != 100 || q["oldestWaitSeconds"] < 0.05 {
 		t.Fatalf("queue = %v", q)
 	}
 }

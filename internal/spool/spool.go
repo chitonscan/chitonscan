@@ -2,7 +2,7 @@
 // product: write an item of unknown size that no reader sees until it is complete, read an item whole or by range, delete,
 // list by prefix, find and discard writes begun and never completed, and expire by age. This package is that contract as
 // an interface; a store that is S3-compatible is the first implementation (s3.go), and an in-memory one serves the tests
-// (memory.go). Access is separate: a worker's credentials read, an unpacker's also write and delete in the service's area.
+// (memory.go). Any worker may walk an archive, so every worker's credentials read, write and delete in the service's area.
 package spool
 
 import (
@@ -42,7 +42,7 @@ type Writer interface {
 	Abort()
 }
 
-// Store is the spool. Names are paths of the form `<job key>/<epoch>/<name>`, under the service's own prefix, which a Store
+// Store is the spool. Names are paths of the form `<job key>/<generation>/<name>`, under the service's own prefix, which a Store
 // adds itself; no name comes from an archive. A Store is safe for concurrent use.
 type Store interface {
 	// Put starts writing an item whose size is not known. partSize is how much the store buffers before it sends a part, and
@@ -60,16 +60,16 @@ type Store interface {
 	ListIncomplete(ctx context.Context, prefix string) ([]Incomplete, error)
 	// Abort discards an incomplete write.
 	Abort(ctx context.Context, w Incomplete) error
-	// Check is the start-up check. A worker (write false) checks that it can read and that it cannot write. An unpacker (write
-	// true) checks that it can write, read back, list and delete a small item under its prefix, and that the store expires
-	// what nothing removed. A failure names the call.
+	// Check is the start-up check. With write true, as every worker calls it, it checks that it can write, read back, list and
+	// delete a small item under its prefix, and that the store expires what nothing removed. With write false it checks that it
+	// can read and that it cannot write. A failure names the call.
 	Check(ctx context.Context, write bool) error
 	// Describe is what is safe to log of where the spool is, and never holds a credential.
 	Describe() string
 }
 
-// Prefix of an archive's items: `<job key>/<epoch>/`.
-func Prefix(jobKey string, epoch int64) string { return jobKey + "/" + itoa(epoch) + "/" }
+// Prefix of the items of one walk of an archive: `<job key>/<generation>/`.
+func Prefix(jobKey string, gen int64) string { return jobKey + "/" + itoa(gen) + "/" }
 
 func itoa(n int64) string {
 	if n == 0 {

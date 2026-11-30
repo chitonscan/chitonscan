@@ -110,11 +110,8 @@ func (f *Front) Sample(ctx context.Context) {
 	if n, err := f.Queue.Running(ctx); err == nil {
 		st.running = n
 	}
-	if n, err := f.Queue.UnpackDemand(ctx); err == nil {
-		st.unpack = n
-	}
-	if n, err := f.Queue.UnpackWaiting(ctx); err == nil {
-		st.unpackWaiting = n
+	if n, err := f.Queue.Fanned(ctx); err == nil {
+		st.fanned = n
 	}
 	f.qstat.Store(&st)
 	for _, c := range f.in.Consumers {

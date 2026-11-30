@@ -19,19 +19,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Group is the consumer group of the queue and the bundle stream, and UnpackGroup that of the unpack stream.
-const (
-	Group       = "workers"
-	UnpackGroup = "unpackers"
-)
-
-// groupOf is the consumer group that reads the stream with this mark.
-func groupOf(mark string) string {
-	if mark == UnpackMark {
-		return UnpackGroup
-	}
-	return Group
-}
+// Group is the consumer group of the queue and the bundle stream.
+const Group = "workers"
 
 // SchemaVersion is the version of the data layout this code writes.
 const SchemaVersion = 1
@@ -45,10 +34,8 @@ const ACLRules = "~chiton:* %R~chitona:* &* -@all " +
 	"+evalsha +script|load " +
 	"+set +get +exists +del +expire +pexpire +scan +ttl " +
 	"+hset +hget +hgetall +hmget +hincrby " +
-	"+sadd +smembers +zadd +zrem +zcard +zcount +zrangebyscore +zremrangebyscore " +
-	"+wait +ping +time +info " +
-	// The spool ledger's hash is the one place that a field is removed, when an archive ends: HDEL is allowed on that key alone.
-	"(+hdel ~chiton:spool)"
+	"+sadd +smembers +zadd +zrem +zcard +zcount +zscore +zrangebyscore +zremrangebyscore " +
+	"+wait +ping +time +info"
 
 // Options configure a Valkey queue.
 type Options struct {
@@ -57,9 +44,9 @@ type Options struct {
 	MaxAttempts  int           // CHITOND_MAX_ATTEMPTS
 	MaxYields    int           // CHITOND_MAX_YIELDS
 	MaxLost      int           // CHITOND_MAX_LOST; zero means 10
-	// UnpackWait is how long an archive waits in the unpack stream, with no unpacker alive, before the reaper moves it back to the
-	// queue; zero means 60 seconds.
-	UnpackWait time.Duration
+	// JobTimeout is CHITOND_JOB_TIMEOUT, the job deadline, past which the reaper ends an archive whose bundles have not all
+	// ended; zero turns that check off.
+	JobTimeout time.Duration
 	// Clock is the process clock, used only to decide whether the reaper is
 	// eligible. Job times come from the server. Nil means time.Now.
 	Clock func() time.Time
@@ -159,14 +146,12 @@ func stream(mark string) string {
 	switch mark {
 	case BundleMark:
 		return "chiton:b"
-	case UnpackMark:
-		return "chiton:u"
 	}
 	return "chiton:q"
 }
 
-// marks are the three streams.
-var marks = []string{QueueMark, BundleMark, UnpackMark}
+// marks are the two streams.
+var marks = []string{QueueMark, BundleMark}
 
 // checkServer is start-up rule 18: the eviction policy must be noeviction.
 func (q *Valkey) checkServer(ctx context.Context) (unbounded bool, err error) {
@@ -292,7 +277,7 @@ func (q *Valkey) Admit(ctx context.Context, j NewJob) (AdmitResult, error) {
 func (q *Valkey) ensureGroups(ctx context.Context) error {
 	for _, m := range marks {
 		s := stream(m)
-		err := q.rdb.XGroupCreateMkStream(ctx, s, groupOf(m), "0").Err()
+		err := q.rdb.XGroupCreateMkStream(ctx, s, Group, "0").Err()
 		if err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP") {
 			return fmt.Errorf("create group on %s: %w", s, err)
 		}
@@ -410,7 +395,7 @@ func parseJob(key JobKey, flat []any) (Job, error) {
 		Opts: f["opts"], Sealed: f["sealed"], Admitted: at("admitted"), Expires: at("expires"),
 		Attempts: num("attempts"), Epoch: num("epoch"), Yields: num("yields"), Lost: num("lost"), SID: f["sid"], Worker: f["worker"],
 		Started: at("started"), Outcome: Outcome(f["outcome"]), Result: f["result"], Error: f["error"],
-		Kind: f["kind"], Parent: JobKey(f["parent"]), PEpoch: num("pepoch"), Seq: num("seq"),
+		Kind: f["kind"], Parent: JobKey(f["parent"]), Gen: num("gen"), Seq: num("seq"),
 		Stage: f["stage"], Form: f["form"], SHA: f["sha"],
 	}, nil
 }
@@ -448,6 +433,10 @@ func (q *Valkey) Bury(ctx context.Context, h *Hold, key JobKey, reason string) (
 	if h != nil {
 		mode, worker, epoch = "worker", h.Worker, h.Epoch
 	}
+	return q.bury(ctx, key, mode, worker, epoch, reason)
+}
+
+func (q *Valkey) bury(ctx context.Context, key JobKey, mode, worker string, epoch int64, reason string) (bool, error) {
 	res, err := q.call(ctx, "bury", string(key), mode, worker, epoch, q.opt.MaxAttempts, reason, q.maxLost())
 	return asInt(res) == 1, err
 }
@@ -528,7 +517,7 @@ func (q *Valkey) streamDepth(ctx context.Context, nowT time.Time, mark string) (
 	}
 	last := "0"
 	for _, g := range groups {
-		if g.Name == groupOf(mark) {
+		if g.Name == Group {
 			d.Waiting = max(0, int(length-g.Pending))
 			last = g.LastDeliveredID
 		}
@@ -661,39 +650,80 @@ func bundleAggregate(flat []any) Aggregate {
 		f[k] = v
 	}
 	num := func(k string) int64 { n, _ := strconv.ParseInt(f[k], 10, 64); return n }
-	a := Aggregate{Epoch: num("epoch"), Queued: num("queued"), Done: num("done"), Walked: num("walked") == 1, Stop: num("stop") == 1}
+	a := Aggregate{Gen: num("gen"), Queued: num("queued"), Done: num("done"), ResumeAt: num("resumeat"), ResumeSHA: f["resumesha"],
+		Walked: num("walked") == 1, Stop: num("stop") == 1, SHA: f["sha"], Size: num("size")}
 	if p := f["notopened"]; p != "" {
 		a.NotOpened = strings.Split(p, ",")
 	}
-	if parts := strings.SplitN(f["first"], " ", 3); len(parts) == 3 {
+	if parts := strings.SplitN(f["first"], " ", 4); len(parts) == 4 {
 		a.First.Entry, _ = strconv.Atoi(parts[1])
-		a.First.Name = parts[2]
+		a.First.Seq, _ = strconv.ParseInt(parts[2], 10, 64)
+		a.First.Name = parts[3]
 		rank, _ := strconv.Atoi(parts[0])
 		a.First.Outcome = []Outcome{"", OutcomeClean, OutcomeLimit, OutcomeFailed, OutcomeRejected, OutcomeInfected}[max(0, min(rank, 5))]
 	}
 	return a
 }
 
-// AdmitBundle implements Queue.
-func (q *Valkey) AdmitBundle(ctx context.Context, h Hold, parent JobKey, n int, sum, form string, sigVer int64, cleanReuse time.Duration) (Aggregate, bool, bool, error) {
-	res, err := q.call(ctx, "admitbundle", string(parent), h.Worker, h.Epoch, n, sum, form, sigVer, ms(cleanReuse))
+// Fanout implements Queue.
+func (q *Valkey) Fanout(ctx context.Context, h Hold, key JobKey, max int, afresh bool) (FanStart, error) {
+	res, err := q.call(ctx, "fanout", string(key), h.Worker, h.Epoch, max, flag(afresh))
 	if err != nil {
-		return Aggregate{}, false, false, err
+		return FanStart{}, err
 	}
-	arr, ok := res.([]any)
-	if !ok || len(arr) != 2 {
-		return Aggregate{}, false, false, nil
+	arr, _ := res.([]any)
+	if len(arr) == 0 {
+		return FanStart{}, fmt.Errorf("fanout: unexpected reply %v", res)
 	}
-	status, _ := arr[0].(string)
+	st, _ := arr[0].(string)
+	if len(arr) < 2 {
+		return FanStart{Status: FanBusy}, nil
+	}
 	flat, _ := arr[1].([]any)
-	return bundleAggregate(flat), status == "known", true, nil
+	return FanStart{Status: FanStatus(st), Agg: bundleAggregate(flat)}, nil
 }
 
-func (q *Valkey) unpackWait() time.Duration {
-	if q.opt.UnpackWait > 0 {
-		return q.opt.UnpackWait
+// AdmitBundle implements Queue.
+func (q *Valkey) AdmitBundle(ctx context.Context, h Hold, parent JobKey, gen int64, n int, form, sum string, resumeAt int64, resumeSHA string) (bool, error) {
+	res, err := q.call(ctx, "admitbundle", string(parent), h.Worker, h.Epoch, gen, n, form, sum, resumeAt, resumeSHA)
+	return asInt(res) == 1, err
+}
+
+// Walked implements Queue.
+func (q *Valkey) Walked(ctx context.Context, h Hold, parent JobKey, gen int64, sha string, size int64, own *BundleResult) (WalkedStatus, error) {
+	outcome, entry, name, reasons := "", 0, "", ""
+	if own != nil {
+		outcome, entry, name, reasons = string(own.Outcome), own.Entry, own.Name, strings.Join(own.NotOpened, ",")
 	}
-	return 60 * time.Second
+	res, err := q.call(ctx, "walked", string(parent), h.Worker, h.Epoch, gen, sha, size, outcome, entry, name, reasons)
+	if err != nil {
+		return WalkedNotHeld, err
+	}
+	st, _ := res.(string)
+	return WalkedStatus(st), nil
+}
+
+// Aggregate implements Queue.
+func (q *Valkey) Aggregate(ctx context.Context, parent JobKey) (Aggregate, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	m, err := q.rdb.HGetAll(ctx, "chiton:sub:"+string(parent)).Result()
+	if err != nil || len(m) == 0 {
+		return Aggregate{}, false, q.note(err)
+	}
+	flat := make([]any, 0, 2*len(m))
+	for k, v := range m {
+		flat = append(flat, k, v)
+	}
+	return bundleAggregate(flat), true, nil
+}
+
+// Fanned implements Queue.
+func (q *Valkey) Fanned(ctx context.Context) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	n, err := q.rdb.ZCard(ctx, "chiton:fan").Result()
+	return int(n), q.note(err)
 }
 
 func (q *Valkey) maxLost() int {
@@ -746,108 +776,16 @@ func flag(b bool) string {
 	return ""
 }
 
-// ReadUnpack reads up to max entries from the unpack stream, for an unpacker, blocking up to block when there are none.
-func (q *Valkey) ReadUnpack(ctx context.Context, unpacker string, max int, block time.Duration) ([]Entry, error) {
-	return q.readStream(ctx, UnpackGroup, unpacker, UnpackMark, max, block)
-}
-
-// Handover hands the archive a worker holds to the unpackers: it is queued in the unpack stream, with no attempt counted.
-// The answer is false, with no change, when no unpacker has a heartbeat within the last 30 seconds, and the worker then scans
-// the archive itself; held is false when the worker no longer holds the job.
-func (q *Valkey) Handover(ctx context.Context, h Hold, key JobKey) (handed, held bool, err error) {
-	res, err := q.call(ctx, "handover", string(key), h.Worker, h.Epoch)
-	if err != nil {
-		return false, false, err
-	}
-	switch v := res.(type) {
-	case string:
-		return false, true, nil // "none"
-	case int64:
-		return v == 1, v == 1, nil
-	}
-	return false, false, fmt.Errorf("handover: unexpected reply %v", res)
-}
-
-// UnpackBeat records that an unpacker can do work, and trims the ones that have not for a while. An unpacker calls it every
-// 10 seconds while its last call to the spool succeeded and it is not stopping.
-func (q *Valkey) UnpackBeat(ctx context.Context, unpacker string) error {
-	_, err := q.call(ctx, "unpbeat", unpacker)
-	return err
-}
-
-// UnpackLeave removes an unpacker from the set of those that can do work: it is stopping, or the spool is out of reach.
-func (q *Valkey) UnpackLeave(ctx context.Context, unpacker string) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	return q.note(q.rdb.ZRem(ctx, "chiton:unp", unpacker).Err())
-}
-
-// UnpackDemand is the archives waiting in the unpack streams and being unpacked: the entries the streams hold, which are
-// deleted when a job leaves the queued and running states. Ingress reports it for the autoscaler of the unpackers.
-func (q *Valkey) UnpackDemand(ctx context.Context) (int, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	n, err := q.rdb.XLen(ctx, stream(UnpackMark)).Result()
-	if err != nil {
-		return 0, q.note(err)
-	}
-	return int(n), nil
-}
-
-// UnpackState implements Queue.
-func (q *Valkey) UnpackState(ctx context.Context, h Hold, parent JobKey, walked, stop bool, own *BundleResult) (Aggregate, bool, error) {
-	outcome, entry, name, reasons := "", 0, "", ""
-	if own != nil {
-		outcome, entry, name, reasons = string(own.Outcome), own.Entry, own.Name, strings.Join(own.NotOpened, ",")
-	}
-	res, err := q.call(ctx, "unpackstate", string(parent), h.Worker, h.Epoch, flag(walked), flag(stop), outcome, entry, name, reasons)
-	if err != nil {
-		return Aggregate{}, false, err
-	}
-	flat, ok := res.([]any)
-	if !ok {
-		return Aggregate{}, false, nil
-	}
-	return bundleAggregate(flat), true, nil
-}
-
 // BundleDone implements Queue.
-func (q *Valkey) BundleDone(ctx context.Context, h Hold, key JobKey, r BundleResult) (Aggregate, bool, error) {
-	res, err := q.call(ctx, "bundledone", string(key), h.Worker, h.Epoch, string(r.Outcome), r.Entry, r.Name, strings.Join(r.NotOpened, ","), r.SigVersion)
+func (q *Valkey) BundleDone(ctx context.Context, h Hold, key JobKey, r BundleResult) (bool, error) {
+	res, err := q.call(ctx, "bundledone", string(key), h.Worker, h.Epoch, string(r.Outcome), r.Entry, r.Name, strings.Join(r.NotOpened, ","))
 	if err != nil {
-		return Aggregate{}, false, err
+		return false, err
 	}
-	arr, ok := res.([]any)
-	if !ok || len(arr) == 0 {
-		return Aggregate{}, false, nil
+	if n, ok := res.(int64); ok && n == 0 {
+		return false, nil
 	}
-	if len(arr) < 2 {
-		return Aggregate{}, true, nil
-	}
-	flat, _ := arr[1].([]any)
-	return bundleAggregate(flat), true, nil
-}
-
-// Present implements Queue.
-func (q *Valkey) Present(ctx context.Context, keys []JobKey) ([]bool, error) {
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	pipe := q.rdb.Pipeline()
-	cmds := make([]*redis.IntCmd, len(keys))
-	for i, k := range keys {
-		cmds[i] = pipe.Exists(ctx, "chiton:job:"+string(k))
-	}
-	if _, err := pipe.Exec(ctx); err != nil {
-		return nil, q.note(err)
-	}
-	out := make([]bool, len(keys))
-	for i, c := range cmds {
-		out[i] = c.Val() > 0
-	}
-	return out, nil
+	return true, nil
 }
 
 // BundleDepths reports the bundle jobs waiting and the age of the oldest.
@@ -861,13 +799,12 @@ func (q *Valkey) BundleDepths(ctx context.Context) (StreamDepth, error) {
 	return q.streamDepth(ctx, nowT, BundleMark)
 }
 
-// Running implements Queue: the pending entries of the group, in the queue and the bundle stream. Archives in the unpack stream
-// are the unpackers' demand, which UnpackDemand counts.
+// Running implements Queue: the pending entries of the group, in the queue and the bundle stream.
 func (q *Valkey) Running(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	n := 0
-	for _, m := range []string{QueueMark, BundleMark} {
+	for _, m := range marks {
 		groups, err := q.rdb.XInfoGroups(ctx, stream(m)).Result()
 		if err != nil {
 			return 0, q.note(err)
@@ -908,77 +845,4 @@ func (q *Valkey) GetResult(ctx context.Context, id string) (owner, state, result
 		return "", "", "", false, nil
 	}
 	return f["owner"], f["state"], f["result"], true, nil
-}
-
-// The spool ledger ([data model]): the most the service may hold in the spool, and what each archive has reserved. Every call
-// names the job's epoch and is refused (false) unless the calling unpacker holds the job at it, so a stale unpacker cannot
-// change a reservation that a newer epoch holds.
-
-// SpoolSetLimit records the most the service may hold in the spool, from CHITOND_SPOOL_LIMIT, at an unpacker's start.
-func (q *Valkey) SpoolSetLimit(ctx context.Context, limit int64) error {
-	_, err := q.call(ctx, "spoollimit", limit)
-	return err
-}
-
-// SpoolReserve sets the archive's reservation to bytes, if the use less its own, plus that, is within the limit.
-func (q *Valkey) SpoolReserve(ctx context.Context, h Hold, key JobKey, bytes int64) (bool, error) {
-	res, err := q.call(ctx, "spoolreserve", string(key), h.Worker, h.Epoch, bytes)
-	return asInt(res) == 1, err
-}
-
-// SpoolGrow adds bytes to the archive's reservation, if the limit has room for them.
-func (q *Valkey) SpoolGrow(ctx context.Context, h Hold, key JobKey, bytes int64) (bool, error) {
-	res, err := q.call(ctx, "spoolgrow", string(key), h.Worker, h.Epoch, bytes)
-	return asInt(res) == 1, err
-}
-
-// SpoolShrink gives bytes back, never taking the reservation below minimum. False means the archive is no longer held.
-func (q *Valkey) SpoolShrink(ctx context.Context, h Hold, key JobKey, bytes, minimum int64) (bool, error) {
-	res, err := q.call(ctx, "spoolshrink", string(key), h.Worker, h.Epoch, bytes, minimum)
-	return asInt(res) == 1, err
-}
-
-// SpoolFree removes the archive's reservation. The janitor passes a nil Hold, which is allowed only when the job's record is gone.
-func (q *Valkey) SpoolFree(ctx context.Context, h *Hold, key JobKey) (bool, error) {
-	var res any
-	var err error
-	if h == nil {
-		res, err = q.call(ctx, "spoolfree", string(key), "", "")
-	} else {
-		res, err = q.call(ctx, "spoolfree", string(key), h.Worker, h.Epoch)
-	}
-	return asInt(res) == 1, err
-}
-
-// SpoolState is the ledger: its limit and each archive's reservation by job key.
-func (q *Valkey) SpoolState(ctx context.Context) (limit int64, reserved map[JobKey]int64, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	all, err := q.rdb.HGetAll(ctx, "chiton:spool").Result()
-	if err != nil {
-		return 0, nil, q.note(err)
-	}
-	reserved = map[JobKey]int64{}
-	for k, v := range all {
-		n, _ := strconv.ParseInt(v, 10, 64)
-		switch {
-		case k == "limit":
-			limit = n
-		case strings.HasPrefix(k, "r:"):
-			reserved[JobKey(strings.TrimPrefix(k, "r:"))] = n
-		}
-	}
-	return limit, reserved, nil
-}
-
-// UnpackWaiting is the archives in the unpack streams that no unpacker has read yet: the entries less the group's pending ones.
-func (q *Valkey) UnpackWaiting(ctx context.Context) (int, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	nowT, err := q.rdb.Time(ctx).Result()
-	if err != nil {
-		return 0, q.note(err)
-	}
-	d, err := q.streamDepth(ctx, nowT, UnpackMark)
-	return d.Waiting, err
 }

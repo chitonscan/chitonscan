@@ -164,13 +164,12 @@ func Run(t *testing.T, mk Factory) {
 		{"Invariants", testInvariants},
 		{"Lost", testLost},
 		{"WithdrawnFleet", testWithdrawnFleet},
-		{"BundleResultsKept", testBundleResultsKept},
+		{"Fanout", testFanout},
 		{"Bundles", testBundles},
+		{"WalkedFinish", testWalkedFinish},
+		{"Resume", testResume},
 		{"BundleReaper", testBundleReaper},
-		{"Handover", testHandover},
-		{"UnpackStream", testUnpackStream},
-		{"UnpackBack", testUnpackBack},
-		{"SpoolLedger", testSpoolLedger},
+		{"FannedDeadline", testFannedDeadline},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -864,160 +863,6 @@ func testInvariants(e *env) {
 	}
 }
 
-// bundleOf queues bundle n of the archive held by h, and returns the aggregate.
-func (e *env) bundleOf(q queue.Queue, h queue.Hold, parent queue.JobKey, n int) queue.Aggregate {
-	e.t.Helper()
-	a, _, ok, err := q.AdmitBundle(e.ctx, h, parent, n, fmt.Sprintf("sha-%d", n), "tar", 1, time.Hour)
-	if err != nil || !ok {
-		e.t.Fatalf("AdmitBundle(%d) = %+v, %v, %v", n, a, ok, err)
-	}
-	return a
-}
-
-// A bundle job is a record of its own in a stream of its own: it is read before the queue's jobs, is
-// not counted as waiting, never reaches a consumer, and its result goes into the archive's aggregate.
-func testBundles(e *env) {
-	q, _ := e.newQueue(nil)
-	arc, other := job("a", "archive"), job("a", "other")
-	e.admit(q, arc, queue.Admitted)
-	pt := e.take(q, "unpacker")
-	e.admit(q, other, queue.Admitted)
-	for n := 0; n < 3; n++ {
-		if a := e.bundleOf(q, pt.Hold, arc.Key, n); a.Queued != int64(n+1) || a.Epoch != pt.Hold.Epoch {
-			e.t.Fatalf("aggregate after bundle %d: %+v", n, a)
-		}
-	}
-	// Only the archive's holder may queue a bundle.
-	if _, _, ok, err := q.AdmitBundle(e.ctx, queue.Hold{Worker: "w9", Epoch: pt.Hold.Epoch}, arc.Key, 9, "sha-9", "tar", 1, time.Hour); err != nil || ok {
-		e.t.Fatalf("AdmitBundle by another worker = %v, %v", ok, err)
-	}
-	// Bundles are not counted as waiting: only the other job is.
-	if w, _, err := q.Depth(e.ctx); err != nil || w != 1 {
-		e.t.Fatalf("Depth = %d, %v; want 1", w, err)
-	}
-	// A free worker is given the bundles before the queue's job.
-	es, err := q.Read(e.ctx, "w2", 2, time.Second)
-	if err != nil || len(es) != 2 || !es[0].Bundle() || !es[1].Bundle() {
-		e.t.Fatalf("Read = %+v, %v; want two bundle entries", es, err)
-	}
-	tr, err := q.Take(e.ctx, "w2", es[0])
-	if err != nil || tr.Status != queue.TakeOK {
-		e.t.Fatalf("Take bundle = %+v, %v", tr, err)
-	}
-	b := tr.Job
-	if !b.IsBundle() || b.Parent != arc.Key || b.PEpoch != pt.Hold.Epoch || b.Consumer != "" || b.Sealed != "" || b.Form != "tar" || b.SHA != "sha-0" {
-		e.t.Fatalf("bundle record = %+v", b)
-	}
-	// A bundle is clean: it counts, and the archive goes on.
-	a, held, err := q.BundleDone(e.ctx, tr.Hold, b.Key, queue.BundleResult{Outcome: queue.OutcomeClean, Entry: 0, NotOpened: []string{"archives"}})
-	if err != nil || !held || a.Done != 1 || a.Stop || a.First.Outcome != queue.OutcomeClean || len(a.NotOpened) != 1 || a.NotOpened[0] != "archives" {
-		e.t.Fatalf("BundleDone clean = %+v, %v, %v", a, held, err)
-	}
-	if pr, err := q.Present(e.ctx, []queue.JobKey{b.Key, queue.BundleKey(arc.Key, 1)}); err != nil || pr[0] || !pr[1] {
-		e.t.Fatalf("Present = %v, %v", pr, err)
-	}
-	if _, held, _ := q.BundleDone(e.ctx, tr.Hold, b.Key, queue.BundleResult{Outcome: queue.OutcomeClean}); held {
-		e.t.Fatal("a bundle was ended twice")
-	}
-	// Another bundle is infected: the archive stops, and the entry number and name are kept.
-	t2, err := q.Take(e.ctx, "w2", es[1])
-	if err != nil || t2.Status != queue.TakeOK {
-		e.t.Fatalf("Take = %+v, %v", t2, err)
-	}
-	a, held, err = q.BundleDone(e.ctx, t2.Hold, t2.Job.Key, queue.BundleResult{Outcome: queue.OutcomeInfected, Entry: 7, Name: "Test.Sig-1", NotOpened: []string{"zstd"}})
-	if err != nil || !held || !a.Stop || a.First != (queue.Best{Outcome: queue.OutcomeInfected, Entry: 7, Name: "Test.Sig-1"}) || len(a.NotOpened) != 2 {
-		e.t.Fatalf("BundleDone infected = %+v, %v, %v", a, held, err)
-	}
-	// The third bundle is not wanted any more.
-	e3 := e.readOne(q, "w3")
-	if !e3.Bundle() {
-		e.t.Fatalf("expected the third bundle, read %+v", e3)
-	}
-	if tr, err := q.Take(e.ctx, "w3", e3); err != nil || tr.Status != queue.TakeGone {
-		e.t.Fatalf("Take after stop = %+v, %v; want gone", tr, err)
-	}
-	// The unpacker's own result merges by rank: a limit does not replace a detection, but a lower entry number does.
-	a, ok, err := q.UnpackState(e.ctx, pt.Hold, arc.Key, true, false, &queue.BundleResult{Outcome: queue.OutcomeLimit, Entry: 1, Name: "ExtractSize"})
-	if err != nil || !ok || !a.Walked || a.First.Entry != 7 {
-		e.t.Fatalf("UnpackState limit = %+v, %v, %v", a, ok, err)
-	}
-	a, _, _ = q.UnpackState(e.ctx, pt.Hold, arc.Key, false, false, &queue.BundleResult{Outcome: queue.OutcomeInfected, Entry: 2, Name: "Other.Sig"})
-	if a.First.Entry != 2 || a.First.Name != "Other.Sig" {
-		e.t.Fatalf("a lower entry number lost the tie: %+v", a)
-	}
-	if _, ok, _ := q.UnpackState(e.ctx, queue.Hold{Worker: "w9", Epoch: pt.Hold.Epoch}, arc.Key, true, false, nil); ok {
-		e.t.Fatal("UnpackState by another worker")
-	}
-	// The archive's end deletes the aggregate.
-	e.report(q, pt, queue.OutcomeInfected)
-	if ok, err := q.Complete(e.ctx, pt.Hold, arc.Key, queue.OutcomeInfected); err != nil || !ok {
-		e.t.Fatalf("Complete = %v, %v", ok, err)
-	}
-	if _, ok, _ := q.UnpackState(e.ctx, pt.Hold, arc.Key, true, false, nil); ok {
-		e.t.Fatal("the aggregate outlived the archive")
-	}
-	// The consumer never saw a bundle: its job is the only one it has.
-	if w, _, _ := q.Depth(e.ctx); w != 1 {
-		e.t.Fatalf("Depth = %d", w)
-	}
-}
-
-// A bundle that no worker finishes is requeued by the reaper like a job, and one that gives up ends as a
-// failed result of its archive, with no callback and no dead-set entry. When the archive is yielded, its
-// bundles are no longer wanted and a new attempt starts a new aggregate.
-func testBundleReaper(e *env) {
-	q, _ := e.newQueue(func(o *queue.Options) { o.MaxAttempts = 2 })
-	arc := job("a", "arch2")
-	e.admit(q, arc, queue.Admitted)
-	pt := e.take(q, "unpacker")
-	e.bundleOf(q, pt.Hold, arc.Key, 0)
-	t1 := e.take(q, "w2") // the first attempt of the bundle
-	if !t1.Job.IsBundle() {
-		e.t.Fatalf("took %+v", t1.Job)
-	}
-	e.restarted(q, "w2", "w3")
-	called := 0
-	reap := func() {
-		e.t.Helper()
-		lapse()
-		// the unpacker keeps its own lease alive
-		if ok, err := q.Renew(e.ctx, pt.Hold, arc.Key); err != nil || !ok {
-			e.t.Fatalf("Renew = %v, %v", ok, err)
-		}
-		if _, err := q.Reap(e.ctx, "reaper", func(queue.Job) error { called++; return nil }); err != nil {
-			e.t.Fatal(err)
-		}
-	}
-	reap()                                           // the bundle is requeued
-	if t2 := e.take(q, "w3"); t2.Job.Attempts != 2 { // the second and last attempt
-		e.t.Fatalf("attempts = %d", t2.Job.Attempts)
-	}
-	reap() // it gives up
-	if called != 0 {
-		e.t.Fatal("a bundle had a callback")
-	}
-	a, ok, err := q.UnpackState(e.ctx, pt.Hold, arc.Key, true, false, nil)
-	if err != nil || !ok || a.Done != 1 || a.First.Outcome != queue.OutcomeFailed {
-		e.t.Fatalf("aggregate after the bundle gave up: %+v, %v, %v", a, ok, err)
-	}
-	if pr, _ := q.Present(e.ctx, []queue.JobKey{queue.BundleKey(arc.Key, 0)}); pr[0] {
-		e.t.Fatal("the bundle's record outlived it")
-	}
-	// Yield the archive: a new bundle queued before the next take is not wanted.
-	e.bundleOf(q, pt.Hold, arc.Key, 1)
-	if r, err := q.Yield(e.ctx, pt.Hold, arc.Key); err != nil || r != queue.Requeued {
-		e.t.Fatalf("Yield = %v, %v", r, err)
-	}
-	be := e.readOne(q, "w4")
-	if tr, err := q.Take(e.ctx, "w4", be); err != nil || tr.Status != queue.TakeGone {
-		e.t.Fatalf("a bundle of a yielded archive: %+v, %v", tr, err)
-	}
-	pt2 := e.take(q, "unpacker2")
-	if a := e.bundleOf(q, pt2.Hold, arc.Key, 0); a.Queued != 1 || a.Stop || a.Epoch != pt2.Hold.Epoch {
-		e.t.Fatalf("a new attempt did not start a new aggregate: %+v", a)
-	}
-}
-
 // Losing a pod is not an attempt: a job whose worker's pod has gone is given back its take, and set aside only
 // after CHITOND_MAX_LOST losses. A job whose worker's container restarted in place is counted as an attempt,
 // since it may be what killed the worker.
@@ -1129,372 +974,364 @@ func testWithdrawnFleet(e *env) {
 	}
 }
 
-// What an earlier attempt at an archive scanned is kept, under the verdict cache's rules: a detection or a rejection of
-// the same bytes stands; a clean result stands on the same signature set, or, when its coverage was whole, while it
-// is younger than the reuse age; a failure or a limit is never kept; a bundle whose bytes changed is scanned.
-func testBundleResultsKept(e *env) {
-	q, _ := e.newQueue(func(o *queue.Options) { o.MaxAttempts = 5 })
-	arc := job("a", "kept")
-	e.admit(q, arc, queue.Admitted)
-	pt := e.take(q, "u1")
-	results := []queue.BundleResult{
-		{Outcome: queue.OutcomeClean, SigVersion: 5},                                                // 0: clean, whole coverage
-		{Outcome: queue.OutcomeClean, SigVersion: 5, NotOpened: []string{"zstd"}},                   // 1: clean, content not opened
-		{Outcome: queue.OutcomeInfected, Entry: 7, Name: "Sig.One", SigVersion: 5},                  // 2
-		{Outcome: queue.OutcomeRejected, Entry: 9, Name: "Heuristics.Encrypted.Zip", SigVersion: 5}, // 3
-		{Outcome: queue.OutcomeLimit, Entry: 11, Name: "MaxScanTime", SigVersion: 5},                // 4: not kept
-		{Outcome: queue.OutcomeFailed, Name: "scan timed out", SigVersion: 5},                       // 5: not kept
-	}
-	for n := range results {
-		e.bundleOf(q, pt.Hold, arc.Key, n)
-	}
-	var taken []queue.TakeResult // all are taken first: a detection stops the attempt, and later bundles would be dropped
-	for range results {
-		taken = append(taken, e.takeBundle(q, "b1"))
-	}
-	for _, bt := range taken {
-		if _, held, err := q.BundleDone(e.ctx, bt.Hold, bt.Job.Key, results[bt.Job.Seq]); err != nil || !held {
-			e.t.Fatalf("BundleDone %d = %v, %v", bt.Job.Seq, held, err)
-		}
-	}
-	// The unpacker is lost; the archive is requeued and walked again.
-	walk := func(worker string) queue.TakeResult {
-		e.restarted(q, "u1")
-		lapse()
-		if st, _ := q.Reap(e.ctx, "reaper", nil); st.Requeued != 1 {
-			e.t.Fatalf("reap = %+v", st)
-		}
-		time.Sleep(60 * time.Millisecond)
-		for { // bundles of the earlier attempt are dropped as they are met
-			tr, err := q.Take(e.ctx, worker, e.readOne(q, worker))
-			if err != nil {
-				e.t.Fatal(err)
-			}
-			if tr.Status == queue.TakeOK {
-				return tr
-			}
-		}
-	}
-	known := func(tr queue.TakeResult, n int, sha string, sig int64, reuse time.Duration) bool {
-		e.t.Helper()
-		_, k, ok, err := q.AdmitBundle(e.ctx, tr.Hold, arc.Key, n, sha, "tar", sig, reuse)
-		if err != nil || !ok {
-			e.t.Fatalf("AdmitBundle(%d) = known %v, ok %v, %v", n, k, ok, err)
-		}
-		return k
-	}
-	// (A detection or a rejection that is reused stops the attempt, so each walk checks such a bundle last.)
-	// On the same signature set, what was kept is reused, and a failure and a limit are not.
-	pt2 := walk("u2")
-	for _, c := range []struct {
-		n    int
-		want bool
-	}{{0, true}, {1, true}, {4, false}, {5, false}} {
-		if got := known(pt2, c.n, fmt.Sprintf("sha-%d", c.n), 5, 0); got != c.want {
-			e.t.Fatalf("same signatures, bundle %d: known = %v, want %v", c.n, got, c.want)
-		}
-	}
-	a, k, _, _ := q.AdmitBundle(e.ctx, pt2.Hold, arc.Key, 3, "sha-3", "tar", 5, 0)
-	if !k || !a.Stop || a.First.Outcome != queue.OutcomeRejected || a.First.Entry != 9 {
-		e.t.Fatalf("a known rejection: %+v known=%v", a, k)
-	}
-	// A bundle whose bytes changed is not known, however it was scanned.
-	pt3 := walk("u3")
-	if known(pt3, 2, "sha-other", 5, time.Hour) {
-		e.t.Fatal("a bundle with other bytes was taken as known")
-	}
-	// On a newer signature set a clean result stands only while it is young and was whole, and a detection stands.
-	pt4 := walk("u4")
-	for _, c := range []struct {
-		n    int
-		want bool
-	}{{0, true}, {1, false}} {
-		if got := known(pt4, c.n, fmt.Sprintf("sha-%d", c.n), 6, time.Hour); got != c.want {
-			e.t.Fatalf("newer signatures, bundle %d: known = %v, want %v", c.n, got, c.want)
-		}
-	}
-	a, k, _, _ = q.AdmitBundle(e.ctx, pt4.Hold, arc.Key, 2, "sha-2", "tar", 6, time.Hour)
-	if !k || !a.Stop || a.First.Outcome != queue.OutcomeInfected || a.First.Entry != 7 || a.First.Name != "Sig.One" {
-		e.t.Fatalf("a known detection: %+v known=%v", a, k)
-	}
-	// With no reuse age, a clean result is reused only on the same signature set.
-	pt5 := walk("u5")
-	for n := 0; n < 2; n++ {
-		if known(pt5, n, fmt.Sprintf("sha-%d", n), 6, 0) {
-			e.t.Fatalf("no reuse age, bundle %d was reused", n)
-		}
-	}
-	if es, _ := q.Read(e.ctx, "b9", 8, 10*time.Millisecond); len(es) == 0 {
-		e.t.Fatal("bundles that were not known were not queued")
-	}
-}
-
-// takeBundle reads and takes the next entry, which must be a bundle job.
-func (e *env) takeBundle(q queue.Queue, worker string) queue.TakeResult {
+// fanned takes the next entry as an archive and gives it a place among those fanned out.
+func (e *env) fanned(q queue.Queue, worker string, max int) (queue.TakeResult, queue.FanStart) {
 	e.t.Helper()
 	tr := e.take(q, worker)
-	if !tr.Job.IsBundle() {
-		e.t.Fatalf("took %+v, not a bundle job", tr.Job)
+	st, err := q.Fanout(e.ctx, tr.Hold, tr.Job.Key, max, false)
+	if err != nil || st.Status == queue.FanBusy {
+		e.t.Fatalf("Fanout = %+v, %v", st, err)
 	}
-	return tr
+	return tr, st
 }
 
-// beat makes an unpacker alive.
-func (e *env) beat(q queue.Queue, unpacker string) {
+// bundleOf queues bundle n of the archive held by h, of generation gen.
+func (e *env) bundleOf(q queue.Queue, h queue.Hold, parent queue.JobKey, gen int64, n int) {
 	e.t.Helper()
-	if err := q.UnpackBeat(e.ctx, unpacker); err != nil {
-		e.t.Fatal(err)
+	ok, err := q.AdmitBundle(e.ctx, h, parent, gen, n, "tar", fmt.Sprintf("sha-%d", n), int64(100*(n+1)), fmt.Sprintf("at-%d", n))
+	if err != nil || !ok {
+		e.t.Fatalf("AdmitBundle(%d) = %v, %v", n, ok, err)
 	}
 }
 
-// A worker hands an archive to the unpackers only when one is alive; the archive then waits in the unpack stream, counts as a
-// waiting job, and is read by an unpacker and by no worker.
-func testHandover(e *env) {
-	q, _ := e.newQueue(nil)
-	arc := job("a", "archive")
-	e.admit(q, arc, queue.Admitted)
-	pt := e.take(q, "w1")
-
-	// No unpacker is alive: the worker is told, and the archive stays its own.
-	if handed, held, err := q.Handover(e.ctx, pt.Hold, arc.Key); err != nil || handed || !held {
-		e.t.Fatalf("Handover with no unpacker = %v, %v, %v; want not handed, still held", handed, held, err)
+func (e *env) agg(q queue.Queue, key queue.JobKey) queue.Aggregate {
+	e.t.Helper()
+	a, ok, err := q.Aggregate(e.ctx, key)
+	if err != nil || !ok {
+		e.t.Fatalf("Aggregate = %+v, %v, %v", a, ok, err)
 	}
-	e.wantState(q, arc.Key, queue.StateRunning)
-
-	e.beat(q, "u1")
-	// Only the holder may hand over.
-	if handed, held, err := q.Handover(e.ctx, queue.Hold{Worker: "w9", Epoch: pt.Hold.Epoch}, arc.Key); err != nil || handed || held {
-		e.t.Fatalf("Handover by another worker = %v, %v, %v", handed, held, err)
-	}
-	if handed, held, err := q.Handover(e.ctx, pt.Hold, arc.Key); err != nil || !handed || !held {
-		e.t.Fatalf("Handover = %v, %v, %v", handed, held, err)
-	}
-	rec, _ := e.record(q, arc.Key)
-	if rec.Stage != "unpack" || rec.State != queue.StateQueued || rec.Attempts != 0 || rec.Worker != "" {
-		e.t.Fatalf("after the handover: %+v; want queued for an unpacker, with no attempt counted", rec)
-	}
-	// It is still waiting work, and the worker no longer holds it.
-	if w, _, err := q.Depth(e.ctx); err != nil || w != 0 {
-		e.t.Fatalf("queue depth = %d, %v: the archive is in the unpack stream", w, err)
-	}
-	if n, err := q.UnpackDemand(e.ctx); err != nil || n != 1 {
-		e.t.Fatalf("UnpackDemand = %d, %v", n, err)
-	}
-	if ok, err := q.Renew(e.ctx, pt.Hold, arc.Key); err != nil || ok {
-		e.t.Fatalf("the worker still holds a handed-over job: %v, %v", ok, err)
-	}
-	// No worker's read gets it.
-	if es, err := q.Read(e.ctx, "w2", 1, 50*time.Millisecond); err != nil || len(es) != 0 {
-		e.t.Fatalf("a worker read an archive in the unpack stream: %v, %v", es, err)
-	}
-	// An unpacker's does.
-	es, err := q.ReadUnpack(e.ctx, "u1", 1, time.Second)
-	if err != nil || len(es) != 1 || es[0].Key != arc.Key || es[0].Stream != queue.UnpackMark {
-		e.t.Fatalf("ReadUnpack = %+v, %v", es, err)
-	}
+	return a
 }
 
-// An unpacker takes an archive with a lease and an epoch as a worker takes a job, and every way a job leaves the queue works on
-// an archive in the unpack stream: yield puts it back there, defer and release too, and complete ends it.
-func testUnpackStream(e *env) {
+// At most max archives are fanned out at once; one beyond it is told to wait, and the archive's own holder keeps its place.
+// A new aggregate is of a generation no earlier one had; a second call by the same holder finds it.
+func testFanout(e *env) {
 	q, _ := e.newQueue(nil)
-	e.beat(q, "u1")
-	arc := job("a", "archive")
-	e.admit(q, arc, queue.Admitted)
-	pt := e.take(q, "w1")
-	if handed, _, err := q.Handover(e.ctx, pt.Hold, arc.Key); err != nil || !handed {
-		e.t.Fatalf("Handover = %v, %v", handed, err)
+	a1, a2 := job("a", "arc1"), job("a", "arc2")
+	e.admit(q, a1, queue.Admitted)
+	e.admit(q, a2, queue.Admitted)
+	t1, st := e.fanned(q, "w1", 1)
+	if st.Status != queue.FanFresh || st.Agg.Gen < 1 || st.Agg.Queued != 0 || st.Agg.Walked || st.Agg.Stop {
+		e.t.Fatalf("a first fan-out: %+v", st)
 	}
-	read := func() queue.Entry {
-		es, err := q.ReadUnpack(e.ctx, "u1", 1, time.Second)
-		if err != nil || len(es) != 1 {
-			e.t.Fatalf("ReadUnpack = %+v, %v", es, err)
-		}
-		return es[0]
+	t2 := e.take(q, "w2")
+	if st2, err := q.Fanout(e.ctx, t2.Hold, a2.Key, 1, false); err != nil || st2.Status != queue.FanBusy {
+		e.t.Fatalf("a second archive beyond the limit: %+v, %v", st2, err)
 	}
-	tr, err := q.Take(e.ctx, "u1", read())
-	if err != nil || tr.Status != queue.TakeOK || tr.Job.Stage != "unpack" || tr.Job.Epoch != pt.Hold.Epoch+1 {
-		e.t.Fatalf("Take = %+v, %v", tr, err)
+	if n, err := q.Fanned(e.ctx); err != nil || n != 1 {
+		e.t.Fatalf("Fanned = %d, %v", n, err)
 	}
-	if ok, err := q.Renew(e.ctx, tr.Hold, arc.Key); err != nil || !ok {
-		e.t.Fatalf("Renew = %v, %v", ok, err)
+	// Only the holder may ask.
+	if st3, _ := q.Fanout(e.ctx, queue.Hold{Worker: "w9", Epoch: t1.Hold.Epoch}, a1.Key, 1, false); st3.Status != queue.FanBusy {
+		e.t.Fatalf("Fanout by another worker = %+v", st3)
 	}
-	// Yield: back in the unpack stream, no attempt counted.
-	if r, err := q.Yield(e.ctx, tr.Hold, arc.Key); err != nil || r != queue.Requeued {
-		e.t.Fatalf("Yield = %v, %v", r, err)
+	again, err := q.Fanout(e.ctx, t1.Hold, a1.Key, 1, false)
+	if err != nil || again.Status != queue.FanResume || again.Agg.Gen != st.Agg.Gen {
+		e.t.Fatalf("Fanout again = %+v, %v", again, err)
 	}
-	if n, _ := q.UnpackDemand(e.ctx); n != 1 {
-		e.t.Fatalf("UnpackDemand after a yield = %d", n)
+	afresh, err := q.Fanout(e.ctx, t1.Hold, a1.Key, 1, true)
+	if err != nil || afresh.Status != queue.FanFresh || afresh.Agg.Gen <= st.Agg.Gen {
+		e.t.Fatalf("Fanout afresh = %+v, %v", afresh, err)
 	}
-	tr, err = q.Take(e.ctx, "u1", read())
-	if err != nil || tr.Status != queue.TakeOK {
-		e.t.Fatalf("Take after yield = %+v, %v", tr, err)
-	}
-	// Defer (the spool has no room): not a failure, and it returns to the unpack stream when due.
-	if ok, err := q.Defer(e.ctx, tr.Hold, arc.Key, 50*time.Millisecond); err != nil || !ok {
-		e.t.Fatalf("Defer = %v, %v", ok, err)
-	}
-	if es, _ := q.ReadUnpack(e.ctx, "u1", 1, 10*time.Millisecond); len(es) != 0 {
-		e.t.Fatalf("a deferred archive was read at once: %v", es)
-	}
-	time.Sleep(80 * time.Millisecond)
-	if _, err := q.Reap(e.ctx, "w1", nil); err != nil {
-		e.t.Fatal(err)
-	}
-	tr, err = q.Take(e.ctx, "u1", read())
-	if err != nil || tr.Status != queue.TakeOK || tr.Job.Stage != "unpack" {
-		e.t.Fatalf("Take after the deferral = %+v, %v", tr, err)
-	}
-	// Report and complete end it, and take nothing else with it.
-	if ok, err := q.Report(e.ctx, tr.Hold, arc.Key, queue.Result{Outcome: queue.OutcomeClean, Body: "{}"}); err != nil || !ok {
-		e.t.Fatalf("Report = %v, %v", ok, err)
-	}
-	if ok, err := q.Complete(e.ctx, tr.Hold, arc.Key, queue.OutcomeClean); err != nil || !ok {
+	// The archive's end gives its place back.
+	e.report(q, t1, queue.OutcomeClean)
+	if ok, err := q.Complete(e.ctx, t1.Hold, a1.Key, queue.OutcomeClean); err != nil || !ok {
 		e.t.Fatalf("Complete = %v, %v", ok, err)
 	}
-	if n, _ := q.UnpackDemand(e.ctx); n != 0 {
-		e.t.Fatalf("UnpackDemand after complete = %d", n)
+	if _, ok, _ := q.Aggregate(e.ctx, a1.Key); ok {
+		e.t.Fatal("the aggregate outlived the archive")
 	}
-	// An unpacker that stops is not alive, and a lapsed lease puts the archive back in the unpack stream, at the cost of an attempt.
-	arc2 := job("a", "archive2")
-	e.admit(q, arc2, queue.Admitted)
-	pt2 := e.take(q, "w1")
-	if handed, _, _ := q.Handover(e.ctx, pt2.Hold, arc2.Key); !handed {
-		e.t.Fatal("handover")
-	}
-	tr2, _ := q.Take(e.ctx, "u1", read())
-	time.Sleep(Lease + 100*time.Millisecond)
-	if st, err := q.Reap(e.ctx, "w1", nil); err != nil || st.Requeued != 1 {
-		e.t.Fatalf("Reap = %+v, %v", st, err)
-	}
-	rec, _ := e.record(q, arc2.Key)
-	// (The unpacker's pod is not known to be there, so the take is given back, as for a worker that was lost.)
-	if rec.Stage != "unpack" || rec.State != queue.StateQueued || rec.Attempts > tr2.Job.Attempts {
-		e.t.Fatalf("after the lease lapsed: %+v", rec)
-	}
-	if es, _ := q.ReadUnpack(e.ctx, "u2", 1, time.Second); len(es) != 1 || es[0].Key != arc2.Key {
-		e.t.Fatalf("the archive is not back in the unpack stream: %v", es)
+	if st2, err := q.Fanout(e.ctx, t2.Hold, a2.Key, 1, false); err != nil || st2.Status != queue.FanFresh {
+		e.t.Fatalf("Fanout once a place is free = %+v, %v", st2, err)
 	}
 }
 
-// An archive that has waited in the unpack stream with no unpacker alive goes back to the queue, with no attempt counted, and
-// is scanned inline; with one alive it stays.
-func testUnpackBack(e *env) {
-	q, _ := e.newQueue(func(o *queue.Options) { o.UnpackWait = 100 * time.Millisecond })
-	e.beat(q, "u1")
-	arc := job("a", "archive")
+// A bundle job is a record of its own in a stream of its own: it is read before the queue's jobs, is not counted as waiting,
+// never reaches a consumer, and its result goes into the archive's aggregate. The walk lets the archive go; a detection stops
+// it; the last piece of work queues it to be finished, and its end deletes the aggregate.
+func testBundles(e *env) {
+	q, _ := e.newQueue(nil)
+	arc, other := job("a", "archive"), job("a", "other")
 	e.admit(q, arc, queue.Admitted)
-	pt := e.take(q, "w1")
-	if handed, _, _ := q.Handover(e.ctx, pt.Hold, arc.Key); !handed {
-		e.t.Fatal("handover")
+	pt, st := e.fanned(q, "walker", 4)
+	gen := st.Agg.Gen
+	e.admit(q, other, queue.Admitted)
+	for n := 0; n < 3; n++ {
+		e.bundleOf(q, pt.Hold, arc.Key, gen, n)
 	}
-	time.Sleep(150 * time.Millisecond)
-	// An unpacker is alive: it will come to it.
-	if _, err := q.Reap(e.ctx, "w1", nil); err != nil {
-		e.t.Fatal(err)
+	if a := e.agg(q, arc.Key); a.Queued != 3 || a.ResumeAt != 300 || a.ResumeSHA != "at-2" {
+		e.t.Fatalf("aggregate after three bundles: %+v", a)
 	}
-	if rec, _ := e.record(q, arc.Key); rec.Stage != "unpack" {
-		e.t.Fatalf("an archive moved back while an unpacker was alive: %+v", rec)
+	// A bundle already queued is not queued again; one out of order is an error; another worker, or another generation, may not.
+	if ok, err := q.AdmitBundle(e.ctx, pt.Hold, arc.Key, gen, 1, "tar", "x", 1, "x"); err != nil || !ok {
+		e.t.Fatalf("AdmitBundle of a queued bundle = %v, %v", ok, err)
 	}
-	// The unpacker leaves, as one does when it stops or its spool is out of reach.
-	if err := q.UnpackLeave(e.ctx, "u1"); err != nil {
-		e.t.Fatal(err)
+	if _, err := q.AdmitBundle(e.ctx, pt.Hold, arc.Key, gen, 5, "tar", "x", 1, "x"); err == nil {
+		e.t.Fatal("a bundle out of order was queued")
 	}
-	time.Sleep(100 * time.Millisecond) // the reaper's lock lasts one reap interval
-	if _, err := q.Reap(e.ctx, "w1", nil); err != nil {
-		e.t.Fatal(err)
+	if ok, _ := q.AdmitBundle(e.ctx, queue.Hold{Worker: "w9", Epoch: pt.Hold.Epoch}, arc.Key, gen, 3, "tar", "x", 1, "x"); ok {
+		e.t.Fatal("AdmitBundle by another worker")
+	}
+	if ok, _ := q.AdmitBundle(e.ctx, pt.Hold, arc.Key, gen+1, 3, "tar", "x", 1, "x"); ok {
+		e.t.Fatal("AdmitBundle of another generation")
+	}
+	if a := e.agg(q, arc.Key); a.Queued != 3 {
+		e.t.Fatalf("queued = %d", a.Queued)
+	}
+	// Bundles are not counted as waiting: only the other job is.
+	if w, _, err := q.Depth(e.ctx); err != nil || w != 1 {
+		e.t.Fatalf("Depth = %d, %v; want 1", w, err)
+	}
+	// A free worker is given the bundles before the queue's job.
+	es, err := q.Read(e.ctx, "w2", 2, time.Second)
+	if err != nil || len(es) != 2 || !es[0].Bundle() || !es[1].Bundle() {
+		e.t.Fatalf("Read = %+v, %v; want two bundle entries", es, err)
+	}
+	tr, err := q.Take(e.ctx, "w2", es[0])
+	if err != nil || tr.Status != queue.TakeOK {
+		e.t.Fatalf("Take bundle = %+v, %v", tr, err)
+	}
+	b := tr.Job
+	if !b.IsBundle() || b.Parent != arc.Key || b.Gen != gen || b.Seq != 0 || b.Consumer != "" || b.Sealed != "" || b.Form != "tar" || b.SHA != "sha-0" {
+		e.t.Fatalf("bundle record = %+v", b)
+	}
+	// A clean bundle counts, and the archive goes on.
+	if held, err := q.BundleDone(e.ctx, tr.Hold, b.Key, queue.BundleResult{Outcome: queue.OutcomeClean, NotOpened: []string{"archives"}}); err != nil || !held {
+		e.t.Fatalf("BundleDone clean = %v, %v", held, err)
+	}
+	if a := e.agg(q, arc.Key); a.Done != 1 || a.Stop || a.First.Outcome != queue.OutcomeClean || len(a.NotOpened) != 1 {
+		e.t.Fatalf("aggregate after a clean bundle: %+v", a)
+	}
+	if held, _ := q.BundleDone(e.ctx, tr.Hold, b.Key, queue.BundleResult{Outcome: queue.OutcomeClean}); held {
+		e.t.Fatal("a bundle was ended twice")
+	}
+	// Another is infected: the archive stops, and the entry, the bundle and the name are kept.
+	t2, err := q.Take(e.ctx, "w2", es[1])
+	if err != nil || t2.Status != queue.TakeOK {
+		e.t.Fatalf("Take = %+v, %v", t2, err)
+	}
+	if held, err := q.BundleDone(e.ctx, t2.Hold, t2.Job.Key, queue.BundleResult{Outcome: queue.OutcomeInfected, Entry: 7, Name: "Test.Sig-1", NotOpened: []string{"rar"}}); err != nil || !held {
+		e.t.Fatalf("BundleDone infected = %v, %v", held, err)
+	}
+	a := e.agg(q, arc.Key)
+	if !a.Stop || a.First != (queue.Best{Outcome: queue.OutcomeInfected, Entry: 7, Seq: 1, Name: "Test.Sig-1"}) || len(a.NotOpened) != 2 {
+		e.t.Fatalf("aggregate after a detection: %+v", a)
+	}
+	// Nothing more is queued once the archive has stopped.
+	if ok, _ := q.AdmitBundle(e.ctx, pt.Hold, arc.Key, gen, 3, "tar", "x", 1, "x"); ok {
+		e.t.Fatal("a bundle was queued after a detection")
+	}
+	// The walk ends with its own result, which ranks below the detection: the archive is fanned, held by no worker and in no stream.
+	if ws, err := q.Walked(e.ctx, pt.Hold, arc.Key, gen, "", 4096, &queue.BundleResult{Outcome: queue.OutcomeLimit, Entry: 9, Name: "ExtractSize"}); err != nil || ws != queue.WalkedFanned {
+		e.t.Fatalf("Walked = %q, %v", ws, err)
 	}
 	rec, _ := e.record(q, arc.Key)
-	if rec.Stage != "" || rec.State != queue.StateQueued || rec.Attempts != 0 {
-		e.t.Fatalf("after the move back: %+v; want queued, no attempt counted", rec)
+	if rec.State != queue.StateFanned || rec.SID != "" || rec.Worker != "" {
+		e.t.Fatalf("a fanned archive: %+v", rec)
 	}
-	if n, _ := q.UnpackDemand(e.ctx); n != 0 {
-		e.t.Fatalf("UnpackDemand = %d", n)
+	if a := e.agg(q, arc.Key); !a.Walked || a.Size != 4096 || a.First.Entry != 7 {
+		e.t.Fatalf("aggregate after the walk: %+v", a)
 	}
+	if ok, _ := q.Renew(e.ctx, pt.Hold, arc.Key); ok {
+		e.t.Fatal("the walking worker still holds a fanned archive")
+	}
+	// The last bundle is taken and ended unscanned, as the archive has stopped: the archive is queued to be finished.
+	e3 := e.readOne(q, "w3")
+	t3, err := q.Take(e.ctx, "w3", e3)
+	if err != nil || t3.Status != queue.TakeOK || t3.Job.Seq != 2 {
+		e.t.Fatalf("Take the last bundle = %+v, %v", t3, err)
+	}
+	if held, err := q.BundleDone(e.ctx, t3.Hold, t3.Job.Key, queue.BundleResult{Outcome: queue.OutcomeSkipped}); err != nil || !held {
+		e.t.Fatalf("BundleDone skipped = %v, %v", held, err)
+	}
+	if a := e.agg(q, arc.Key); a.Done != 3 || a.First.Outcome != queue.OutcomeInfected {
+		e.t.Fatalf("aggregate after a skipped bundle: %+v", a)
+	}
+	// The archive to be finished is in the bundle stream, read before the queue's job.
+	fe := e.readOne(q, "w4")
+	if !fe.Bundle() || fe.Key != arc.Key {
+		e.t.Fatalf("read %+v; want the archive to be finished", fe)
+	}
+	ft, err := q.Take(e.ctx, "w4", fe)
+	if err != nil || ft.Status != queue.TakeOK || ft.Job.Stage != queue.StageFinish || ft.Job.Sealed != arc.Sealed {
+		e.t.Fatalf("Take the archive to finish = %+v, %v", ft, err)
+	}
+	e.report(q, ft, queue.OutcomeInfected)
+	if ok, err := q.Complete(e.ctx, ft.Hold, arc.Key, queue.OutcomeInfected); err != nil || !ok {
+		e.t.Fatalf("Complete = %v, %v", ok, err)
+	}
+	if _, ok, _ := q.Aggregate(e.ctx, arc.Key); ok {
+		e.t.Fatal("the aggregate outlived the archive")
+	}
+	if n, _ := q.Fanned(e.ctx); n != 0 {
+		e.t.Fatalf("Fanned = %d after the end", n)
+	}
+	// The consumer never saw a bundle: its job is the only one it has.
 	if w, _, _ := q.Depth(e.ctx); w != 1 {
-		e.t.Fatalf("queue depth = %d", w)
-	}
-	// With no unpacker alive a worker takes it and scans it inline: a handover now says so.
-	pt = e.take(q, "w2")
-	if handed, held, err := q.Handover(e.ctx, pt.Hold, arc.Key); err != nil || handed || !held {
-		e.t.Fatalf("Handover = %v, %v, %v", handed, held, err)
+		e.t.Fatalf("Depth = %d", w)
 	}
 }
 
-// The spool ledger: reservations count against the limit, every call names the epoch of a job the caller holds, a reservation of
-// an earlier epoch is replaced and cannot be changed by a stale unpacker, and the janitor frees only what has no job.
-func testSpoolLedger(e *env) {
+// A walk whose bundles are all done by its end, or that queued none, queues the archive to be finished at once.
+func testWalkedFinish(e *env) {
 	q, _ := e.newQueue(nil)
-	e.beat(q, "u1")
-	if err := q.SpoolSetLimit(e.ctx, 1000); err != nil {
-		e.t.Fatal(err)
+	arc := job("a", "quick")
+	e.admit(q, arc, queue.Admitted)
+	pt, st := e.fanned(q, "walker", 4)
+	e.bundleOf(q, pt.Hold, arc.Key, st.Agg.Gen, 0)
+	bt := e.take(q, "w2")
+	if held, err := q.BundleDone(e.ctx, bt.Hold, bt.Job.Key, queue.BundleResult{Outcome: queue.OutcomeClean}); err != nil || !held {
+		e.t.Fatalf("BundleDone = %v, %v", held, err)
 	}
-	hold := func(id string) (queue.NewJob, queue.Hold) {
-		j := job("a", id)
-		e.admit(q, j, queue.Admitted)
-		pt := e.take(q, "w1")
-		if handed, _, _ := q.Handover(e.ctx, pt.Hold, j.Key); !handed {
-			e.t.Fatal("handover")
-		}
-		es, _ := q.ReadUnpack(e.ctx, "u1", 1, time.Second)
-		tr, err := q.Take(e.ctx, "u1", es[0])
-		if err != nil || tr.Status != queue.TakeOK {
-			e.t.Fatalf("take %+v %v", tr, err)
-		}
-		return j, tr.Hold
+	// Not walked yet: the archive is still the walking worker's.
+	if rec, _ := e.record(q, arc.Key); rec.State != queue.StateRunning {
+		e.t.Fatalf("before the walk's end: %+v", rec)
 	}
-	a, ha := hold("a1")
-	b, hb := hold("b1")
-	want := func(limit int64, rs map[queue.JobKey]int64) {
+	if ws, err := q.Walked(e.ctx, queue.Hold{Worker: "w9", Epoch: pt.Hold.Epoch}, arc.Key, st.Agg.Gen, "sum", 1, nil); err != nil || ws != queue.WalkedNotHeld {
+		e.t.Fatalf("Walked by another worker = %q, %v", ws, err)
+	}
+	if ws, err := q.Walked(e.ctx, pt.Hold, arc.Key, st.Agg.Gen, "sum", 1, nil); err != nil || ws != queue.WalkedFinish {
+		e.t.Fatalf("Walked = %q, %v", ws, err)
+	}
+	ft := e.take(q, "w3")
+	if ft.Job.Key != arc.Key || ft.Job.Stage != queue.StageFinish {
+		e.t.Fatalf("took %+v; want the archive to finish", ft.Job)
+	}
+	if a := e.agg(q, arc.Key); a.SHA != "sum" || a.First.Outcome != queue.OutcomeClean {
+		e.t.Fatalf("aggregate = %+v", a)
+	}
+	// A finishing worker that is lost leaves the archive in the bundle stream for the next.
+	if r, err := q.Yield(e.ctx, ft.Hold, arc.Key); err != nil || r != queue.Requeued {
+		e.t.Fatalf("Yield = %v, %v", r, err)
+	}
+	if again := e.readOne(q, "w4"); !again.Bundle() || again.Key != arc.Key {
+		e.t.Fatalf("the yielded archive to finish went to %+v", again)
+	}
+}
+
+// The walking worker lost part way leaves its bundles standing: the next take of the archive resumes the walk from where the last
+// queued bundle ended. A walk started afresh drops the bundles of the earlier generation.
+func testResume(e *env) {
+	q, _ := e.newQueue(nil)
+	arc := job("a", "resumed")
+	e.admit(q, arc, queue.Admitted)
+	pt, st := e.fanned(q, "walker", 4)
+	for n := 0; n < 2; n++ {
+		e.bundleOf(q, pt.Hold, arc.Key, st.Agg.Gen, n)
+	}
+	// The walking worker stops: the archive goes back to the queue, and its bundles stand.
+	if r, err := q.Yield(e.ctx, pt.Hold, arc.Key); err != nil || r != queue.Requeued {
+		e.t.Fatalf("Yield = %v, %v", r, err)
+	}
+	b0 := e.take(q, "w2")
+	if !b0.Job.IsBundle() || b0.Job.Seq != 0 {
+		e.t.Fatalf("took %+v; want bundle 0", b0.Job)
+	}
+	if held, err := q.BundleDone(e.ctx, b0.Hold, b0.Job.Key, queue.BundleResult{Outcome: queue.OutcomeClean}); err != nil || !held {
+		e.t.Fatalf("BundleDone = %v, %v", held, err)
+	}
+	b1 := e.take(q, "w2") // still being scanned when the walk is resumed
+	// The next walk resumes.
+	pt2, st2 := e.fanned(q, "walker2", 4)
+	if pt2.Job.Key != arc.Key || st2.Status != queue.FanResume || st2.Agg.Gen != st.Agg.Gen || st2.Agg.Queued != 2 || st2.Agg.Done != 1 ||
+		st2.Agg.ResumeAt != 200 || st2.Agg.ResumeSHA != "at-1" {
+		e.t.Fatalf("a resumed walk: %+v %+v", pt2.Job, st2)
+	}
+	e.bundleOf(q, pt2.Hold, arc.Key, st2.Agg.Gen, 2)
+	// It finds the archive changed: a new generation, whose old bundles are dropped at their take.
+	st3, err := q.Fanout(e.ctx, pt2.Hold, arc.Key, 4, true)
+	if err != nil || st3.Status != queue.FanFresh || st3.Agg.Gen <= st.Agg.Gen || st3.Agg.Queued != 0 || st3.Agg.Done != 0 {
+		e.t.Fatalf("afresh = %+v, %v", st3, err)
+	}
+	en := e.readOne(q, "w3")
+	if tr, err := q.Take(e.ctx, "w3", en); err != nil || tr.Status != queue.TakeGone {
+		e.t.Fatalf("a bundle of an earlier generation: %+v, %v", tr, err)
+	}
+	// One of them that was being scanned ends, and its result is not counted.
+	if held, err := q.BundleDone(e.ctx, b1.Hold, b1.Job.Key, queue.BundleResult{Outcome: queue.OutcomeInfected, Name: "Old.Sig"}); err != nil || !held {
+		e.t.Fatalf("BundleDone of an earlier generation = %v, %v", held, err)
+	}
+	if a := e.agg(q, arc.Key); a.Done != 0 || a.Stop {
+		e.t.Fatalf("an earlier generation's result was counted: %+v", a)
+	}
+	// The new generation's bundle 0 takes the place of the old one's.
+	e.bundleOf(q, pt2.Hold, arc.Key, st3.Agg.Gen, 0)
+	if bt := e.take(q, "w4"); bt.Job.Gen != st3.Agg.Gen || bt.Job.Seq != 0 {
+		e.t.Fatalf("took %+v", bt.Job)
+	}
+}
+
+// A bundle that no worker finishes is requeued by the reaper like a job, and one that gives up ends as a failed result of its
+// archive, with no callback and no dead-set entry; when it was the last piece of work, the archive is queued to be finished.
+func testBundleReaper(e *env) {
+	q, _ := e.newQueue(func(o *queue.Options) { o.MaxAttempts = 2 })
+	arc := job("a", "arch2")
+	e.admit(q, arc, queue.Admitted)
+	pt, st := e.fanned(q, "walker", 4)
+	e.bundleOf(q, pt.Hold, arc.Key, st.Agg.Gen, 0)
+	if ws, err := q.Walked(e.ctx, pt.Hold, arc.Key, st.Agg.Gen, "sum", 1, nil); err != nil || ws != queue.WalkedFanned {
+		e.t.Fatalf("Walked = %q, %v", ws, err)
+	}
+	t1 := e.take(q, "w2") // the first attempt of the bundle
+	if !t1.Job.IsBundle() {
+		e.t.Fatalf("took %+v", t1.Job)
+	}
+	e.restarted(q, "w2", "w3")
+	called := 0
+	reap := func() {
 		e.t.Helper()
-		l, got, err := q.SpoolState(e.ctx)
-		if err != nil || l != limit || len(got) != len(rs) {
-			e.t.Fatalf("SpoolState = %d, %v, %v; want %d, %v", l, got, err, limit, rs)
+		lapse()
+		if _, err := q.Reap(e.ctx, "reaper", func(queue.Job) error { called++; return nil }); err != nil {
+			e.t.Fatal(err)
 		}
-		for k, v := range rs {
-			if got[k] != v {
-				e.t.Fatalf("SpoolState = %v; want %v", got, rs)
-			}
-		}
+		time.Sleep(60 * time.Millisecond) // the reaper's lock
 	}
-	yes := func(ok bool, err error) {
-		e.t.Helper()
-		if err != nil || !ok {
-			e.t.Fatalf("refused: %v, %v", ok, err)
-		}
+	reap()                                           // the bundle is requeued
+	if t2 := e.take(q, "w3"); t2.Job.Attempts != 2 { // the second and last attempt
+		e.t.Fatalf("attempts = %d", t2.Job.Attempts)
 	}
-	no := func(ok bool, err error) {
-		e.t.Helper()
-		if err != nil || ok {
-			e.t.Fatalf("allowed: %v, %v", ok, err)
-		}
+	reap() // it gives up
+	if called != 0 {
+		e.t.Fatal("a bundle had a callback")
 	}
-	yes(q.SpoolReserve(e.ctx, ha, a.Key, 600))
-	no(q.SpoolReserve(e.ctx, hb, b.Key, 500)) // 600 + 500 is over 1000
-	yes(q.SpoolReserve(e.ctx, hb, b.Key, 400))
-	no(q.SpoolGrow(e.ctx, ha, a.Key, 1)) // the limit is reached
-	want(1000, map[queue.JobKey]int64{a.Key: 600, b.Key: 400})
-	// Setting a reservation again replaces it, within the limit.
-	yes(q.SpoolReserve(e.ctx, ha, a.Key, 300))
-	yes(q.SpoolGrow(e.ctx, hb, b.Key, 300))
-	want(1000, map[queue.JobKey]int64{a.Key: 300, b.Key: 700})
-	// Shrinking never takes it below the archive's minimum.
-	yes(q.SpoolShrink(e.ctx, hb, b.Key, 500, 400))
-	want(1000, map[queue.JobKey]int64{a.Key: 300, b.Key: 400})
-	// A caller that does not hold the job at that epoch changes nothing.
-	stale := queue.Hold{Worker: "u1", Epoch: ha.Epoch - 1}
-	no(q.SpoolGrow(e.ctx, stale, a.Key, 10))
-	no(q.SpoolReserve(e.ctx, queue.Hold{Worker: "u9", Epoch: ha.Epoch}, a.Key, 10))
-	no(q.SpoolShrink(e.ctx, stale, a.Key, 10, 0))
-	no(q.SpoolFree(e.ctx, &stale, a.Key))
-	want(1000, map[queue.JobKey]int64{a.Key: 300, b.Key: 400})
-	// The janitor may free a reservation only when the job's record is gone.
-	no(q.SpoolFree(e.ctx, nil, a.Key))
-	yes(q.SpoolFree(e.ctx, &ha, a.Key))
-	want(1000, map[queue.JobKey]int64{b.Key: 400})
-	if ok, err := q.Complete(e.ctx, hb, b.Key, queue.OutcomeClean); err != nil || !ok {
-		e.t.Fatalf("complete: %v %v", ok, err)
+	if a := e.agg(q, arc.Key); a.Done != 1 || a.First.Outcome != queue.OutcomeFailed {
+		e.t.Fatalf("aggregate after the bundle gave up: %+v", a)
 	}
-	yes(q.SpoolFree(e.ctx, nil, b.Key))
-	want(1000, map[queue.JobKey]int64{})
+	if _, ok := e.record(q, queue.BundleKey(arc.Key, 0)); ok {
+		e.t.Fatal("the bundle's record outlived it")
+	}
+	if ft := e.take(q, "w4"); ft.Job.Key != arc.Key || ft.Job.Stage != queue.StageFinish {
+		e.t.Fatalf("took %+v; want the archive to finish", ft.Job)
+	}
+}
+
+// An archive whose bundles have not all ended by the job deadline is buried as timed out by the reaper, with its callback.
+func testFannedDeadline(e *env) {
+	q, _ := e.newQueue(func(o *queue.Options) { o.JobTimeout = 300 * time.Millisecond })
+	arc := job("a", "slow")
+	e.admit(q, arc, queue.Admitted)
+	pt, st := e.fanned(q, "walker", 4)
+	e.bundleOf(q, pt.Hold, arc.Key, st.Agg.Gen, 0)
+	if ws, err := q.Walked(e.ctx, pt.Hold, arc.Key, st.Agg.Gen, "sum", 1, nil); err != nil || ws != queue.WalkedFanned {
+		e.t.Fatalf("Walked = %q, %v", ws, err)
+	}
+	// Within the deadline nothing happens.
+	if st, err := q.Reap(e.ctx, "reaper", nil); err != nil || st.Buried != 0 {
+		e.t.Fatalf("reap within the deadline = %+v, %v", st, err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	var buried []queue.Job
+	rs, err := q.Reap(e.ctx, "reaper", func(j queue.Job) error { buried = append(buried, j); return nil })
+	if err != nil || rs.Buried != 1 || len(buried) != 1 || buried[0].Error != "scan timed out" || buried[0].Sealed != arc.Sealed {
+		e.t.Fatalf("reap past the deadline = %+v, %v, %+v", rs, err, buried)
+	}
+	e.wantState(q, arc.Key, queue.StateDead)
+	if n, _ := q.Fanned(e.ctx); n != 0 {
+		e.t.Fatalf("Fanned = %d", n)
+	}
+	// Its bundle is dropped at its take.
+	en := e.readOne(q, "w2")
+	if tr, err := q.Take(e.ctx, "w2", en); err != nil || tr.Status != queue.TakeGone {
+		e.t.Fatalf("a bundle of a buried archive: %+v, %v", tr, err)
+	}
 }

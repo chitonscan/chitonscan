@@ -97,6 +97,12 @@ var workerRules = []rule{
 	}},
 	{20, func(c *Config) string {
 		w := c.Worker
+		switch {
+		case w.BundleBytes < 1 || w.BundleBytes > w.MaxFileBytes:
+			return "CHITOND_BUNDLE_BYTES must be at least 1 and at most CHITOND_MAX_FILE_BYTES"
+		case w.BundleEntries < 1:
+			return fmt.Sprintf("CHITOND_BUNDLE_ENTRIES must be at least 1, not %d", w.BundleEntries)
+		}
 		if w.BundleTimeout >= w.JobTimeout {
 			return "CHITOND_BUNDLE_TIMEOUT must be less than CHITOND_JOB_TIMEOUT"
 		}
@@ -118,7 +124,7 @@ var workerRules = []rule{
 		return ""
 	}},
 	{21, checkSpool},
-	{27, func(c *Config) string {
+	{26, func(c *Config) string {
 		w := c.Worker
 		if w.ScratchFloor < 64<<20 {
 			return "CHITOND_SCRATCH_FLOOR must be at least 64 MiB"
@@ -135,14 +141,11 @@ var workerRules = []rule{
 	}},
 }
 
-// checkSpool is rule 21: with a spool, the credentials for it are present and the setting is one that this build can open. An
-// unpacker also states the most the service may hold.
+// checkSpool is rule 21: with a spool, the credentials for it are present, the setting is one that this build can open, and at
+// least one archive may be fanned out at once.
 func checkSpool(c *Config) string {
 	w := c.Worker
 	if w.Spool == "" {
-		if c.Role == RoleUnpacker {
-			return "CHITOND_SPOOL must be set on an unpacker"
-		}
 		return ""
 	}
 	if _, err := spool.ParseS3(w.Spool); err != nil {
@@ -154,66 +157,10 @@ func checkSpool(c *Config) string {
 	if _, err := os.Stat(w.SpoolCredentialsFile); err != nil {
 		return "CHITOND_SPOOL_CREDENTIALS_FILE cannot be read"
 	}
-	if c.Role == RoleUnpacker && w.SpoolLimit <= 0 {
-		return "CHITOND_SPOOL_LIMIT must be set on an unpacker, to the most the service may hold in the spool"
+	if w.FanoutMax < 1 {
+		return fmt.Sprintf("CHITOND_FANOUT_MAX must be at least 1, not %d", w.FanoutMax)
 	}
 	return ""
-}
-
-// LargestItem is L: the largest item the unpacker writes. A bundle is at most the larger of CHITOND_BUNDLE_BYTES and
-// CHITOND_STREAM_WHOLE_MAX, and a chunk is at most CHITOND_STREAM_CHUNK plus CHITOND_CHUNK_OVERLAP.
-func (w Worker) LargestItem() int64 {
-	return max(w.BundleBytes, w.StreamWholeMax, w.StreamChunk+w.ChunkOverlap)
-}
-
-// SpoolMin is what an archive reserves at least: one closed item being scanned and one being built, so that the walk can always
-// go on, and a megabyte for the tar headers.
-func (w Worker) SpoolMin() int64 { return 2*w.LargestItem() + 1<<20 }
-
-// workerRule is a rule that a worker and an unpacker share.
-func workerRule(n int) rule {
-	for _, r := range workerRules {
-		if r.n == n {
-			return r
-		}
-	}
-	panic(fmt.Sprintf("no worker rule %d", n))
-}
-
-// unpackerRules are the start-up rules of an unpacker, which has no engine, no slots and no scratch volume.
-var unpackerRules = []rule{
-	workerRule(2), workerRule(3), workerRule(4), workerRule(5), workerRule(6), workerRule(8), workerRule(9), workerRule(15),
-	workerRule(19),
-	{20, func(c *Config) string {
-		w := c.Worker
-		switch {
-		case w.BundleBytes < 1 || w.BundleBytes > w.MaxFileBytes:
-			return "CHITOND_BUNDLE_BYTES must be at least 1 and at most CHITOND_MAX_FILE_BYTES"
-		case w.BundleEntries < 1:
-			return fmt.Sprintf("CHITOND_BUNDLE_ENTRIES must be at least 1, not %d", w.BundleEntries)
-		}
-		return ""
-	}},
-	{21, checkSpool},
-	{22, func(c *Config) string {
-		if w := c.Worker; w.UnpackGrace < w.ShutdownGrace || w.UnpackGrace > w.JobTimeout {
-			return "CHITOND_UNPACK_GRACE must be at least CHITOND_SHUTDOWN_GRACE and at most CHITOND_JOB_TIMEOUT"
-		}
-		return ""
-	}},
-	{23, func(c *Config) string {
-		if w := c.Worker; w.MaxLost < w.MaxAttempts {
-			return "CHITOND_MAX_LOST must be at least CHITOND_MAX_ATTEMPTS"
-		}
-		return ""
-	}},
-	{28, func(c *Config) string {
-		w := c.Worker
-		if need := w.MaxFileBytes + w.SpoolMin(); w.SpoolLimit < need {
-			return fmt.Sprintf("CHITOND_SPOOL_LIMIT (%d) is below CHITOND_MAX_FILE_BYTES + 2 x L + 1 MiB (%d), the most one staged archive reserves", w.SpoolLimit, need)
-		}
-		return ""
-	}},
 }
 
 func checkClamdConf(c *Config) string {

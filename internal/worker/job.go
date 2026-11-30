@@ -55,11 +55,7 @@ func (j *jobState) renew() {
 
 // heartbeat renews every third of the lease until ctx ends.
 func (j *jobState) heartbeat(ctx context.Context) {
-	every := j.w.Cfg.Lease / 3
-	if j.w.Unpacker {
-		every = min(every, 10*time.Second) // a stale unpacker finds out at its next ledger call, so it must renew often
-	}
-	t := time.NewTicker(every)
+	t := time.NewTicker(j.w.Cfg.Lease / 3)
 	defer t.Stop()
 	for {
 		select {
@@ -144,17 +140,11 @@ func (w *Worker) runJob(e queue.Entry) {
 	w.running[rec.Key] = js
 	w.mu.Unlock()
 	w.Metrics.JobsRunning.Inc()
-	if w.Unpacker {
-		w.Metrics.UnpackersRunning.Inc()
-	}
 	defer func() {
 		w.mu.Lock()
 		delete(w.running, rec.Key)
 		w.mu.Unlock()
 		w.Metrics.JobsRunning.Dec()
-		if w.Unpacker {
-			w.Metrics.UnpackersRunning.Dec()
-		}
 		w.logFinished(s)
 	}()
 
@@ -163,7 +153,7 @@ func (w *Worker) runJob(e queue.Entry) {
 	defer hbstop()
 	go js.heartbeat(hbctx)
 
-	// A bundle job has no credentials: it names an item in the spool by its archive, epoch and number.
+	// A bundle job has no credentials: it names an item in the spool by its archive, generation and number.
 	if rec.IsBundle() {
 		w.runBundle(js, sctx, rec, hold, s)
 		return
@@ -198,35 +188,53 @@ func (w *Worker) runJob(e queue.Entry) {
 
 	var body string
 	var outcome queue.Outcome
+	finish := rec.Stage == queue.StageFinish
 	if rec.HasResult() {
 		// 5. The scan was done by an earlier attempt: only the callback is left.
 		body, outcome, s.stored, s.mode = rec.Result, rec.Outcome, true, pipeline.ModeCached
 	} else {
-		// 6. Run the pipeline.
+		// 6. Run the pipeline, or, for an archive that was fanned out and whose bundles are all done, build the result from its
+		// aggregate.
 		opts := pipeline.ParseOptions(rec.Opts)
-		res, err := w.Runner.Run(sctx, pipeline.Job{
+		job := pipeline.Job{
 			Key: string(rec.Key), ArtefactURL: creds.ArtifactURL, Name: rec.Name, Version: rec.Version,
 			Options: opts, UseCache: true,
-			Handover: w.handoverHook(rec, hold), Hold: hold, OnStaged: func() { js.scanning.Store(true) }, Scratch: res,
-		})
-		if errors.Is(err, pipeline.ErrHandedOver) {
-			// An unpacker has the archive now: this worker holds nothing and sends nothing.
-			w.log(slog.LevelInfo, "job.handed_over", "job", rec.JobID)
-			s.outcome = "cancelled"
+			Fan: w.Spool != nil && w.spoolOK.Load(), Hold: hold, OnStaged: func() { js.scanning.Store(true) }, Scratch: res,
+		}
+		var res pipeline.Result
+		var err error
+		if finish {
+			res, err = w.finishArchive(sctx, rec, job)
+		} else {
+			res, err = w.Runner.Run(sctx, job)
+		}
+		if errors.Is(err, pipeline.ErrFanned) {
+			// The archive's bundles are queued and its walk is over: this worker holds nothing now and sends nothing.
+			w.log(slog.LevelInfo, "job.fanned", "job", rec.JobID, "attempts", rec.Attempts)
+			s.outcome = "fanned"
 			return
 		}
 		if errors.Is(err, pipeline.ErrScratchBusy) || errors.Is(err, pipeline.ErrSpoolBusy) {
-			w.Metrics.ScratchDeferrals.Inc() // not a failure: the job waits for room, and any worker or unpacker with some takes it
+			// Not a failure: the job waits for room on a worker's disk, or for a place among the archives fanned out.
+			if errors.Is(err, pipeline.ErrScratchBusy) {
+				w.Metrics.ScratchDeferrals.Inc()
+			}
 			w.deferJob(dctx, rec, hold)
 			s.outcome = "deferred"
 			return
 		}
 		if errors.Is(err, pipeline.ErrSpoolDown) {
-			// The spool is out of reach: the archive is handed back, and this unpacker leaves the set until it answers again.
+			// The spool failed during the walk: the archive is handed back, and this worker scans archives inline until the spool
+			// answers again. The next walk resumes this one.
 			w.log(slog.LevelError, "job.spool_down", "job", rec.JobID)
-			w.leave()
-			w.spoolOK.Store(false)
+			w.spoolDown(err)
 			w.handBack(rec, hold, creds)
+			s.outcome = "cancelled"
+			return
+		}
+		if errors.Is(err, pipeline.ErrQueueDown) {
+			// The queue failed, or the worker no longer holds the archive: its lease, and the reaper, decide.
+			w.log(slog.LevelWarn, "job.queue_down", "job", rec.JobID)
 			s.outcome = "cancelled"
 			return
 		}
@@ -238,8 +246,8 @@ func (w *Worker) runJob(e queue.Entry) {
 			return
 		}
 		if errors.Is(err, pipeline.ErrStreamBroke) {
-			// The artefact's stream failed part-way: hand the job back without counting an attempt. The next walk starts
-			// again and finds the bundles that were scanned already.
+			// The artefact's stream failed part-way, or a resumed walk found the archive changed: hand the job back without
+			// counting an attempt. The next walk resumes from the last bundle queued, or starts afresh.
 			w.log(slog.LevelWarn, "job.stream_broke", "job", rec.JobID)
 			w.handBack(rec, hold, creds)
 			s.outcome = "cancelled"
@@ -302,10 +310,40 @@ func (w *Worker) runJob(e queue.Entry) {
 	s.outcome = string(final)
 
 	// 9. Complete. 0 means another worker has taken over: ignore it.
-	_, _ = w.holdCall(dctx, func(ctx context.Context) (bool, error) {
+	completed, _ := w.holdCall(dctx, func(ctx context.Context) (bool, error) {
 		return w.Queue.Complete(ctx, hold, rec.Key, final)
 	})
 	hbstop()
+	if completed && finish {
+		// The archive has ended: its items in the spool are of no more use. What this misses, the spool's expiry removes.
+		if d, ok := w.Runner.(Finisher); ok {
+			d.DeleteItems(w.bg, string(rec.Key))
+		}
+	}
+}
+
+// Finisher builds the result of an archive that was fanned out, and deletes its items. The pipeline is one.
+type Finisher interface {
+	Finish(ctx context.Context, job pipeline.Job, agg queue.Aggregate) pipeline.Result
+	DeleteItems(ctx context.Context, key string)
+}
+
+// finishArchive builds the result of an archive whose walk is over and whose bundles are all done, from its aggregate.
+func (w *Worker) finishArchive(ctx context.Context, rec queue.Job, job pipeline.Job) (pipeline.Result, error) {
+	f, ok := w.Runner.(Finisher)
+	if !ok {
+		return pipeline.Result{}, errors.New("this runner cannot finish an archive")
+	}
+	agg, found, err := w.Queue.Aggregate(ctx, rec.Key)
+	w.noteValkey(err)
+	if err != nil {
+		return pipeline.Result{}, pipeline.ErrQueueDown
+	}
+	if !found {
+		// The aggregate has gone (its lifetime ended): what was found is not known, so the archive fails.
+		return pipeline.Result{Outcome: pipeline.Failed, Stage: pipeline.StageScan, Err: pipeline.ErrScanFailed, Body: pipeline.FailedBody(pipeline.ErrScanFailed), Mode: pipeline.ModeArchive}, nil
+	}
+	return f.Finish(ctx, job, agg), nil
 }
 
 // cancelled deals with a job that was cancelled for a cause other than its
@@ -375,7 +413,7 @@ func (w *Worker) logFinished(s *summary) {
 		level = slog.LevelWarn
 	case "failed", "undelivered", "buried":
 		level = slog.LevelError
-	case "cancelled", "not-held", "deferred":
+	case "cancelled", "not-held", "deferred", "fanned":
 		return // nothing was finished: the lease lapsed or another worker has the job
 	}
 	mode := s.mode

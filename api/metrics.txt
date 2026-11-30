@@ -4,7 +4,6 @@ chitond_api_requests_total
 chitond_archive_entries_scanned_total
 chitond_artefact_size_bytes
 chitond_build_info
-chitond_bundles_reused_total
 chitond_bundles_total
 chitond_bundles_waiting
 chitond_bytes_fetched_total
@@ -45,14 +44,11 @@ chitond_scratch_reserved_bytes
 chitond_scratch_total_bytes
 chitond_slots
 chitond_spool_errors_total
-chitond_spool_limit_bytes
-chitond_spool_reserved_bytes
-chitond_spool_waits_total
 chitond_unknown_seal_key_total
-chitond_unpackers_running
 chitond_valkey_errors_total
 chitond_valkey_memory_ratio
 chitond_valkey_up
+chitond_walks_resumed_total
 chitond_work_dir_free_bytes
 chitond_work_dir_size_bytes
 go_gc_duration_seconds

@@ -13,19 +13,22 @@ import (
 
 	"github.com/chitonscan/chitonscan/internal/engine"
 	"github.com/chitonscan/chitonscan/internal/fetch"
+	"github.com/chitonscan/chitonscan/internal/queue"
 )
 
 // An archive above the largest file, or of unknown size, with archives open, is not staged when it can be walked where it
 // is: a tar, a gzip or an OCI layout as it streams in, a zip by range requests when the server allows them. Its
-// SHA-256 and byte count are taken as the stream is read. Nothing of it is written to the scratch volume but the
-// bundles of an unpacker, so the artefact's part of the reservation is given back as soon as it is recognised.
+// SHA-256 and byte count are taken as the stream is read. Nothing of it is written to the scratch volume, so the artefact's
+// part of the reservation is given back as soon as it is recognised.
 
 // ErrStreamBroke ends a streamed archive whose body failed part-way: the worker hands the job back, which does not count an
 // attempt up to the yield limit, and the next walk finds the bundles of this one already scanned.
 var ErrStreamBroke = errors.New("pipeline: the artefact's stream broke")
 
 // srcReader is the artefact's body as the walk reads it: it hashes and counts what goes by, ends the read with
-// errTooLarge past the total size limit, and remembers a read that failed, which is not the end of the archive.
+// errTooLarge past the total size limit, and remembers a read that failed, which is not the end of the archive. For a walk
+// that resumes a lost one, it takes the SHA-256 of exactly the first bytes up to where the lost walk stopped, and can read ahead
+// to there, keeping what it read for the walk.
 type srcReader struct {
 	mu    sync.Mutex
 	r     io.Reader
@@ -37,44 +40,66 @@ type srcReader struct {
 	// skip is how many of the first bytes read were counted and hashed already, when the stream starts with a part that was
 	// staged: they go by without being counted twice.
 	skip int64
+	// mark, when above zero, is the offset at whose crossing markSum takes the SHA-256 of the bytes before it.
+	mark    int64
+	markSum string
+	// pend is what was read ahead and not yet given to the walk; it was counted and hashed already.
+	pend []byte
+	rerr error // the error that ended a read ahead, given to the walk once pend is empty
 }
+
+// readAheadMax bounds what verify reads ahead of the walk. The walk of the same bytes stops within a few buffers of where the
+// lost walk did, so more than this means the archive is not the same.
+const readAheadMax = 32 << 20
 
 func newSrcReader(r io.Reader, limit int64) *srcReader {
 	return &srcReader{r: r, h: sha256.New(), limit: limit}
 }
 
 func (s *srcReader) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	if len(s.pend) > 0 {
+		n := copy(p, s.pend)
+		s.pend = s.pend[n:]
+		s.mu.Unlock()
+		return n, nil
+	}
+	if s.rerr != nil {
+		err := s.rerr
+		s.mu.Unlock()
+		return 0, err
+	}
+	s.mu.Unlock()
 	n, err := s.r.Read(p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.account(p, n, err)
+}
+
+// account counts and hashes the n bytes just read into p, and records how the read ended. The caller holds mu.
+func (s *srcReader) account(p []byte, n int, err error) (int, error) {
+	fresh := p[:n]
 	if n > 0 && s.skip > 0 {
+		// What was staged before the stream was read again from the file: it was counted and hashed already.
 		k := int(min(s.skip, int64(n)))
 		s.skip -= int64(k)
-		if k == n {
-			return n, err
-		}
-		// What follows the staged part is new: count and hash that only.
-		fresh := p[k:n]
-		s.n += int64(len(fresh))
-		if s.n > s.limit {
-			s.err = errTooLarge
-			return 0, errTooLarge
-		}
-		s.h.Write(fresh)
-		if err == io.EOF {
-			s.eof = true
-		} else if err != nil {
-			s.err = err
-		}
-		return n, err
+		fresh = p[k:n]
 	}
-	if n > 0 {
-		s.n += int64(n)
-		if s.n > s.limit {
+	if len(fresh) > 0 {
+		if s.n+int64(len(fresh)) > s.limit {
+			s.n += int64(len(fresh))
 			s.err = errTooLarge
 			return 0, errTooLarge
 		}
-		s.h.Write(p[:n])
+		if s.mark > 0 && s.markSum == "" && s.n+int64(len(fresh)) >= s.mark {
+			k := s.mark - s.n
+			s.h.Write(fresh[:k])
+			s.markSum = hex.EncodeToString(s.h.Sum(nil))
+			s.h.Write(fresh[k:])
+		} else {
+			s.h.Write(fresh)
+		}
+		s.n += int64(len(fresh))
 	}
 	switch {
 	case err == io.EOF:
@@ -83,6 +108,46 @@ func (s *srcReader) Read(p []byte) (int, error) {
 		s.err = err
 	}
 	return n, err
+}
+
+// expect asks for the SHA-256 of the first n bytes, which a resumed walk compares with what the lost walk recorded.
+func (s *srcReader) expect(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mark, s.markSum = n, ""
+	if n > 0 && s.n == n {
+		s.markSum = hex.EncodeToString(s.h.Sum(nil))
+	}
+}
+
+// at implements position: the bytes read so far, any read ahead included, and their SHA-256.
+func (s *srcReader) at() (int64, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.n, hex.EncodeToString(s.h.Sum(nil))
+}
+
+// verify implements position. The bytes before the mark were hashed as they went by; if the walk has not read so far, it reads
+// ahead and keeps what it read for the walk.
+func (s *srcReader) verify(n int64, sum string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n != s.mark || (s.markSum == "" && s.n > n) {
+		return false // no mark was asked for, or it fell inside a part that was hashed before it was asked for
+	}
+	buf := make([]byte, copyBuffer)
+	for s.markSum == "" {
+		if s.rerr != nil || len(s.pend) > readAheadMax {
+			return false
+		}
+		m, err := s.r.Read(buf)
+		m, err = s.account(buf, m, err)
+		s.pend = append(s.pend, buf[:m]...)
+		if err != nil {
+			s.rerr = err
+		}
+	}
+	return s.markSum == sum
 }
 
 // bytes is how many bytes have been read so far.
@@ -142,6 +207,10 @@ func (r *run) streamFromStaged(f *os.File, n int64, h gohash.Hash, art *fetch.Ar
 	part := &stagedPart{rd: io.NewSectionReader(f, 0, n), size: n}
 	rd := newSrcReader(io.MultiReader(part, art.Body), r.p.Cfg.MaxTotalBytes)
 	rd.h, rd.n, rd.skip = h, n, n
+	if r.fan != nil && r.fan.Status == queue.FanResume {
+		// What was staged was hashed already: a resume point inside it cannot be checked, and is taken as a mismatch.
+		rd.expect(r.fan.Agg.ResumeAt)
+	}
 	return &source{kind: sniffKind(f), rd: rd, body: art.Body, checksum: art.Checksum, part: part, staged: f}
 }
 
@@ -178,31 +247,26 @@ func (r *run) mayStream(size int64) bool {
 	return r.job.Staged == nil && r.archivesOpen() && (size < 0 || size > r.p.Cfg.MaxFileBytes)
 }
 
-// handOver offers an archive above the largest file to the unpackers, when the worker has a spool and archives are open. True
-// means one took it, the job is no longer this worker's and nothing more may be done with it; false means none is alive, or the
-// hand-over could not be made, and the worker scans the archive itself, inline.
-func (r *run) handOver(ctx context.Context) bool {
-	if r.job.Handover == nil || !r.archivesOpen() || r.job.Staged != nil {
-		return false
-	}
-	handed, err := r.job.Handover(ctx)
-	return err == nil && handed
-}
-
 // openSource reads the first bytes of an artefact and, if it is a format that is walked in place, returns it as a
 // source and ends the staging; otherwise it gives the body back, with the bytes read, to be staged.
 func (r *run) openSource(ctx context.Context, art *fetch.Artefact) (*source, bool) {
 	br := bufio.NewReaderSize(art.Body, sniffLen)
 	head, _ := br.Peek(sniffLen)
 	body := art.Body
-	if kind := sniff(head); r.p.opens(kind) && r.handOver(ctx) {
-		r.abort = ErrHandedOver // the unpacker fetches the archive afresh: nothing more is read here
-		return nil, false
-	}
 	switch kind := sniff(head); {
 	case kind == kindTar || kind.compressed() || (kind == kindRar && r.p.opens(kind)):
+		// Fanned out when it can be: a place for it is taken before anything more is read, and when there is none the job is
+		// deferred, having cost no download.
+		if r.fanEligible() && !r.startFan(ctx, false) {
+			return nil, false
+		}
 		rd := newSrcReader(br, r.p.Cfg.MaxTotalBytes)
+		if r.fan != nil && r.fan.Status == queue.FanResume {
+			rd.expect(r.fan.Agg.ResumeAt)
+		}
 		return &source{kind: kind, rd: rd, body: body, checksum: art.Checksum}, true
+	case kind.randomAccess() && r.fanEligible():
+		// A zip or a 7z that is fanned out is staged on the scratch volume first, so that its SHA-256 is known before its walk.
 	case kind.randomAccess() && art.AcceptRanges && art.Size > 0:
 		if rf, ok := r.p.Fetcher.(fetch.RangeFetcher); ok {
 			_ = body.Close() // read by range requests from here on
@@ -332,9 +396,8 @@ func (r *run) runStreamed(ctx context.Context) Result {
 	defer src.close()
 	r.archive = true
 	r.res.Mode = ModeArchive
-	// The artefact is not staged beyond what it was already: its part of the reservation goes back, and an unpacker keeps its
-	// minimum spool. A part that was staged before its format was known keeps its room until the walk has read it, and
-	// then the file is emptied and that goes back too.
+	// The artefact is not staged beyond what it was already: its part of the reservation goes back. A part that was staged
+	// before its format was known keeps its room until the walk has read it, and then the file is emptied and that goes back too.
 	keep := int64(0)
 	if src.part == nil {
 		_ = os.Remove(r.path) // the staging file was made empty before the fetch, and is not used
@@ -351,6 +414,10 @@ func (r *run) runStreamed(ctx context.Context) Result {
 		src.part.onDone = func() { _ = src.staged.Truncate(0) }
 	}
 
+	if r.fan != nil {
+		// A walk that fans out is not marked as scanning: a stopping worker hands it back at once, and the next resumes it.
+		return r.fanRun(ctx, src.walkSrc(), src.rd)
+	}
 	t1 := r.p.now()
 	var (
 		reply engine.Reply

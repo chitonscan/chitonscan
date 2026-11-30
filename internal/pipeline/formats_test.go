@@ -271,8 +271,8 @@ func TestSplitCommand(t *testing.T) {
 	}
 }
 
-// An unpacker opens every format too: the entries go to bundles, and a detection names its path in the archive.
-func TestUnpackerOpensEveryFormat(t *testing.T) {
+// A walk that fans out opens every format too: the entries go to bundles, and a detection names its path in the archive.
+func TestFanoutOpensEveryFormat(t *testing.T) {
 	infected := tarOf(t, ent{name: "fill", data: filler(20 << 10)}, ent{name: "m", data: marker()})
 	for name, tc := range map[string]struct {
 		data []byte
@@ -285,42 +285,42 @@ func TestUnpackerOpensEveryFormat(t *testing.T) {
 		"7z":      {testdata(t, "marker.7z"), "lodash!m.bin"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, q := unpackFixture(t, nil)
-			wantInfected(t, f.unpackJob("/u", tc.data, q), tc.pkg)
+			f, q := fanFixture(t, nil)
+			wantInfected(t, f.fanJob("/u", tc.data, q), tc.pkg)
 		})
 	}
 	t.Run("clean is plain", func(t *testing.T) {
-		f, q := unpackFixture(t, nil)
-		wantPlainClean(t, f.unpackJob("/c", zstdOf(t, tarOf(t, ent{name: "fill", data: filler(20 << 10)})), q))
+		f, q := fanFixture(t, nil)
+		wantPlainClean(t, f.fanJob("/c", zstdOf(t, tarOf(t, ent{name: "fill", data: filler(20 << 10)})), q))
 	})
 	t.Run("encrypted 7z is rejected", func(t *testing.T) {
-		f, q := unpackFixture(t, nil)
-		if res := f.unpackJob("/e", testdata(t, "encrypted.7z"), q); res.Outcome != Rejected {
+		f, q := fanFixture(t, nil)
+		if res := f.fanJob("/e", testdata(t, "encrypted.7z"), q); res.Outcome != Rejected {
 			t.Fatalf("%s %s", res.Outcome, res.Body)
 		}
 	})
 	t.Run("a decoder over its memory is a limit", func(t *testing.T) {
-		f, q := unpackFixture(t, func(c *config.Worker) { c.DecoderMemory = 64 << 10 })
-		wantLimit(t, f.unpackJob("/d", xzOf(t, infected, 1<<20), q), "decoder")
+		f, q := fanFixture(t, func(c *config.Worker) { c.DecoderMemory = 64 << 10 })
+		wantLimit(t, f.fanJob("/d", xzOf(t, infected, 1<<20), q), "decoder")
 	})
 }
 
-// With a command set, an unpacker opens a RAR through it, from a copy in its scratch directory; with none, a RAR inside an archive
-// is reported as not opened, naming rar, and nothing is cached.
-func TestUnpackerAndRar(t *testing.T) {
+// With a command set, a walk that fans out opens a RAR through it, from a copy in its scratch directory; with none, a RAR inside an
+// archive is reported as not opened, naming rar, and nothing is cached.
+func TestFanoutAndRar(t *testing.T) {
 	tarBad := filepath.Join(t.TempDir(), "bad.tar")
 	if err := os.WriteFile(tarBad, tarOf(t, ent{name: "m", data: marker()}), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	rar := append([]byte("Rar!\x1a\x07\x01\x00"), filler(20<<10)...)
-	f, q := unpackFixture(t, func(c *config.Worker) { c.RarCommand = rarStub(t, "cat "+tarBad) + " {file}" })
-	wantInfected(t, f.unpackJob("/r", rar, q), "lodash!m")
+	f, q := fanFixture(t, func(c *config.Worker) { c.RarCommand = rarStub(t, "cat "+tarBad) + " {file}" })
+	wantInfected(t, f.fanJob("/r", rar, q), "lodash!m")
 	if left := rarFiles(t, f.p.Cfg.WorkDir); len(left) != 0 {
 		t.Fatalf("scratch files left: %v", left)
 	}
 
-	f, q = unpackFixture(t, nil)
-	res := f.unpackJob("/n", tarOf(t, ent{name: "fill", data: filler(20 << 10)}, ent{name: "x.rar", data: rar[:2<<10]}), q)
+	f, q = fanFixture(t, nil)
+	res := f.fanJob("/n", tarOf(t, ent{name: "fill", data: filler(20 << 10)}, ent{name: "x.rar", data: rar[:2<<10]}), q)
 	if res.Outcome != Clean || !strings.Contains(res.Body, "The rar contents were not opened") || res.Verdict != nil {
 		t.Fatalf("%s %s %v", res.Outcome, res.Body, res.Verdict)
 	}

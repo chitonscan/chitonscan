@@ -72,8 +72,8 @@ func TestWorkerDefaults(t *testing.T) {
 		t.Errorf("timing defaults: %+v", w)
 	}
 	if w.Spool != "" || w.SpoolCredentialsFile != "" || w.BundleBytes != 256<<20 || w.BundleEntries != 2000 || w.ScratchLimit != 0 || w.ScratchFloor != 1<<30 ||
-		w.BundleTimeout != 30*time.Minute || w.UnpackGrace != 2*time.Hour {
-		t.Errorf("unpack defaults: %+v", w)
+		w.BundleTimeout != 30*time.Minute || w.FanoutMax != 4 {
+		t.Errorf("fan-out defaults: %+v", w)
 	}
 	if w.OnLimit != OnLimitWarn || w.OnNotOpened != OnNotOpenedNote || w.Archives != ArchivesOpen || w.ScanMode != ModePath {
 		t.Errorf("policy defaults: %+v", w)
@@ -186,9 +186,9 @@ func TestWorkerRules(t *testing.T) {
 		"21 credentials unreadable":    {"rule 21", map[string]string{"CHITOND_SPOOL": "s3://store:9000/bucket", "CHITOND_SPOOL_CREDENTIALS_FILE": "/no/such/file"}},
 		"20 timeout":                   {"rule 20", map[string]string{"CHITOND_BUNDLE_TIMEOUT": "3h"}},
 		"20 timeout short":             {"rule 20", map[string]string{"CHITOND_BUNDLE_TIMEOUT": "1m"}},
-		"27 floor small":               {"rule 27", map[string]string{"CHITOND_SCRATCH_FLOOR": "1M"}},
-		"27 limit small":               {"rule 27", map[string]string{"CHITOND_SCRATCH_LIMIT": "2G"}},
-		"27 floor > limit":             {"rule 27", map[string]string{"CHITOND_SCRATCH_LIMIT": "6G", "CHITOND_SCRATCH_FLOOR": "6G"}},
+		"26 floor small":               {"rule 26", map[string]string{"CHITOND_SCRATCH_FLOOR": "1M"}},
+		"26 limit small":               {"rule 26", map[string]string{"CHITOND_SCRATCH_LIMIT": "2G"}},
+		"26 floor > limit":             {"rule 26", map[string]string{"CHITOND_SCRATCH_LIMIT": "6G", "CHITOND_SCRATCH_FLOOR": "6G"}},
 		"23 lost < attempts":           {"rule 23", map[string]string{"CHITOND_MAX_LOST": "2"}},
 		"15 whole > file":              {"rule 15", map[string]string{"CHITOND_STREAM_WHOLE_MAX": "2047M", "CHITOND_MAX_FILE_BYTES": "1G", "CHITOND_CHUNK_SIZE": "512M"}},
 	} {
@@ -405,62 +405,43 @@ func TestEverySettingIsDocumented(t *testing.T) {
 	}
 }
 
-// An unpacker has no engine, no slots and no scratch volume; it needs the spool, and the most the service may hold in it.
-func unpackerFixture(t *testing.T) *fixture {
-	f := newFixture(t, RoleUnpacker)
-	f.env["CHITOND_SPOOL"] = "s3://store.example:9000/bucket/area?tls=false"
-	f.env["CHITOND_SPOOL_CREDENTIALS_FILE"] = f.write("spool.json", `{"accessKey":"a","secretKey":"b"}`)
-	f.env["CHITOND_SPOOL_LIMIT"] = "100G"
-	return f
-}
-
-func TestUnpackerSettingsAndRules(t *testing.T) {
-	c, err := unpackerFixture(t).load()
-	if err != nil {
-		t.Fatalf("a valid unpacker: %v", err)
+// A worker with a spool needs its credentials and at least one place for an archive fanned out; the bundle settings are checked.
+func TestFanoutSettingsAndRules(t *testing.T) {
+	spooled := func() *fixture {
+		f := newFixture(t, RoleWorker)
+		f.env["CHITOND_SPOOL"] = "s3://store.example:9000/bucket/area?tls=false"
+		f.env["CHITOND_SPOOL_CREDENTIALS_FILE"] = f.write("spool.json", `{"accessKey":"a","secretKey":"b"}`)
+		return f
 	}
-	if c.Role != RoleUnpacker || c.Worker.SpoolLimit != 100<<30 || c.Worker.Spool == "" {
-		t.Fatalf("%+v", c.Worker)
-	}
-	// L is the largest of a bundle, a whole entry and a chunk; the minimum an archive reserves is 2 L + 1 MiB.
-	if l := c.Worker.LargestItem(); l != 512<<20 {
-		t.Fatalf("L = %d, want the whole-entry limit of 512 MiB", l)
-	}
-	if got, want := c.Worker.SpoolMin(), int64(2*(512<<20)+1<<20); got != want {
-		t.Fatalf("minimum reservation = %d, want %d", got, want)
-	}
-	// An unpacker is not asked for anything an engine or a slot needs.
-	f := unpackerFixture(t)
-	f.env["CHITOND_SLOTS"] = "1"
-	f.env["CHITOND_API_SLOTS"] = "5"
-	if _, err := f.load(); err != nil {
-		t.Fatalf("slot settings are not an unpacker's to check: %v", err)
+	c, err := spooled().load()
+	if err != nil || c.Worker.Spool == "" || c.Worker.FanoutMax != 4 {
+		t.Fatalf("a worker with a spool: %v %+v", err, c)
 	}
 	for name, tc := range map[string]struct {
 		rule string
 		env  map[string]string
 	}{
-		"no spool":             {"rule 21", map[string]string{"CHITOND_SPOOL": ""}},
-		"no credentials":       {"rule 21", map[string]string{"CHITOND_SPOOL_CREDENTIALS_FILE": ""}},
-		"no limit":             {"rule 21", map[string]string{"CHITOND_SPOOL_LIMIT": ""}},
-		"limit under one file": {"rule 28", map[string]string{"CHITOND_SPOOL_LIMIT": "1G"}},
-		"bundle > file":        {"rule 20", map[string]string{"CHITOND_BUNDLE_BYTES": "2047M", "CHITOND_MAX_FILE_BYTES": "1G", "CHITOND_CHUNK_SIZE": "512M"}},
-		"bundle zero":          {"rule 20", map[string]string{"CHITOND_BUNDLE_BYTES": "0"}},
-		"entries zero":         {"rule 20", map[string]string{"CHITOND_BUNDLE_ENTRIES": "0"}},
-		"grace < shutdown":     {"rule 22", map[string]string{"CHITOND_UNPACK_GRACE": "1m"}},
-		"grace > timeout":      {"rule 22", map[string]string{"CHITOND_UNPACK_GRACE": "3h"}},
+		"no credentials": {"rule 21", map[string]string{"CHITOND_SPOOL_CREDENTIALS_FILE": ""}},
+		"no place":       {"rule 21", map[string]string{"CHITOND_FANOUT_MAX": "0"}},
+		"bundle > file":  {"rule 20", map[string]string{"CHITOND_BUNDLE_BYTES": "2047M", "CHITOND_MAX_FILE_BYTES": "1G", "CHITOND_CHUNK_SIZE": "512M"}},
+		"bundle zero":    {"rule 20", map[string]string{"CHITOND_BUNDLE_BYTES": "0"}},
+		"entries zero":   {"rule 20", map[string]string{"CHITOND_BUNDLE_ENTRIES": "0"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := unpackerFixture(t)
+			f := spooled()
 			for k, v := range tc.env {
 				f.env[k] = v
 			}
 			f.mustFail(tc.rule)
 		})
 	}
+	// The unpacker role is gone.
+	if _, err := newFixture(t, "unpacker").load(); err == nil {
+		t.Fatal("an unpacker started")
+	}
 }
 
-// A worker with a spool needs its credentials; one without turns unpacking off.
+// A worker with a spool needs its credentials; one without turns fan-out off.
 func TestWorkerSpool(t *testing.T) {
 	f := newFixture(t, RoleWorker)
 	f.env["CHITOND_SPOOL"] = "s3://store.example:9000/bucket"

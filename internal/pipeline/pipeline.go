@@ -48,17 +48,14 @@ type Job struct {
 	Name        string // the component's name, the package of a finding
 	Version     string
 	Options     Options
-	// UseCache lets the job look the verdict cache up. Set for a webhook job and a direct scan; an archive handed to an
-	// unpacker was looked up by the worker already.
+	// UseCache lets the job look the verdict cache up. Set for a webhook job and a direct scan.
 	UseCache bool
 	// OnHeaders, when set, is called once with the size from the response headers (-1 when not given), after the scratch
 	// reservation and before the body is read. An error from it ends the job and is returned as it is.
 	OnHeaders func(size int64) error
-	// Handover is set on a worker that has a spool. The pipeline calls it once, when it has found that the artefact is an archive
-	// above the largest file, with archives open: it hands the job to the unpackers and reports true, and the worker lets go of
-	// the job at once and downloads nothing more. False means no unpacker is alive and the worker scans the archive itself.
-	Handover func(ctx context.Context) (bool, error)
-	// Hold is what an unpacker holds the job by: its id and the job's epoch, which every call to the ledger and the queue names.
+	// Fan lets an archive above the largest file be fanned out over the workers: the worker has a spool, whose last call
+	// succeeded, and the job is a webhook job, held by Hold, which every call to the queue about its fan-out names.
+	Fan  bool
 	Hold queue.Hold
 	// OnStaged is called once the artefact is on disk, when the job turns from fetching to scanning. A stopping
 	// worker hands back a job that is still fetching at once, and lets one that is scanning carry on.
@@ -88,9 +85,10 @@ type Pipeline struct {
 	Metrics *obs.Metrics // optional
 	Log     *slog.Logger // optional
 	Cache   cache.Cache  // optional: the verdict cache
-	// Spool and UQ are an unpacker's: the store its items go to and the queue calls it makes. Both nil on a worker.
+	// Spool and FQ are the store a fanned-out archive's items go to and the queue calls its walk makes. Both nil when there
+	// is no spool, and every archive is scanned inline.
 	Spool spool.Store
-	UQ    UnpackQueue
+	FQ    FanQueue
 
 	// The following default to the real ones; tests replace them.
 	Now       func() time.Time
@@ -146,6 +144,8 @@ type run struct {
 	someNested bool
 	// src is set when the artefact is walked where it is, and not staged (see stream.go).
 	src *source
+	// fan is set once the archive has a place among those fanned out, with the aggregate it found or made (see fan.go).
+	fan *queue.FanStart
 	// abort ends the job without a result, for a reason the caller decides on (handed over, deferred, the queue or the engine
 	// out of reach); it is not a scan failure.
 	abort error
@@ -244,6 +244,13 @@ func (r *run) run(ctx context.Context) Result {
 	if res, ok := r.fromCache(ctx); ok {
 		return res
 	}
+	// An archive above the largest file is fanned out when it can be.
+	if r.archive && r.res.Size > cfg.MaxFileBytes && r.fanEligible() {
+		if !r.startFan(ctx, false) {
+			return Result{}
+		}
+		return r.fanRun(ctx, stagedSrc(f, kind, r.res.Size), stagedPos{size: r.res.Size, sum: r.res.SHA256})
+	}
 
 	t1 := r.p.now()
 	var reply engine.Reply
@@ -275,9 +282,6 @@ var ErrEngineDown = errors.New("pipeline: the scan engine is unreachable")
 // ErrScratchBusy ends a job whose scratch space the worker's ledger cannot cover yet, before anything was
 // downloaded: the worker defers it, which is not a failure.
 var ErrScratchBusy = errors.New("pipeline: the scratch ledger cannot cover the job yet")
-
-// ErrHandedOver ends a job that a worker has handed to the unpackers: it holds nothing now and sends nothing.
-var ErrHandedOver = errors.New("pipeline: the archive was handed to an unpacker")
 
 // ErrQueueDown ends an archive whose queue went out of reach while it was unpacked.
 var ErrQueueDown = errors.New("pipeline: the queue is out of reach")
@@ -336,7 +340,7 @@ func (r *run) stage(ctx context.Context, f *os.File) (Result, bool) {
 				r.src = src
 				return Result{}, true
 			}
-			if r.abort != nil { // handed to an unpacker
+			if r.abort != nil { // it cannot be fanned out yet
 				_ = art.Body.Close()
 				return Result{}, false
 			}
@@ -345,10 +349,9 @@ func (r *run) stage(ctx context.Context, f *os.File) (Result, bool) {
 		if errors.Is(err, errSwitchToStream) {
 			return Result{}, true // the body now belongs to the walk
 		}
-		if errors.Is(err, errHandedOver) {
+		if errors.Is(err, errFanBusy) {
 			_ = art.Body.Close()
-			r.abort = ErrHandedOver
-			return Result{}, false
+			return Result{}, false // r.abort says why
 		}
 		_ = art.Body.Close()
 		switch {
@@ -432,10 +435,10 @@ func (r *run) copy(ctx context.Context, f *os.File, art *fetch.Artefact) (sum st
 			if undecided && n > r.p.Cfg.MaxFileBytes {
 				undecided = false
 				k := sniff(head)
-				if r.p.opens(k) && r.handOver(ctx) {
-					return "", n, errHandedOver // what was staged is discarded: the unpacker reads the archive again from the start
-				}
 				if k == kindTar || k.compressed() || (k == kindRar && r.p.opens(k)) {
+					if r.fanEligible() && !r.startFan(ctx, false) {
+						return "", n, errFanBusy
+					}
 					r.src = r.streamFromStaged(f, n, h, art)
 					return "", n, errSwitchToStream
 				}
@@ -458,9 +461,9 @@ func (r *run) copy(ctx context.Context, f *os.File, art *fetch.Artefact) (sum st
 	return sum, n, nil
 }
 
-// errHandedOver ends the staging of an artefact of unknown size that is an archive past the largest file, and was handed to an
-// unpacker.
-var errHandedOver = errors.New("pipeline: handed to an unpacker")
+// errFanBusy ends the staging of an artefact of unknown size that is an archive past the largest file, that could not be fanned
+// out yet (r.abort says why).
+var errFanBusy = errors.New("pipeline: the archive cannot be fanned out yet")
 
 // errSwitchToStream ends the staging of an artefact of unknown size that turned out to be a tar or a gzip past the largest
 // file: it is walked as a stream from here on, and the body is the walk's.
@@ -573,7 +576,7 @@ func (r *run) classify(ctx context.Context, reply engine.Reply) Result {
 		return r.fail(StageScan, ErrScanFailed)
 	}
 	var ver engine.Version
-	if r.p.Engine != nil { // an unpacker has no engine, and leaves the field out
+	if r.p.Engine != nil {
 		var err error
 		ver, err = r.p.Engine.Version(ctx)
 		if err != nil && ctx.Err() == nil {
