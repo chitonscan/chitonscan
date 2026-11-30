@@ -203,6 +203,9 @@ type Options struct {
 	OnLimit  string
 	Lane     string
 	Heavy    string
+	// Groups and User label the scan for the dashboard. They are not scanner options and are not in Canonical.
+	Groups []string
+	User   string
 }
 
 var optionValues = map[string][]string{
@@ -212,10 +215,25 @@ var optionValues = map[string][]string{
 }
 
 // ParseOptions reads the query of the request line. An unknown parameter or
-// value, a repeated parameter, or an unknown lane is an error.
+// value, a repeated parameter, or an unknown lane is an error. `group` may be
+// given up to 8 times, each a different name.
 func (f *Front) ParseOptions(q url.Values) (Options, bool) {
 	var o Options
 	for k, vs := range q {
+		if k == "group" {
+			if len(vs) > config.MaxGroups {
+				return o, false
+			}
+			seen := map[string]bool{}
+			for _, g := range vs {
+				if !config.GroupName.MatchString(g) || seen[g] {
+					return o, false
+				}
+				seen[g] = true
+			}
+			o.Groups = vs
+			continue
+		}
 		if len(vs) != 1 {
 			return o, false
 		}
@@ -226,6 +244,12 @@ func (f *Front) ParseOptions(q url.Values) (Options, bool) {
 				return o, false
 			}
 			o.Lane = v
+			continue
+		case "user":
+			if !config.UserName.MatchString(v) {
+				return o, false
+			}
+			o.User = v
 			continue
 		case "archives", "onlimit", "heavy":
 			ok := false
@@ -248,6 +272,24 @@ func (f *Front) ParseOptions(q url.Values) (Options, bool) {
 		}
 	}
 	return o, true
+}
+
+// Allowed reports whether the consumer may name the groups and the user the options name.
+func (o Options) Allowed(c config.Consumer) bool {
+	for _, g := range o.Groups {
+		if !c.AllowsGroup(g) {
+			return false
+		}
+	}
+	return o.User == "" || c.AllowsUser(o.User)
+}
+
+// Labels are the scan's groups and user: those the job named, or else the consumer's own groups.
+func (o Options) Labels(c config.Consumer) (groups []string, user string) {
+	if len(o.Groups) > 0 {
+		return o.Groups, o.User
+	}
+	return c.Groups, o.User
 }
 
 // Canonical is the option string stored in the job record: the options that
@@ -353,7 +395,7 @@ func (f *Front) webhook(w http.ResponseWriter, r *http.Request) {
 
 	// 4. The options from the request line, on a ping as well as a scan.
 	opts, ok := f.ParseOptions(r.URL.Query())
-	if !ok {
+	if !ok || !opts.Allowed(consumer) {
 		f.reject(w, http.StatusBadRequest, reasonBadOption)
 		return
 	}

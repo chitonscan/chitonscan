@@ -31,8 +31,10 @@ paths:
         Served by ingress. The body is signed: the header carries the HMAC-SHA256 of the exact bytes of the
         body, keyed with a consumer's shared secret. Per-scanner options are given in the query string:
         `archives` (`open` or `skip`), `onlimit` (`warn`, `fail` or `ignore`), `lane` (a configured lane)
-        and `heavy` (`auto`, `always` or `never`). An unknown parameter or value is refused with 400, on a
-        `ping` as well as a `scan`.
+        and `heavy` (`auto`, `always` or `never`). The scan's dashboard labels may be given too: `group`, up to
+        8 times, each a different name that the consumer's `allowed_groups` allows, and `user`, once, if its
+        `allowed_users` allows it. An unknown parameter or value, or a label the consumer may not name, is
+        refused with 400 `bad option`, on a `ping` as well as a `scan`.
       security:
         - entrepotSignature: []
       parameters:
@@ -48,6 +50,20 @@ paths:
         - name: heavy
           in: query
           schema: {enum: [auto, always, never]}
+        - name: group
+          in: query
+          description: A group the scan belongs to. Without any, the consumer's own `groups`.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 8
+            uniqueItems: true
+            items: {type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$'}
+        - name: user
+          in: query
+          description: The person the scan is assigned to.
+          schema: {type: string, pattern: '^[A-Za-z0-9._@+:-]{1,254}$'}
         - name: X-Entrepot-Event
           in: header
           description: Repeats the body's `type`. Ignored.

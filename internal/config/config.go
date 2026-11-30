@@ -51,6 +51,79 @@ type Consumer struct {
 	Name   string `json:"name"`
 	Secret string `json:"secret"`
 	Lane   string `json:"lane,omitempty"`
+	// Groups are the dashboard groups the consumer's scans belong to when a job names none: up to 8.
+	// `group`, a single name, is read as a one-item list.
+	Groups []string `json:"groups,omitempty"`
+	Group  string   `json:"group,omitempty"`
+	// AllowedGroups are the groups a job may name in its `group` option, each exact or ending in `*`.
+	// Without any the option is refused.
+	AllowedGroups []string `json:"allowed_groups,omitempty"`
+	// AllowedUsers are the users a job may name in its `user` option, each exact, starting with `*`, or `*` alone.
+	// Without any the option is refused.
+	AllowedUsers []string `json:"allowed_users,omitempty"`
+}
+
+// MaxGroups is the most groups a scan, or a consumer's own list, may have.
+const MaxGroups = 8
+
+// GroupName and UserName are the forms of a group and of a user label.
+var (
+	GroupName = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
+	UserName  = regexp.MustCompile(`^[A-Za-z0-9._@+:-]{1,254}$`)
+)
+
+// AllowsGroup reports whether a job of this consumer may name the group.
+func (c Consumer) AllowsGroup(g string) bool {
+	for _, a := range c.AllowedGroups {
+		if a == g || (strings.HasSuffix(a, "*") && strings.HasPrefix(g, a[:len(a)-1])) {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsUser reports whether a job of this consumer may name the user.
+func (c Consumer) AllowsUser(u string) bool {
+	for _, a := range c.AllowedUsers {
+		if a == u || (strings.HasPrefix(a, "*") && strings.HasSuffix(u, a[1:])) {
+			return true
+		}
+	}
+	return false
+}
+
+// labels checks the consumer's groups and allowances, and folds `group` into Groups.
+func (c *Consumer) labels() error {
+	if c.Group != "" {
+		if len(c.Groups) > 0 {
+			return fmt.Errorf("consumer %q has both group and groups", c.Name)
+		}
+		c.Groups, c.Group = []string{c.Group}, ""
+	}
+	if len(c.Groups) > MaxGroups {
+		return fmt.Errorf("consumer %q has %d groups; the most is %d", c.Name, len(c.Groups), MaxGroups)
+	}
+	seen := map[string]bool{}
+	for _, g := range c.Groups {
+		if !GroupName.MatchString(g) {
+			return fmt.Errorf("consumer %q: group %q must be 1 to 64 characters from A-Z a-z 0-9 . _ : -", c.Name, g)
+		}
+		if seen[g] {
+			return fmt.Errorf("consumer %q names group %q twice", c.Name, g)
+		}
+		seen[g] = true
+	}
+	for _, a := range c.AllowedGroups {
+		if p := strings.TrimSuffix(a, "*"); p != "" && !GroupName.MatchString(p) {
+			return fmt.Errorf("consumer %q: allowed group %q must be a group name, or one that ends in *", c.Name, a)
+		}
+	}
+	for _, a := range c.AllowedUsers {
+		if p := strings.TrimPrefix(a, "*"); p != "" && !UserName.MatchString(p) {
+			return fmt.Errorf("consumer %q: allowed user %q must be a user name, or one that starts with *", c.Name, a)
+		}
+	}
+	return nil
 }
 
 // Valkey is a connection to a Valkey instance.
@@ -464,6 +537,12 @@ func (l *loader) ingress(c *Config) Ingress {
 	}
 	if len(in.Consumers) == 0 {
 		l.fail("CHITOND_CONSUMERS_FILE", fmt.Errorf("lists no consumers"))
+	}
+	for i := range in.Consumers {
+		if err := in.Consumers[i].labels(); err != nil {
+			l.fail("CHITOND_CONSUMERS_FILE", err)
+			return in
+		}
 	}
 	share := l.get("CHITOND_CONSUMER_SHARE")
 	n := len(in.Consumers)

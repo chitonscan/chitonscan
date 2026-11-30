@@ -487,6 +487,56 @@ func TestOptions(t *testing.T) {
 	}
 }
 
+// FR-31: a job's groups and user are accepted only as the consumer's entry allows; they are labels, not scanner options.
+func TestGroupAndUserOptions(t *testing.T) {
+	r := newRig(t, func(c *config.Config) {
+		c.Ingress.Consumers = []config.Consumer{{
+			Name: "entrepot", Secret: exampleSecret, Groups: []string{"platform"},
+			AllowedGroups: []string{"cust:*", "security"}, AllowedUsers: []string{"*@example.org"},
+		}, {Name: "plain", Secret: secondSecret}}
+	})
+	ping := map[string]any{"type": "ping", "scanner": "x"}
+	eight := "group=cust:1&group=cust:2&group=cust:3&group=cust:4&group=cust:5&group=cust:6&group=cust:7&group=security"
+	for _, q := range []string{"group=cust:1", "group=cust:1&group=security", eight, "user=ann@example.org", "group=cust:9&user=bob@example.org&archives=skip"} {
+		r.want(r.post(WebhookPath+"?"+q, ping, exampleSecret), 200, `{"ok":true}`)
+	}
+	for _, q := range []string{
+		eight + "&group=cust:8",       // a ninth
+		"group=cust:1&group=cust:1",   // repeated
+		"group=other",                 // not allowed
+		"group=a%20b",                 // not a group name
+		"group=",                      // empty
+		"user=ann@example.com",        // not allowed
+		"user=ann@example.org&user=x", // twice
+		"user=a%20b@example.org",      // not a user name
+	} {
+		r.want(r.post(WebhookPath+"?"+q, ping, exampleSecret), 400, "bad option")
+		r.want(r.post(WebhookPath+"?"+q, scan("g", nil), exampleSecret), 400, "bad option")
+	}
+	// A consumer with no allowances may name neither.
+	r.want(r.post(WebhookPath+"?group=security", ping, secondSecret), 400, "bad option")
+	r.want(r.post(WebhookPath+"?user=ann@example.org", ping, secondSecret), 400, "bad option")
+	// They are not scanner options.
+	r.want(r.post(WebhookPath+"?group=security&user=ann@example.org&archives=skip", scan("labelled", nil), exampleSecret), 202, "")
+	if rec, _ := r.record("entrepot", "labelled"); rec.Opts != "archives=skip" {
+		t.Fatalf("opts %q", rec.Opts)
+	}
+}
+
+// The scan's labels: the groups the job named, or else the consumer's own.
+func TestLabels(t *testing.T) {
+	c := config.Consumer{Groups: []string{"platform"}}
+	if g, u := (Options{Groups: []string{"a", "b"}, User: "ann"}).Labels(c); len(g) != 2 || g[0] != "a" || u != "ann" {
+		t.Fatalf("named: %v %q", g, u)
+	}
+	if g, u := (Options{}).Labels(c); len(g) != 1 || g[0] != "platform" || u != "" {
+		t.Fatalf("consumer's: %v %q", g, u)
+	}
+	if g, _ := (Options{}).Labels(config.Consumer{}); len(g) != 0 {
+		t.Fatalf("none: %v", g)
+	}
+}
+
 // FR-18: where a job may point.
 func TestAddresses(t *testing.T) {
 	denied := []string{"http://127.0.0.1/a", "http://127.1.2.3:8080/a", "http://[::1]/a", "http://169.254.169.254/latest", "http://[fe80::1]/a", "http://0.0.0.0/a"}
