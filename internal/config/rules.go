@@ -92,6 +92,8 @@ var workerRules = []rule{
 			return fmt.Sprintf("CHITOND_ARCHIVE_RATIO must be at least 1, not %d", w.ArchiveRatio)
 		case w.ArchiveRatioAfter < 0:
 			return fmt.Sprintf("CHITOND_ARCHIVE_RATIO_AFTER must be at least 0, not %d", w.ArchiveRatioAfter)
+		case w.BombProbe < 0 || w.BombProbe > w.ArchiveSize:
+			return "CHITOND_BOMB_PROBE must be at least 0 and at most CHITOND_ARCHIVE_SIZE"
 		}
 		return ""
 	}},

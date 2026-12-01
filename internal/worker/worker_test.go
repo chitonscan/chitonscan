@@ -151,6 +151,7 @@ func newRig(t *testing.T, mod func(*config.Worker), runner func(context.Context,
 		WorkDir: t.TempDir(), Slots: 2, Lease: lease, ReapInterval: 100 * time.Millisecond, MaxAttempts: 3, MaxYields: 10,
 		JobTimeout: 5 * time.Second, ShutdownGrace: 300 * time.Millisecond, Block: 100 * time.Millisecond,
 		MaxFileBytes: 2 << 20, ChunkSize: 1 << 20, MaxTotalBytes: 16 << 20, OnLimit: "warn", OnNotOpened: "note", FetchAttempts: 3,
+		ArchiveDepth: 6, ArchiveEntries: 100000, ArchiveSize: 32 << 30, ArchiveRatio: 1000, ArchiveRatioAfter: 1 << 30, BombProbe: 64 << 20,
 	}
 	if mod != nil {
 		mod(&cfg)

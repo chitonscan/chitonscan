@@ -89,6 +89,7 @@ func baseCfg(t *testing.T) config.Worker {
 		OnLimit: config.OnLimitWarn, OnNotOpened: config.OnNotOpenedNote,
 		FetchAttempts: 3,
 		DecoderMemory: 256 * mib, RarEncryptedExit: 11, RarTimeout: 30 * time.Minute,
+		ArchiveDepth: 6, ArchiveEntries: 100000, ArchiveSize: 32 << 30, ArchiveRatio: 1000, BombProbe: 64 * mib,
 	}
 }
 
