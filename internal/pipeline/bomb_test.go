@@ -387,7 +387,12 @@ func TestBombWholeToTheEngine(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := tc.data()
-			f := archiveFixture(t, func(c *config.Worker) { c.MaxFileBytes, c.ChunkSize, c.JobTimeout = 1<<30, 1<<30, 20*time.Minute })
+			f := archiveFixture(t, func(c *config.Worker) {
+				c.MaxFileBytes, c.ChunkSize, c.JobTimeout = 1<<30, 1<<30, 20*time.Minute
+				// ChitonScan's own check (step 5a) would stop these first; it is best effort, so this measures what the engine
+				// does with a bomb that gets past it.
+				c.ArchiveSize, c.ArchiveRatio, c.ArchiveDepth, c.BombProbe = 1<<50, 1<<40, 64, 0
+			})
 			f.serveSized("/bomb", data)
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 			defer cancel()
