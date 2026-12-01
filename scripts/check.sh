@@ -82,6 +82,12 @@ docker run --rm --network "container:$name" -v "$PWD:/src" -w /src -v "$name-sca
 		echo "-- again against the real scan engine" &&
 		CHITOND_TEST_CLAMD=tcp://127.0.0.1:3310 CHITOND_TEST_CLAMD_DIR=/scan \
 			go test -count=1 $RACEFLAG ./internal/engine ./internal/pipeline ./internal/app &&
+		echo "-- what the real scan engine does with a bomb sent to it whole" &&
+		CHITOND_TEST_CLAMD=tcp://127.0.0.1:3310 CHITOND_TEST_CLAMD_DIR=/scan CHITOND_TEST_BOMB_ENGINE=1 \
+			go test -count=1 -v -timeout 20m -run TestBombWholeToTheEngine ./internal/pipeline >/tmp/bomb.out 2>&1
+		bomb=$?
+		grep -E "^(=== RUN|--- |    bomb_test|ok|FAIL)" /tmp/bomb.out
+		[ "$bomb" = 0 ] &&
 		if [ -n "$BIG" ]; then
 			echo "-- the size tests: a 2.2 GiB file and a 3 GiB tarball, against the real engine (minutes)" &&
 			CHITOND_TEST_BIG=1 CHITOND_TEST_CLAMD=tcp://127.0.0.1:3310 CHITOND_TEST_CLAMD_DIR=/scan \

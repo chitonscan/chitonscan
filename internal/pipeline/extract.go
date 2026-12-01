@@ -383,12 +383,23 @@ func (w *walker) nestedRandom(ctx context.Context, rd io.Reader, kind akind, pat
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	n, err := io.Copy(tmp, io.LimitReader(rd, room+1))
-	if err != nil {
-		if w.readErr != nil {
-			return nil, w.readFailure(ctx, w.readErr)
-		}
+	// The copy stops one byte past the size the entry declared: an entry that holds more than its header said is damaged, or a bomb,
+	// and ends the scan at once, having written no more than it declared. One of unknown size stops past the room there is.
+	limit := room
+	if size > 0 {
+		limit = size
+	}
+	src := &readErrs{r: rd}
+	n, err := io.Copy(tmp, io.LimitReader(src, limit+1))
+	switch {
+	case err != nil && w.readErr != nil:
+		return nil, w.readFailure(ctx, w.readErr)
+	case err != nil && src.err != nil: // the entry could not be read: its decompressor or its archive refused it
+		return nil, w.readFailure(ctx, src.err)
+	case err != nil:
 		return nil, errNoScratch
+	case size > 0 && n > size:
+		return nil, limitErr{limFormat}
 	}
 	if n > room { // more than it said: scan what there is as an ordinary entry
 		w.nested = true
@@ -589,6 +600,20 @@ func (w *walker) over(total int64) error {
 		return limitErr{limRatio}
 	}
 	return nil
+}
+
+// readErrs remembers the error that ended a read, so that a failed copy says whether the reading or the writing failed.
+type readErrs struct {
+	r   io.Reader
+	err error
+}
+
+func (e *readErrs) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && err != io.EOF {
+		e.err = err
+	}
+	return n, err
 }
 
 // inflateReader meters what a decompressor produces. Bytes the engine never sees are metered too:
