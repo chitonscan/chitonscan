@@ -284,10 +284,10 @@ func TestBombEntryLargerThanDeclared(t *testing.T) {
 	}
 }
 
-// zeros reads as an endless run of zero bytes.
-type zeros struct{}
+// zeroBytes reads as an endless run of zero bytes.
+type zeroBytes struct{}
 
-func (zeros) Read(p []byte) (int, error) {
+func (zeroBytes) Read(p []byte) (int, error) {
 	clear(p)
 	return len(p), nil
 }
@@ -306,7 +306,7 @@ func deflated(r io.Reader) ([]byte, uint32, int64) {
 // 42.zip is: each level's entries are one deflated stream, written fan times. With 4,294,967,295-byte leaves it is the real thing
 // in all but its bytes.
 func rawBomb(levels, fan int, leaf int64) []byte {
-	comp, crc, n := deflated(io.LimitReader(zeros{}, leaf))
+	comp, crc, n := deflated(io.LimitReader(zeroBytes{}, leaf))
 	var cur []byte
 	for l := 1; l <= levels; l++ {
 		var b bytes.Buffer
