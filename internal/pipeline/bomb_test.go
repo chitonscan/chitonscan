@@ -113,6 +113,7 @@ func bombCfg(c *config.Worker) {
 	c.ArchiveRatioAfter, c.ArchiveRatio = 64<<10, 50
 	c.ArchiveEntries, c.ArchiveSize, c.ArchiveDepth = 100000, 1<<40, 6
 	c.BundleBytes, c.BundleEntries = 128<<10, 50
+	c.BombProbe = 16 << 20
 }
 
 // mode runs a case in inline mode and with a spool, where an archive above the largest file is fanned out.
@@ -415,4 +416,56 @@ func pow(b, e int) int64 {
 		n *= int64(b)
 	}
 	return n
+}
+
+// Step 5a: a bomb small enough to go to the engine whole is stopped by ChitonScan's check first, naming the budget it passed, and the
+// engine never sees it; what is not a bomb goes to the engine as before.
+func TestBombCheckBeforeTheEngine(t *testing.T) {
+	inner := zipOf(t, ent{name: "x.bin", data: filler(64 << 10)})
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want string // the budget, or empty for an artefact that goes to the engine
+		mod  func(*config.Worker)
+	}{
+		{"42.zip shape", rawBomb(5, 16, 1<<20, false), limRatio, nil},
+		{"42.zip shape, ratio budget very high", rawBomb(5, 16, 1<<20, false), limSize, func(c *config.Worker) { c.ArchiveRatio, c.ArchiveSize = 1<<30, 64<<20 }},
+		{"42.zip shape, depth budget 3", rawBomb(5, 16, 1<<20, false), limDepth, func(c *config.Worker) { c.ArchiveRatio, c.ArchiveDepth = 1<<30, 3 }},
+		{"many different files", distinctBomb(40, 1<<20), limRatio, nil},
+		{"overlapping entries", overlapZip(t, 200, 1<<20, 1<<10), limRatio, nil},
+		{"a nested zip larger than it declared", lyingZip(t, []ent{{name: "in.zip", data: inner}}, "in.zip", 1<<10), limFormat, nil},
+		{"a gzip of zeros", gz(make([]byte, 8<<20)), limRatio, nil},
+		{"a tar.xz of zeros", xzOf(t, tarOf(t, ent{name: "z", data: make([]byte, 8<<20)}), 1<<20), limRatio, nil},
+		{"a tar declaring more than the size budget", tarOf(t, ent{name: "a", data: filler(64 << 10)}), limSize, func(c *config.Worker) { c.ArchiveSize = 32 << 10 }},
+		{"an ordinary zip", zipOf(t, smallEnts(20)...), "", nil},
+		{"an ordinary tar.gz", gz(tarOf(t, smallEnts(20)...)), "", nil},
+		{"a gzip of zeros, with the probe off", gz(make([]byte, 8<<20)), "", func(c *config.Worker) { c.BombProbe = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := archiveFixture(t, func(c *config.Worker) {
+				bombCfg(c)
+				c.MaxFileBytes = 1 << 20
+				if tc.mod != nil {
+					tc.mod(c)
+				}
+			})
+			if len(tc.data) > int(f.p.Cfg.MaxFileBytes) {
+				t.Fatalf("the bomb is %d bytes: it would be walked, not checked", len(tc.data))
+			}
+			res := f.archive("/b", tc.data)
+			if res.Mode != ModeWhole {
+				t.Fatalf("mode %q", res.Mode)
+			}
+			if tc.want == "" {
+				if res.Outcome != Clean {
+					t.Fatalf("outcome %s, body %s: it should have gone to the engine", res.Outcome, res.Body)
+				}
+				return
+			}
+			wantLimit(t, res, tc.want)
+			if res.Verdict != nil {
+				t.Fatal("a bomb's limit was cached")
+			}
+		})
+	}
 }

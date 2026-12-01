@@ -193,6 +193,7 @@ type Worker struct {
 	ArchiveSize       int64
 	ArchiveRatio      int
 	ArchiveRatioAfter int64 // the ratio is applied once more than this has expanded
+	BombProbe         int64 // how much the bomb check expands of an archive within the largest file; 0 turns the probe of streams off
 	// DecoderMemory is the most one decompression stream (xz, zstd or bzip2) may use.
 	DecoderMemory int64
 	// RarCommand is the operator's own RAR tooling, a command line run without a shell in which {file} is the staged archive.
@@ -584,6 +585,7 @@ func (l *loader) worker() Worker {
 		ArchiveSize:       l.size("CHITOND_ARCHIVE_SIZE", 32<<30),
 		ArchiveRatio:      l.integer("CHITOND_ARCHIVE_RATIO", 1000),
 		ArchiveRatioAfter: l.size("CHITOND_ARCHIVE_RATIO_AFTER", 1<<30),
+		BombProbe:         l.size("CHITOND_BOMB_PROBE", 64<<20),
 		DecoderMemory:     l.size("CHITOND_DECODER_MEMORY", 256<<20),
 		RarCommand:        l.str("CHITOND_RAR_COMMAND", ""),
 		RarEncryptedExit:  l.integer("CHITOND_RAR_ENCRYPTED_EXIT", 11),

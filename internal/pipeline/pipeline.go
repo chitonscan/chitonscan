@@ -252,6 +252,17 @@ func (r *run) run(ctx context.Context) Result {
 		return r.fanRun(ctx, stagedSrc(f, kind, r.res.Size), stagedPos{size: r.res.Size, sum: r.res.SHA256})
 	}
 
+	// Step 5a: an archive within the largest file, which the engine opens itself, is first checked for a bomb.
+	if !r.archive && r.res.Size <= cfg.MaxFileBytes && bombChecked(kind) {
+		if le, ok := r.bombCheck(ctx, f, kind); !ok {
+			return Result{} // the job's context ended
+		} else if le != nil {
+			r.res.Mode = ModeWhole
+			r.noCache = true
+			return r.classify(ctx, limitReply(le.name))
+		}
+	}
+
 	t1 := r.p.now()
 	var reply engine.Reply
 	switch {

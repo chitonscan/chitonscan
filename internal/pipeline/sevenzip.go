@@ -25,6 +25,11 @@ func (w *walker) sevenzip(ctx context.Context, ra io.ReaderAt, size int64, path 
 	if len(zr.File) > w.cfg.ArchiveEntries {
 		return nil, limitErr{limEntries}
 	}
+	if w.check != nil {
+		if err := w.check.sevenDirectory(w, zr); err != nil {
+			return nil, err
+		}
+	}
 	seen := map[int]bool{}
 	for _, f := range zr.File {
 		if seen[f.Stream] || f.UncompressedSize == 0 {
@@ -52,8 +57,10 @@ func (w *walker) sevenzip(ctx context.Context, ra io.ReaderAt, size int64, path 
 		if err := w.tick(ctx); err != nil {
 			return nil, err
 		}
-		if err := w.count(len(f.Name)); err != nil {
-			return nil, err
+		if w.check == nil { // the check counted the directory already
+			if err := w.count(len(f.Name)); err != nil {
+				return nil, err
+			}
 		}
 		if !f.Mode().IsRegular() {
 			continue // directories, links and the rest

@@ -145,12 +145,17 @@ type walker struct {
 
 	// u is set when the archive is fanned out: entries go to bundles in the spool instead of to the engine.
 	u *fanner
+	// check is set when the walk is the bomb check (bombcheck.go): nothing is sent to the engine.
+	check *checkState
 }
 
 // encrypted is the encrypted-entry decision (scan pipeline, step 4a): every encrypted entry the walk meets, inline, in
 // a walk that fans out or in a bundle, comes here. In this version it always rejects, so the walk stops at the first one, before
 // anything in it is expanded. A later version that handles password-protected archives changes only this.
 func (w *walker) encrypted(path string) error {
+	if w.check != nil {
+		return errCheckDone // the engine rejects it: the check has nothing to add
+	}
 	return rejectErr{path: path}
 }
 
@@ -279,6 +284,11 @@ func (w *walker) stream(ctx context.Context, rd io.Reader, kind akind, path stri
 			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeGNUSparse && hdr.Typeflag != tar.TypeCont {
 				continue
 			}
+			if w.check != nil {
+				if err := w.check.declare(w, hdr.Size); err != nil {
+					return nil, err
+				}
+			}
 			if h, err := w.content(ctx, tr, joinPath(path, hdr.Name), hdr.Size, depth); h != nil || err != nil {
 				return h, err
 			}
@@ -299,6 +309,11 @@ func (w *walker) zip(ctx context.Context, ra io.ReaderAt, size int64, path strin
 	if err != nil {
 		return nil, limitErr{limFormat}
 	}
+	if w.check != nil {
+		if err := w.check.zipDirectory(w, zr); err != nil {
+			return nil, err
+		}
+	}
 	// A password-protected archive is rejected at its first encrypted entry, before anything in it is expanded.
 	for _, f := range zr.File {
 		if f.Flags&1 != 0 || f.Method == 99 {
@@ -309,8 +324,10 @@ func (w *walker) zip(ctx context.Context, ra io.ReaderAt, size int64, path strin
 		if err := w.tick(ctx); err != nil {
 			return nil, err
 		}
-		if err := w.count(len(f.Name)); err != nil {
-			return nil, err
+		if w.check == nil { // the check counted the directory already
+			if err := w.count(len(f.Name)); err != nil {
+				return nil, err
+			}
 		}
 		if !f.Mode().IsRegular() {
 			continue // directories, links and the rest
@@ -356,7 +373,7 @@ func (w *walker) content(ctx context.Context, rd io.Reader, path string, size in
 	case kind.randomAccess():
 		return w.nestedRandom(ctx, br, kind, path, size, depth)
 	case kind == kindRar:
-		if w.cfg.RarCommand != "" {
+		if w.cfg.RarCommand != "" && w.check == nil {
 			return w.nestedRar(ctx, br, path, size, depth)
 		}
 		w.rar = true // scanned as an ordinary entry, and reported as not opened
@@ -395,10 +412,16 @@ func (w *walker) nestedRandom(ctx context.Context, rd io.Reader, kind akind, pat
 	case err != nil && w.readErr != nil:
 		return nil, w.readFailure(ctx, w.readErr)
 	case err != nil && src.err != nil: // the entry could not be read: its decompressor or its archive refused it
+		if w.check != nil && errors.Is(src.err, zip.ErrFormat) {
+			w.check.overDeclared = true // the zip reader refuses an entry that holds more than it declared
+		}
 		return nil, w.readFailure(ctx, src.err)
 	case err != nil:
 		return nil, errNoScratch
 	case size > 0 && n > size:
+		if w.check != nil {
+			w.check.overDeclared = true
+		}
 		return nil, limitErr{limFormat}
 	}
 	if n > room { // more than it said: scan what there is as an ordinary entry
@@ -425,6 +448,9 @@ func (w *walker) leaf(ctx context.Context, rd io.Reader, path string, size int64
 	}
 	if w.u != nil {
 		return w.u.leaf(ctx, rd, path, size)
+	}
+	if w.check != nil {
+		return nil, w.check.leaf(rd, size)
 	}
 	br := &budgetReader{w: w, ctx: ctx, r: rd, max: size}
 	if m := w.r.p.Metrics; m != nil {
@@ -640,6 +666,10 @@ func (i *inflateReader) Read(p []byte) (int, error) {
 	w.inflated += int64(n)
 	if e := w.over(w.inflated); e != nil {
 		w.readErr, err = e, e
+	} else if c := w.check; c != nil {
+		if e := c.probe(w); e != nil {
+			w.readErr, err = e, e
+		}
 	}
 	return n, err
 }
