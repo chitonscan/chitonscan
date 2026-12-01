@@ -391,7 +391,7 @@ func TestBombWholeToTheEngine(t *testing.T) {
 				c.MaxFileBytes, c.ChunkSize, c.JobTimeout = 1<<30, 1<<30, 20*time.Minute
 				// ChitonScan's own check (step 5a) would stop these first; it is best effort, so this measures what the engine
 				// does with a bomb that gets past it.
-				c.ArchiveSize, c.ArchiveRatio, c.ArchiveDepth, c.BombProbe = 1<<50, 1<<40, 64, 0
+				c.ArchiveSize, c.ArchiveRatio, c.ArchiveDepth, c.ArchiveEntries, c.BombProbe = 1<<50, 1<<40, 64, 1<<30, 0
 			})
 			f.serveSized("/bomb", data)
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
