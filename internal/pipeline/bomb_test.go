@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
@@ -247,3 +249,170 @@ func TestBomb42Real(t *testing.T) {
 }
 
 func enc(sig string) (string, bool) { return engine.Encrypted(sig) }
+
+// lyingZip is a zip of the entries whose directory declares the entry named lie to be declared bytes long, whatever it holds.
+func lyingZip(t *testing.T, es []ent, lie string, declared uint32) []byte {
+	t.Helper()
+	z := zipOf(t, es...)
+	eocd := len(z) - 22
+	at := int(binary.LittleEndian.Uint32(z[eocd+16:]))
+	for at < eocd {
+		nameLen := int(binary.LittleEndian.Uint16(z[at+28:]))
+		if string(z[at+46:at+46+nameLen]) == lie {
+			binary.LittleEndian.PutUint32(z[at+24:], declared)
+			return z
+		}
+		at += 46 + nameLen + int(binary.LittleEndian.Uint16(z[at+30:])) + int(binary.LittleEndian.Uint16(z[at+32:]))
+	}
+	t.Fatalf("no entry %s", lie)
+	return nil
+}
+
+// An entry that holds more than its zip declared ends the scan as a limit (ExtractFormat) once it passes the declared size: a file,
+// and a zip inside the zip, which is copied aside no further than it declared and is never opened.
+func TestBombEntryLargerThanDeclared(t *testing.T) {
+	file := lyingZip(t, []ent{{name: "fill", data: filler(300 << 10)}, {name: "a.bin", data: filler(64 << 10)}}, "a.bin", 1<<10)
+	inner := zipOf(t, ent{name: "x.bin", data: filler(64 << 10)})
+	nested := lyingZip(t, []ent{{name: "fill", data: filler(300 << 10)}, {name: "in.zip", data: inner}}, "in.zip", 1<<10)
+	for name, data := range map[string][]byte{"a file": file, "a nested zip": nested} {
+		t.Run(name, func(t *testing.T) {
+			eachMode(t, func(t *testing.T, m mode) {
+				res, _ := m.run(t, nil, data)
+				wantLimit(t, res, limFormat)
+			})
+		})
+	}
+}
+
+// zeroBytes reads as an endless run of zero bytes.
+type zeroBytes struct{}
+
+func (zeroBytes) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// deflated is r deflated, with its CRC-32 and length.
+func deflated(r io.Reader) rawEntry {
+	var b bytes.Buffer
+	fw, _ := flate.NewWriter(&b, flate.DefaultCompression)
+	h := crc32.NewIEEE()
+	n, _ := io.Copy(io.MultiWriter(fw, h), r)
+	_ = fw.Close()
+	return rawEntry{b.Bytes(), h.Sum32(), n}
+}
+
+// rawEntry is a zip entry's deflated bytes, CRC-32 and expanded size.
+type rawEntry struct {
+	comp []byte
+	crc  uint32
+	n    int64
+}
+
+// zipOfRaw is a zip of entries already deflated.
+func zipOfRaw(names []string, es []rawEntry) []byte {
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for i, e := range es {
+		w, _ := zw.CreateRaw(&zip.FileHeader{Name: names[i], Method: zip.Deflate, CRC32: e.crc,
+			CompressedSize64: uint64(len(e.comp)), UncompressedSize64: uint64(e.n)})
+		_, _ = w.Write(e.comp)
+	}
+	_ = zw.Close()
+	return b.Bytes()
+}
+
+// rawBomb has the shape of 42.zip, levels deep with fan entries at each level and leaves of zeros of the given size, built the way
+// 42.zip is: every entry of a level is the same deflated stream. With marked set, the first entry at every level differs, and its
+// leaf starts with the test signature: a scan that reaches the bottom must find it.
+func rawBomb(levels, fan int, leaf int64, marked bool) []byte {
+	plain := deflated(io.LimitReader(zeroBytes{}, leaf))
+	mark := plain
+	if marked {
+		mark = deflated(io.MultiReader(bytes.NewReader(marker()), io.LimitReader(zeroBytes{}, leaf-int64(len(marker())))))
+	}
+	var top []byte
+	for l := 1; l <= levels; l++ {
+		names := make([]string, fan)
+		ps, ms := make([]rawEntry, fan), make([]rawEntry, fan)
+		for i := range names {
+			names[i] = fmt.Sprintf("%d.zip", i)
+			if l == 1 {
+				names[i] = fmt.Sprintf("f%d.bin", i)
+			}
+			ps[i], ms[i] = plain, plain
+		}
+		ms[0] = mark
+		pz, mz := zipOfRaw(names, ps), zipOfRaw(names, ms)
+		top = mz
+		if l < levels {
+			plain, mark = deflated(bytes.NewReader(pz)), deflated(bytes.NewReader(mz))
+		}
+	}
+	return top
+}
+
+// distinctBomb is a zip of n leaves of zeros of the given size, each starting with its own number, so that no two are the same:
+// an engine that scans identical files once must expand every one of them.
+func distinctBomb(n int, leaf int64) []byte {
+	names, es := make([]string, n), make([]rawEntry, n)
+	for i := range names {
+		names[i] = fmt.Sprintf("f%d.bin", i)
+		es[i] = deflated(io.MultiReader(strings.NewReader(fmt.Sprintf("leaf %08d\n", i)), io.LimitReader(zeroBytes{}, leaf-14)))
+	}
+	return zipOfRaw(names, es)
+}
+
+// A bomb within the largest file is not walked by ChitonScan: it is staged and sent to the engine whole, and the engine opens it
+// under its own limits (clamd.conf). This measures what the real engine does with one: the outcome and how long the engine took.
+// It fails when a bomb is reported clean though the engine cannot have read all of it, when the engine misses a signature at the
+// bottom of one, or when it is still working after 4 minutes. Run by scripts/check.sh against the real engine, with
+// CHITOND_TEST_BOMB_ENGINE set.
+func TestBombWholeToTheEngine(t *testing.T) {
+	if _, _, ok := realEngine(); !ok || os.Getenv("CHITOND_TEST_BOMB_ENGINE") == "" {
+		t.Skip("needs the real engine and CHITOND_TEST_BOMB_ENGINE")
+	}
+	for _, tc := range []struct {
+		name     string
+		data     func() []byte
+		expands  int64
+		infected bool // the test signature is at the bottom
+		distinct bool // no two leaves are the same
+	}{
+		{"42.zip shape: 5 levels of 16, identical 1 MiB leaves", func() []byte { return rawBomb(5, 16, 1<<20, false) }, pow(16, 5) << 20, false, false},
+		{"the same, with the signature at the bottom of one branch", func() []byte { return rawBomb(5, 16, 1<<20, true) }, pow(16, 5) << 20, true, false},
+		{"2 levels of 100, identical 1 MiB leaves", func() []byte { return rawBomb(2, 100, 1<<20, false) }, 10000 << 20, false, false},
+		{"40 different leaves of 128 MiB, 5 GiB in all", func() []byte { return distinctBomb(40, 128<<20) }, 40 * 128 << 20, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := tc.data()
+			f := archiveFixture(t, func(c *config.Worker) { c.MaxFileBytes, c.ChunkSize, c.JobTimeout = 1<<30, 1<<30, 20*time.Minute })
+			f.serveSized("/bomb", data)
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+			defer cancel()
+			t0 := time.Now()
+			res, err := f.p.Run(ctx, Job{Key: "k1", ArtefactURL: f.srv.URL + "/bomb?token=secret-token", Name: "lodash", Version: "4.17.20"})
+			took := time.Since(t0)
+			t.Logf("bomb: %d bytes; expands to %d bytes; mode %s; outcome %s; signature %q; the engine took %s; err %v",
+				len(data), tc.expands, res.Mode, res.Outcome, res.Signature, took.Round(time.Millisecond), err)
+			switch {
+			case res.Mode != ModeWhole:
+				t.Fatalf("the bomb was not sent to the engine whole: mode %q", res.Mode)
+			case ctx.Err() != nil:
+				t.Fatalf("the engine was still working on a %d-byte file after %s", len(data), took.Round(time.Second))
+			case tc.infected && res.Outcome != Infected:
+				t.Fatalf("the engine did not reach the signature at the bottom: %s %s", res.Outcome, res.Body)
+			case tc.distinct && res.Outcome == Clean:
+				t.Fatalf("5 GiB of different content, beyond MaxScanSize, was reported clean: %s", res.Body)
+			}
+		})
+	}
+}
+
+func pow(b, e int) int64 {
+	n := int64(1)
+	for ; e > 0; e-- {
+		n *= int64(b)
+	}
+	return n
+}
