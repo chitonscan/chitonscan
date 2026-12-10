@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "chitonscan",
+      "credentials": [{ "accessKey": "chitonscan", "secretKey": "chitonscan-test-secret" }],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

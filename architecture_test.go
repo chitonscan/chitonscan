@@ -1,0 +1,114 @@
+package chitonscan_test
+
+// The dependency rule of the system design, and which module may import which library, checked on every build.
+// See docs/system/index.md#modules and docs/lld/index.md in chitonscan-design.
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const module = "github.com/chitonscan/chitonscan"
+
+// leaves import no other module of the service.
+var leaves = []string{"config", "crypt", "token", "obs"}
+
+// onlyMain may be imported by cmd/chitond and nothing else.
+var onlyMain = []string{"frontdoor", "worker", "web"}
+
+// libraries may be imported only by the packages listed, so each can be replaced in one place.
+var libraries = map[string][]string{
+	"github.com/hibiken/asynq":          {"internal/queue"},
+	"github.com/aws/aws-sdk-go-v2":      {"internal/store", "internal/storage"},
+	"github.com/pressly/goose":          {"internal/db"},
+	"github.com/jackc/pgx":              {"internal/db", "internal/records", "internal/identity", "internal/audit", "internal/web", "cmd/chitond"},
+	"github.com/redis/go-redis":         {"internal/queue", "internal/cache", "internal/identity", "internal/web", "cmd/chitond"},
+	"github.com/elastic/go-seccomp-bpf": {"internal/inspect"},
+}
+
+// imports maps each package directory (relative to the repository) to what its non-test files import.
+func imports(t *testing.T) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	for _, root := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && (d.Name() == "testdata" || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			dir := filepath.ToSlash(filepath.Dir(path))
+			for _, spec := range f.Imports {
+				p, _ := strconv.Unquote(spec.Path.Value)
+				out[dir] = append(out[dir], p)
+			}
+			return nil
+		})
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+// moduleOf returns the service module a package directory belongs to: "config" for internal/config/…, "" otherwise.
+func moduleOf(dir string) string {
+	rest, ok := strings.CutPrefix(dir, "internal/")
+	if !ok {
+		return ""
+	}
+	name, _, _ := strings.Cut(rest, "/")
+	return name
+}
+
+func TestDependencyRule(t *testing.T) {
+	for dir, imps := range imports(t) {
+		own := moduleOf(dir)
+		for _, imp := range imps {
+			target, ok := strings.CutPrefix(imp, module+"/")
+			if !ok {
+				continue
+			}
+			to := moduleOf(target)
+			if slices.Contains(leaves, own) && to != "" && to != own {
+				t.Errorf("%s imports %s: %s depends on no other module", dir, imp, own)
+			}
+			if slices.Contains(onlyMain, to) && to != own && dir != "cmd/chitond" {
+				t.Errorf("%s imports %s: only cmd/chitond may", dir, imp)
+			}
+			if dir == "cmd/chitonscan" || strings.HasPrefix(dir, "cmd/chitonscan/") {
+				t.Errorf("%s imports %s: the client uses only the public API", dir, imp)
+			}
+		}
+	}
+}
+
+func TestLibrariesStayInTheirModules(t *testing.T) {
+	for dir, imps := range imports(t) {
+		for _, imp := range imps {
+			for lib, allowed := range libraries {
+				if imp != lib && !strings.HasPrefix(imp, lib+"/") {
+					continue
+				}
+				if !slices.ContainsFunc(allowed, func(a string) bool { return dir == a || strings.HasPrefix(dir, a+"/") }) {
+					t.Errorf("%s imports %s: only %v may", dir, imp, allowed)
+				}
+			}
+		}
+	}
+}

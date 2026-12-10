@@ -1,13 +1,17 @@
-// Command chitonscan is a command-line scanner modelled on clamscan. It does not embed a scan engine: it sends files to a
-// worker over the direct scan API, as clamdscan does to clamd.
+// Command chitonscan is the ChitonScan client. It speaks only the public /v1 API.
+//
+// It is built in work package 1.10; until then it only reports its version.
 package main
 
 import (
+	"fmt"
 	"os"
-
-	"github.com/chitonscan/chitonscan/internal/scanclient"
 )
 
+// version is set at build time with -ldflags "-X main.version=…".
+var version = "dev"
+
 func main() {
-	os.Exit(scanclient.Run(os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr))
+	fmt.Fprintf(os.Stderr, "chitonscan %s: not built yet\n", version)
+	os.Exit(2)
 }

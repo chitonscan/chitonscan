@@ -9,10 +9,67 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    name: scripts/check.sh
-    runs-on: ubuntu-latest
+  test:
+    name: test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      # The same script a contributor runs before pushing: see CONTRIBUTING.md.
-      - run: scripts/check.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: go.mod is tidy
+        run: go mod tidy -diff
+      - run: go vet ./...
+      - name: Unit tests, with the race detector
+        run: go test -race ./...
+
+  integration:
+    name: integration (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Start the compose stack
+        run: docker compose -f deploy/compose/compose.yaml up -d --wait
+      - name: Integration tests
+        env:
+          CHITOND_TEST_POSTGRES: 127.0.0.1:5432
+          CHITOND_TEST_VALKEY: 127.0.0.1:6379
+          CHITOND_TEST_S3: http://127.0.0.1:8333
+          CHITOND_TEST_CLAMD: ${{ github.workspace }}/deploy/compose/run/clamd.sock
+          CHITOND_TEST_OIDC: http://localhost:5556/dex
+        run: go test -race -tags integration ./...
+      - name: Logs
+        if: failure()
+        run: docker compose -f deploy/compose/compose.yaml logs
+      - name: Stop the compose stack
+        if: always()
+        run: docker compose -f deploy/compose/compose.yaml down -v
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: latest
