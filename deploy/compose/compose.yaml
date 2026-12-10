@@ -57,7 +57,8 @@ services:
       # clamd's socket, shared with the tests on the host (CHITOND_TEST_CLAMD=deploy/compose/run/clamd.sock).
       - ./run:/run/clamav
     healthcheck:
-      test: ["CMD", "clamdcheck.sh"]
+      # PING over the socket named in clamd.conf.
+      test: ["CMD", "clamdscan", "--ping", "1"]
       interval: 5s
       retries: 60
 
