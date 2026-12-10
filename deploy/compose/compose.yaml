@@ -50,7 +50,8 @@ services:
       CLAMAV_NO_FRESHCLAMD: "true"
       CLAMAV_NO_MILTERD: "true"
     volumes:
-      - ./clamd/test.hdb:/var/lib/clamav/test.hdb:ro
+      # Outside /var/lib/clamav, which the image's entrypoint takes ownership of.
+      - ./clamd/signatures:/signatures:ro
       - ./clamd/clamd.conf:/etc/clamav/clamd.conf:ro
       # clamd's socket, shared with the tests on the host (CHITOND_TEST_CLAMD=deploy/compose/run/clamd.sock).
       - ./run:/run/clamav
