@@ -13,7 +13,7 @@ go test -race ./...            # unit tests; no services needed
 Integration tests need the compose stack (PostgreSQL, Valkey, SeaweedFS, clamd with a test signature, and Dex):
 
 ```sh
-docker compose -f deploy/compose/compose.yaml up -d --wait
+docker compose -f deploy/compose/compose.yaml up -d --wait --wait-timeout 300
 go test -race -tags integration ./...
 docker compose -f deploy/compose/compose.yaml down -v
 ```

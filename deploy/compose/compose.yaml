@@ -1,7 +1,7 @@
 # The stack the integration tests run against, on a developer's machine and in CI.
 # Test credentials only: nothing here is for a real deployment, which is the chart's (chitonscan-helm).
 #
-#   docker compose -f deploy/compose/compose.yaml up -d --wait
+#   docker compose -f deploy/compose/compose.yaml up -d --wait --wait-timeout 300
 #   go test -race -tags integration ./...
 #   docker compose -f deploy/compose/compose.yaml down -v
 
@@ -34,7 +34,7 @@ services:
 
   seaweedfs:
     image: chrislusf/seaweedfs:latest
-    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json"]
+    command: ["server", "-ip.bind=0.0.0.0", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json"]
     volumes:
       - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
     ports: ["127.0.0.1:8333:8333"]
@@ -44,7 +44,8 @@ services:
       retries: 60
 
   clamd:
-    image: clamav/clamav:1.5
+    # The Debian-based image: the Alpine one has no arm64 build.
+    image: clamav/clamav-debian:1.5
     environment:
       # No signature download: clamd loads only the test database below.
       CLAMAV_NO_FRESHCLAMD: "true"
