@@ -1,0 +1,193 @@
+// Package records is the scan rows of PostgreSQL: the row of each scan, its findings and its timeline. See
+// docs/lld/records.md in chitonscan-design. Its SQL is its own, with pgx; the pool comes from db.
+package records
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// ErrNotFound is a scan that has no row.
+var ErrNotFound = errors.New("records: not found")
+
+// Scan is one row of scans, with its findings when asked for. A column that can be NULL is a pointer, so that NULL
+// stays distinct from empty.
+type Scan struct {
+	ID               string     `db:"id"`
+	GroupID          *string    `db:"group_id"`
+	Via              string     `db:"via"`
+	State            string     `db:"state"`
+	UserID           *string    `db:"user_id"`
+	TokenID          *string    `db:"token_id"`
+	Submitter        string     `db:"submitter"`
+	Resume           *string    `db:"resume"`
+	CallerJobID      *string    `db:"caller_job_id"`
+	FileName         *string    `db:"file_name"`
+	Size             *int64     `db:"size"`
+	SHA256           *string    `db:"sha256"`
+	Outcome          *string    `db:"outcome"`
+	Reason           *string    `db:"reason"`
+	Detail           *string    `db:"detail"`
+	Mode             *string    `db:"mode"`
+	SignatureVersion *string    `db:"signature_version"`
+	CallbackState    *string    `db:"callback_state"`
+	CallbackUntil    *time.Time `db:"callback_until"`
+	Storage          *string    `db:"storage"`
+	Target           *string    `db:"target"`
+	ByReference      bool       `db:"by_reference"`
+	Placement        string     `db:"placement"`
+	PlacementReason  *string    `db:"placement_reason"`
+	PlacedTo         *string    `db:"placed_to"`
+	HeldUntil        *time.Time `db:"held_until"`
+	Caution          bool       `db:"caution"`
+	CautionReasons   []string   `db:"caution_reasons"`
+	DetectedType     *string    `db:"detected_type"`
+	Coverage         *string    `db:"coverage"`
+	ReceivedAt       time.Time  `db:"received_at"`
+	CompletedAt      *time.Time `db:"completed_at"`
+
+	Findings []Finding `db:"-"` // only from Get, and only for a completed scan
+}
+
+// Finding is one signature found in a scan, and where.
+type Finding struct {
+	Signature, Kind, Severity string
+	Location                  []string // path within nested archives, outermost first
+}
+
+// Completion is what Complete writes, in one transaction.
+type Completion struct {
+	Outcome, Reason, Detail, Mode, Coverage, SignatureVersion, DetectedType string // "" is written as NULL, but Outcome
+	Size                                                                    *int64 // nil, and NULL, when not known
+	SHA256                                                                  string // "", and NULL, when not known
+	Caution                                                                 bool
+	CautionReasons                                                          []string
+	Findings                                                                []Finding
+	CallbackPending                                                         bool       // keep resume and set callback_state pending
+	CallbackUntil                                                           *time.Time // with CallbackPending: when retrying the callback ends
+}
+
+// Placement is the columns placement, placement_reason, placed_to and held_until.
+type Placement struct {
+	State, Reason, PlacedTo string // "" is written as NULL
+	HeldUntil               *time.Time
+}
+
+// ListQuery selects the scans a caller may see, newest first.
+type ListQuery struct {
+	UserID   string   // the caller's own scans
+	GroupIDs []string // the groups the caller may view
+	Group    string   // optional, narrows to this group; a group not in GroupIDs gives nothing
+	Outcome  string   // optional
+	Before   *Cursor  // the last row of the previous page; nil starts at the newest
+	Limit    int
+}
+
+// Cursor is a place in the list: the last row of a page.
+type Cursor struct {
+	ReceivedAt time.Time
+	ID         string
+}
+
+// Store is the scan rows, on a pool whose role has the grants for what is called.
+type Store struct{ pool *pgxpool.Pool }
+
+// New returns a Store on pool.
+func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// columns is every column of scans, in the order of Scan's fields.
+const columns = `id, group_id, via, state, user_id,
+	token_id, submitter, resume, caller_job_id, file_name, size, sha256, outcome, reason, detail,
+	mode, signature_version, callback_state, callback_until, storage, target, by_reference, placement,
+	placement_reason, placed_to, held_until, caution, caution_reasons, detected_type, coverage, received_at,
+	completed_at`
+
+// Get is the scan with its findings, if it is completed: they are written with its completion, so a row that is not
+// yet completed has none to show.
+func (s *Store) Get(ctx context.Context, id string) (*Scan, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+columns+" FROM scans WHERE id = $1", id)
+	if err != nil {
+		return nil, fmt.Errorf("records: get %s: %w", id, err)
+	}
+	sc, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[Scan])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("records: get %s: %w", id, err)
+	}
+	if sc.State != "completed" {
+		return &sc, nil
+	}
+	rows, err = s.pool.Query(ctx, `SELECT signature, kind, severity, location FROM scan_findings
+		WHERE scan_id = $1 ORDER BY n`, id)
+	if err != nil {
+		return nil, fmt.Errorf("records: get %s: findings: %w", id, err)
+	}
+	if sc.Findings, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Finding]); err != nil {
+		return nil, fmt.Errorf("records: get %s: findings: %w", id, err)
+	}
+	return &sc, nil
+}
+
+// List is one page of the scans the caller may see: its own and those of the groups it may view, newest first, from
+// after q.Before. A Group that is not one of q.GroupIDs gives nothing.
+func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
+	if q.Limit < 1 {
+		return nil, errors.New("records: list: Limit is not set")
+	}
+	if q.Group != "" && !slices.Contains(q.GroupIDs, q.Group) {
+		return nil, nil
+	}
+	var user any
+	if q.UserID != "" {
+		user = q.UserID
+	}
+	args := []any{user, append([]string{}, q.GroupIDs...)}
+	where := []string{"(user_id = $1 OR group_id = ANY($2))"}
+	add := func(cond string, v ...any) {
+		args = append(args, v...)
+		where = append(where, fmt.Sprintf(cond, len(args)-len(v)+1, len(args)))
+	}
+	if q.Group != "" {
+		add("group_id = $%[1]d", q.Group)
+	}
+	if q.Outcome != "" {
+		add("outcome = $%[1]d", q.Outcome)
+	}
+	if q.Before != nil {
+		add("(received_at, id) < ($%[1]d, $%[2]d)", q.Before.ReceivedAt, q.Before.ID)
+	}
+	args = append(args, q.Limit)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf("SELECT %s FROM scans WHERE %s ORDER BY received_at DESC, id DESC LIMIT $%d",
+		columns, strings.Join(where, " AND "), len(args)), args...)
+	if err != nil {
+		return nil, fmt.Errorf("records: list: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[Scan])
+	if err != nil {
+		return nil, fmt.Errorf("records: list: %w", err)
+	}
+	return out, nil
+}
+
+// Unfinished is the scans that are not completed and were received before olderThan, oldest first, without findings.
+func (s *Store) Unfinished(ctx context.Context, olderThan time.Time) ([]Scan, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+columns+` FROM scans WHERE state <> 'completed' AND received_at < $1
+		ORDER BY received_at`, olderThan)
+	if err != nil {
+		return nil, fmt.Errorf("records: unfinished: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[Scan])
+	if err != nil {
+		return nil, fmt.Errorf("records: unfinished: %w", err)
+	}
+	return out, nil
+}
