@@ -30,6 +30,7 @@ const testOnly = "internal/db/dbtest"
 var libraries = map[string][]string{
 	"github.com/hibiken/asynq":            {"internal/queue"},
 	"github.com/aws/aws-sdk-go-v2":        {"internal/store", "internal/storage"},
+	"github.com/aws/smithy-go":            {"internal/store", "internal/storage"},
 	"github.com/pressly/goose":            {"internal/db"},
 	"github.com/jackc/pgx":                {"internal/db", "internal/records", "internal/identity", "internal/audit", "internal/web", "cmd/chitond"},
 	"github.com/redis/go-redis":           {"internal/queue", "internal/cache", "internal/identity", "internal/web", "cmd/chitond"},
