@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chitonscan.io/schemas/storage-location.schema.json",
+  "title": "Storage location",
+  "description": "The config column of a storage_locations row. The location's name is the row's name; an s3 location's credentials are kept, encrypted, in the row's credentials column.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type"],
+  "properties": {
+    "type": { "enum": ["s3", "volume"] },
+    "url": {
+      "description": "s3: http(s)://host[:port]/bucket[/prefix], with optional region, addressing (path or virtual) and ca parameters, the form of s3.url.",
+      "type": "string",
+      "pattern": "^https?://"
+    },
+    "path": { "description": "volume: the absolute path where the volume is mounted in every worker.", "type": "string", "pattern": "^/" },
+    "groups": { "description": "Group ids it is offered to.", "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "users": { "description": "Usernames it is offered to personally.", "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "deliver": { "description": "Accepts uploads delivered to it.", "type": "boolean" },
+    "unsure": { "description": "For a deliver location: where an unsure or unscannable upload goes, another deliver location's name or delete. Default delete.", "type": "string", "minLength": 1 },
+    "infected": { "description": "For a deliver location: where an infected upload goes, another deliver location's name or delete. Default delete.", "type": "string", "minLength": 1 },
+    "reference": { "description": "Accepts references to artefacts in it.", "type": "boolean" },
+    "record": { "description": "For references: tag or move. Default tag for s3, move for volume.", "enum": ["tag", "move"] },
+    "outcome_paths": {
+      "description": "For move: the directories, inside the location, for each outcome.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clean", "pua", "infected"],
+      "properties": {
+        "clean": { "type": "string" },
+        "pua": { "type": "string" },
+        "infected": { "type": "string" }
+      }
+    }
+  },
+  "oneOf": [
+    { "properties": { "type": { "const": "s3" } }, "required": ["url"], "not": { "required": ["path"] } },
+    { "properties": { "type": { "const": "volume" } }, "required": ["path"], "not": { "required": ["url"] } }
+  ]
+}
