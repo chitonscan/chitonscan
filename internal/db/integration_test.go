@@ -36,7 +36,7 @@ func TestMigrate(t *testing.T) {
 	var versions []int64
 	rows, _ := pool.Query(t.Context(), "SELECT version_id FROM goose_db_version WHERE version_id > 0 ORDER BY id")
 	versions, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil || !slices.Equal(versions, []int64{1}) {
+	if err != nil || !slices.Equal(versions, []int64{1, 2}) {
 		t.Errorf("applied %v, %v; want each migration once", versions, err)
 	}
 
@@ -57,6 +57,10 @@ func TestMigrate(t *testing.T) {
 	if n != 1 {
 		t.Errorf("migration 1 recorded %d times", n)
 	}
+	_ = dbtest.Open(t, "chitond_migrate", name).QueryRow(t.Context(), "SELECT count(*) FROM goose_db_version WHERE version_id = 2").Scan(&n)
+	if n != 1 {
+		t.Errorf("migration 2 recorded %d times", n)
+	}
 }
 
 func TestCheckVersion(t *testing.T) {
@@ -65,11 +69,11 @@ func TestCheckVersion(t *testing.T) {
 	if err := db.CheckVersion(t.Context(), ingress); err != nil {
 		t.Errorf("equal version: %v", err)
 	}
-	dbtest.AdminExec(t, name, "INSERT INTO goose_db_version (version_id, is_applied) VALUES (2, true)")
+	dbtest.AdminExec(t, name, "INSERT INTO goose_db_version (version_id, is_applied) VALUES (3, true)")
 	if err := db.CheckVersion(t.Context(), ingress); err != nil {
 		t.Errorf("higher version: %v", err)
 	}
-	dbtest.AdminExec(t, name, "DELETE FROM goose_db_version WHERE version_id >= 1")
+	dbtest.AdminExec(t, name, "DELETE FROM goose_db_version WHERE version_id >= 2")
 	if err := db.CheckVersion(t.Context(), ingress); !errors.Is(err, db.ErrSchemaTooOld) {
 		t.Errorf("lower version: %v", err)
 	}
@@ -83,7 +87,7 @@ var grants = map[string][]string{
 		"users(id,username,oidc_issuer,password_change_required,disabled_at):S",
 		"groups:S", "memberships:S", "permission_levels:S", "sessions:S", "sessions(last_seen):U",
 		"oidc_grants(user_id):S",
-		"api_tokens(id,kind,ident,token_hash,owner_id,group_id,permission,expires_at,revoked_at):S",
+		"api_tokens(id,kind,ident,token_hash,owner_id,group_id,permission,expires_at,revoked_at,last_used_at):S",
 		"api_tokens(last_used_at):U", "scans:SID", "scans(resume):U", "scan_findings:S",
 	},
 	"chitond_worker": {
