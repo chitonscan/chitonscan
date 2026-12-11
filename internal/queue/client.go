@@ -1,0 +1,364 @@
+package queue
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+)
+
+// Client is admission, deciding, part results, completing and queuing; used by ingress, web and workers.
+type Client struct {
+	rdb *redis.Client
+	aq  *asynq.Client
+	now func() time.Time
+}
+
+// NewClient uses rdb, the shared client from NewValkey, for its own calls and for asynq's.
+func NewClient(rdb *redis.Client) *Client {
+	return &Client{rdb: rdb, aq: asynq.NewClientFromRedisClient(rdb), now: time.Now}
+}
+
+// Reservation is what reserve needs to admit a scan.
+type Reservation struct {
+	ScanID     string
+	Owner      string // the group, or the user for an unassigned scan
+	JobID      string // a webhook's jobId; empty when there is none
+	QueueLimit int    // admission.queue_limit
+	OwnerShare int    // admission.owner_share, a percentage of QueueLimit
+	Record     Job    // the record's fields; its non-zero fields are written, and phase is reserved
+}
+
+// Reserve admits a scan: ErrQueueFull, ErrOwnerShare, or, for a jobId already used by the owner, ErrInProgress while
+// that scan is reserved and a *DuplicateError naming it after.
+func (c *Client) Reserve(ctx context.Context, r Reservation) error {
+	keys := []string{jobKey(r.ScanID), admAllKey, admOwnerKey(r.Owner)}
+	if r.JobID != "" {
+		keys = append(keys, idemKey(r.Owner, r.JobID))
+	}
+	rec := r.Record
+	rec.Owner, rec.JobID = r.Owner, r.JobID
+	ownerLimit := (r.QueueLimit*r.OwnerShare + 99) / 100 // an owner may always have one, when its share is above 0
+	args := append([]any{r.ScanID, r.QueueLimit, ownerLimit, c.now().Unix(), int(keep.Seconds())}, fields(&rec)...)
+	status, err := run(ctx, c.rdb, reserveScript, keys, args...)
+	if err != nil {
+		return err
+	}
+	existing, dup := strings.CutPrefix(status, "duplicate:")
+	if !dup {
+		return nil
+	}
+	j, err := c.Job(ctx, existing)
+	if err != nil {
+		return err
+	}
+	if j != nil && j.Phase == PhaseReserved {
+		return ErrInProgress
+	}
+	return &DuplicateError{ScanID: existing}
+}
+
+// Release removes an undecided reserved scan: its record, its admission entries, its password and its idempotency
+// key. ErrNotFound, ErrAlreadyDecided, ErrPhase.
+func (c *Client) Release(ctx context.Context, scanID string) error {
+	j, err := c.Job(ctx, scanID)
+	if err != nil {
+		return err
+	}
+	if j == nil {
+		return ErrNotFound
+	}
+	keys := []string{jobKey(scanID), admAllKey, admOwnerKey(j.Owner), pwKey(scanID)}
+	if j.JobID != "" {
+		keys = append(keys, idemKey(j.Owner, j.JobID))
+	}
+	_, err = run(ctx, c.rdb, releaseScript, keys, scanID)
+	return err
+}
+
+// Decide sets the scan's outcome, once: ErrAlreadyDecided, ErrNotFound. Whoever decides queues finish, except while
+// the scan is reserved.
+func (c *Client) Decide(ctx context.Context, scanID, outcome, reason string) error {
+	_, err := run(ctx, c.rdb, decideScript, []string{jobKey(scanID)}, outcome, reason)
+	return err
+}
+
+// PhaseChange is a move of the phase: reserved to active, or between active and awaiting_password.
+type PhaseChange struct {
+	From, To string
+	// The upload's hashes and size, written whenever the record exists, move or no move.
+	SHA256, SHA1, MD5 string
+	Size              int64
+	// Set's non-zero fields are written with the move: stage and task; waitUntil when entering a wait; the new task
+	// when leaving it.
+	Set Job
+	// Password, when leaving a wait, is stored in pw:.
+	Password string
+}
+
+// SetPhase moves the phase: ErrPhase, ErrAlreadyDecided, ErrNotFound.
+func (c *Client) SetPhase(ctx context.Context, scanID string, ch PhaseChange) error {
+	switch [2]string{ch.From, ch.To} {
+	case [2]string{PhaseReserved, PhaseActive}, [2]string{PhaseActive, PhaseAwaitingPassword},
+		[2]string{PhaseAwaitingPassword, PhaseActive}:
+	default:
+		return fmt.Errorf("queue: no move from %q to %q", ch.From, ch.To)
+	}
+	always := fields(&Job{SHA256: ch.SHA256, SHA1: ch.SHA1, MD5: ch.MD5, Size: ch.Size})
+	args := append([]any{ch.From, ch.To, ch.Password, len(always) / 2}, always...)
+	args = append(args, fields(&ch.Set)...)
+	_, err := run(ctx, c.rdb, setPhaseScript, []string{jobKey(scanID), pwKey(scanID)}, args...)
+	return err
+}
+
+// StorePassword keeps the archive password given with a request until the scan completes.
+func (c *Client) StorePassword(ctx context.Context, scanID, password string) error {
+	if err := c.rdb.Set(ctx, pwKey(scanID), password, 0).Err(); err != nil {
+		return fmt.Errorf("queue: store password: %w", err)
+	}
+	return nil
+}
+
+// Part is one part of a chunked or walked scan.
+type Part struct {
+	N       int
+	SHA256  string          // a bundle's SHA-256, checked against part:{scanId}:made; empty for a chunk
+	Payload json.RawMessage // what the part covers, pipeline's; queue does not read it
+}
+
+// PartResult is what partDone counts and keeps.
+type PartResult struct {
+	Infected, PUA, Rejected, Failed bool            // the counters it adds to
+	Reason                          string          // the rejection reason, when Rejected
+	Detail                          json.RawMessage // findings, caution and rejection reasons, kept for finish
+}
+
+// PartDone runs partDone, and queues finish when it decided the scan. key is a part number, prepare, walk or whole.
+// It is the only way into partDone.
+func (c *Client) PartDone(ctx context.Context, scanID, key string, r PartResult, endOfWalk bool) error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return fmt.Errorf("queue: part result: %w", err)
+	}
+	keys := []string{jobKey(scanID), partKey(scanID), partDoneKey(scanID)}
+	status, err := run(ctx, c.rdb, partDoneScript, keys, key, r.Infected, r.PUA, r.Rejected, r.Failed, r.Reason, b, endOfWalk)
+	if err != nil || status != statusDecided {
+		return err
+	}
+	return c.Enqueue(ctx, Task{Kind: KindFinish, ScanID: scanID})
+}
+
+// PartResults are the results partDone kept, by part key, for finish.
+func (c *Client) PartResults(ctx context.Context, scanID string) (map[string]PartResult, error) {
+	m, err := c.rdb.HGetAll(ctx, partDoneKey(scanID)).Result()
+	if err != nil {
+		return nil, fmt.Errorf("queue: part results: %w", err)
+	}
+	out := make(map[string]PartResult, len(m))
+	for k, v := range m {
+		var r PartResult
+		if err := json.Unmarshal([]byte(v), &r); err != nil {
+			return nil, fmt.Errorf("queue: part result %s: %w", k, err)
+		}
+		out[k] = r
+	}
+	return out, nil
+}
+
+// Complete runs complete; the last step of finish.
+func (c *Client) Complete(ctx context.Context, scanID string) error {
+	j, err := c.Job(ctx, scanID)
+	if err != nil {
+		return err
+	}
+	if j == nil {
+		return ErrNotFound
+	}
+	keys := []string{jobKey(scanID), admAllKey, admOwnerKey(j.Owner), pwKey(scanID), partKey(scanID),
+		partMadeKey(scanID), partDoneKey(scanID)}
+	_, err = run(ctx, c.rdb, completeScript, keys, scanID, int(keep.Seconds()))
+	return err
+}
+
+// emit queues part p of a scan, as Scan's emit: nothing if the part already has a result; a bundle's SHA-256 is kept
+// the first time and compared after, and a different one decides the scan part_failed. total is set to N + 1 before
+// the part is queued.
+func (c *Client) emit(ctx context.Context, scanID string, p Part) error {
+	n := strconv.Itoa(p.N)
+	done, err := c.rdb.HExists(ctx, partDoneKey(scanID), n).Result()
+	if err != nil {
+		return fmt.Errorf("queue: emit: %w", err)
+	}
+	if done {
+		return nil
+	}
+	if p.SHA256 != "" {
+		set, err := c.rdb.HSetNX(ctx, partMadeKey(scanID), n, p.SHA256).Result()
+		if err != nil {
+			return fmt.Errorf("queue: emit: %w", err)
+		}
+		if !set {
+			made, err := c.rdb.HGet(ctx, partMadeKey(scanID), n).Result()
+			if err != nil {
+				return fmt.Errorf("queue: emit: %w", err)
+			}
+			if made != p.SHA256 {
+				return c.partChanged(ctx, scanID, p.N)
+			}
+		}
+	}
+	if err := c.rdb.HSet(ctx, partKey(scanID), "total", p.N+1).Err(); err != nil {
+		return fmt.Errorf("queue: emit: %w", err)
+	}
+	payload, err := json.Marshal(p)
+	if err != nil {
+		return fmt.Errorf("queue: emit: %w", err)
+	}
+	return c.Enqueue(ctx, Task{Kind: KindPart, ScanID: scanID, N: p.N, Payload: payload})
+}
+
+// ErrPartChanged is emit's error when a part's bundle differs from the one first queued under its number; the scan
+// has been decided part_failed.
+var ErrPartChanged = errors.New("queue: part differs from the one first queued")
+
+func (c *Client) partChanged(ctx context.Context, scanID string, n int) error {
+	if err := c.Decide(ctx, scanID, OutcomeFailed, "part_failed"); err != nil && !errors.Is(err, ErrAlreadyDecided) {
+		return err
+	}
+	if err := c.Enqueue(ctx, Task{Kind: KindFinish, ScanID: scanID}); err != nil {
+		return err
+	}
+	return fmt.Errorf("part %d: %w", n, ErrPartChanged)
+}
+
+// Waiter waits for a scan to finish.
+type Waiter interface {
+	Wait(ctx context.Context) error // nil when the scan finished; ctx's error when the wait ran out
+	Close() error
+}
+
+// Subscribe listens on fin:{scanId}; called before the scan is queued, so its end cannot be missed.
+func (c *Client) Subscribe(ctx context.Context, scanID string) (Waiter, error) {
+	ps := c.rdb.Subscribe(ctx, finChannel(scanID))
+	if _, err := ps.Receive(ctx); err != nil { // the subscription is confirmed
+		_ = ps.Close()
+		return nil, fmt.Errorf("queue: subscribe: %w", err)
+	}
+	return waiter{ps}, nil
+}
+
+type waiter struct{ ps *redis.PubSub }
+
+func (w waiter) Wait(ctx context.Context) error {
+	if _, err := w.ps.ReceiveMessage(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("queue: wait: %w", err)
+	}
+	return nil
+}
+
+func (w waiter) Close() error { return w.ps.Close() }
+
+// Finished publishes fin:{scanId}.
+func (c *Client) Finished(ctx context.Context, scanID string) error {
+	if err := c.rdb.Publish(ctx, finChannel(scanID), "").Err(); err != nil {
+		return fmt.Errorf("queue: finished: %w", err)
+	}
+	return nil
+}
+
+// fields returns j's non-zero fields as field, value pairs, by their redis tags.
+func fields(j *Job) []any {
+	var out []any
+	v := reflect.ValueOf(j).Elem()
+	for i := range v.NumField() {
+		tag := v.Type().Field(i).Tag.Get("redis")
+		if tag == "" || tag == "-" || v.Field(i).IsZero() {
+			continue
+		}
+		out = append(out, tag, v.Field(i).Interface())
+	}
+	return out
+}
+
+// Task kinds.
+const (
+	KindPrepare    = "prepare"
+	KindScan       = "scan"
+	KindScanResume = "scan:resume"
+	KindPart       = "part"
+	KindFinish     = "finish"
+	KindPlace      = "place"
+	KindCallback   = "callback"
+	KindLost       = "lost"
+	KindRetention  = "retention"
+	KindStorage    = "storage"
+)
+
+// queueOf is each kind's queue (system design: Tasks).
+var queueOf = map[string]string{
+	KindPrepare: "prepare", KindScan: "scan", KindScanResume: "scan", KindPart: "part", KindFinish: "finish",
+	KindPlace: "transfer", KindCallback: "callback",
+	KindLost: "maintenance", KindRetention: "maintenance", KindStorage: "maintenance",
+}
+
+// Task is a task to queue.
+type Task struct {
+	Kind    string // prepare, scan, scan:resume, part, finish, place, callback, lost, retention, storage
+	ScanID  string
+	N       int             // part number, for a part
+	Payload json.RawMessage // what a part covers; what to place; the callback's address and body
+	Period  string          // the period's start, for a periodic task
+}
+
+// envelope is asynq's payload: the task, and when it was queued, for queue_wait_seconds.
+type envelope struct {
+	Task   Task  `json:"task"`
+	Queued int64 `json:"queued"` // Unix milliseconds
+}
+
+// id is the task's fixed id, so queuing it again while it is still there does nothing.
+func (t Task) id() string {
+	switch t.Kind {
+	case KindPart:
+		return t.ScanID + ":p" + strconv.Itoa(t.N)
+	case KindLost, KindRetention, KindStorage:
+		return t.Kind + ":" + t.Period
+	}
+	return t.ScanID + ":" + t.Kind
+}
+
+// Enqueue queues t under its fixed id. A task already queued is not an error.
+func (c *Client) Enqueue(ctx context.Context, t Task) error { return c.enqueue(ctx, t) }
+
+func (c *Client) enqueue(ctx context.Context, t Task, opts ...asynq.Option) error {
+	q, ok := queueOf[t.Kind]
+	if !ok {
+		return fmt.Errorf("queue: unknown task kind %q", t.Kind)
+	}
+	b, err := json.Marshal(envelope{Task: t, Queued: c.now().UnixMilli()})
+	if err != nil {
+		return fmt.Errorf("queue: enqueue: %w", err)
+	}
+	opts = append([]asynq.Option{
+		asynq.TaskID(t.id()), asynq.Queue(q),
+		asynq.MaxRetry(1_000_000), // the library's own limit never applies; config.MaxAttempts is ours
+		asynq.Timeout(config.TaskTimeout),
+	}, opts...)
+	_, err = c.aq.EnqueueContext(ctx, asynq.NewTask(t.Kind, b), opts...)
+	if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		return fmt.Errorf("queue: enqueue %s: %w", t.id(), err)
+	}
+	return nil
+}

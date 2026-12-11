@@ -7,4 +7,14 @@ import "time"
 const (
 	// TaskTimeout is the task library's limit on one task, the longest scan.timeout allowed.
 	TaskTimeout = 24 * time.Hour
+	// StopCheck is how often a running task checks its scan.
+	StopCheck = 5 * time.Second
+	// RetryDelay is the longest wait in a slot when a task cannot go on yet.
+	RetryDelay = 30 * time.Second
+	// CallbackConcurrency is the callback tasks a worker runs at once.
+	CallbackConcurrency = 16
+	// TaskCheck is how often an idle task server looks for work.
+	TaskCheck = 100 * time.Millisecond
+	// MaxAttempts is the retries after which a task other than callback is given up.
+	MaxAttempts = 5
 )
