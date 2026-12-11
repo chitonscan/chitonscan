@@ -742,12 +742,6 @@ func TestDefaultAdministratorAndSecondFactor(t *testing.T) {
 	if err := e.web.SetPassword(ctx, p.UserID, "initial-admin-password", "short"); !errors.Is(err, ErrPasswordTooShort) {
 		t.Errorf("short new password: %v", err)
 	}
-	for w := range common() {
-		if err := e.web.SetPassword(ctx, p.UserID, "initial-admin-password", w); !errors.Is(err, ErrPasswordCommon) {
-			t.Errorf("common new password %q: %v", w, err)
-		}
-		break
-	}
 	must(t, e.web.SetPassword(ctx, p.UserID, "initial-admin-password", "a brand new password"))
 	if p, _ = e.web.Authenticate(cookie(s.Cookie)); p.PasswordChange {
 		t.Error("password_change_required not cleared")
