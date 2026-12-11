@@ -1,11 +1,9 @@
 //go:build integration
 
-package db
+package db_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,94 +21,15 @@ import (
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/crypt"
+	"github.com/chitonscan/chitonscan/internal/db"
+	"github.com/chitonscan/chitonscan/internal/db/dbtest"
 )
 
-// The compose stack's test credentials (deploy/compose).
-var passwords = map[string]string{
-	"postgres": "postgres", "chitond_migrate": "migrate", "chitond_ingress": "ingress",
-	"chitond_worker": "worker", "chitond_web": "web",
-}
-
-func address(t *testing.T) string {
-	t.Helper()
-	a := os.Getenv("CHITOND_TEST_POSTGRES")
-	if a == "" {
-		t.Skip("CHITOND_TEST_POSTGRES is not set")
-	}
-	return a
-}
-
-func connString(t *testing.T, user, database string) string {
-	return fmt.Sprintf("postgres://%s:%s@%s/%s?sslmode=disable", user, passwords[user], address(t), database)
-}
-
-// adminExec runs statements as the compose stack's superuser, in the database named.
-func adminExec(t *testing.T, database string, sql ...string) {
-	t.Helper()
-	conn, err := pgx.Connect(t.Context(), connString(t, "postgres", database))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(context.Background()) }()
-	for _, s := range sql {
-		if _, err := conn.Exec(t.Context(), s); err != nil {
-			t.Fatalf("%s: %v", s, err)
-		}
-	}
-}
-
-// newDatabase creates an empty database owned by chitond_migrate, as the deployment would, and drops it after the test.
-func newDatabase(t *testing.T) string {
-	t.Helper()
-	b := make([]byte, 6)
-	_, _ = rand.Read(b)
-	name := "chitonscan_t_" + hex.EncodeToString(b)
-	adminExec(t, "postgres", "CREATE DATABASE "+name+" OWNER chitond_migrate")
-	t.Cleanup(func() {
-		conn, err := pgx.Connect(context.Background(), connString(t, "postgres", "postgres"))
-		if err == nil {
-			_, _ = conn.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
-			_ = conn.Close(context.Background())
-		}
-	})
-	return name
-}
-
-// urlFile writes a database.url_file for user.
-func urlFile(t *testing.T, user, database string) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), user+".url")
-	if err := os.WriteFile(p, []byte(connString(t, user, database)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-func open(t *testing.T, user, database string) *pgxpool.Pool {
-	t.Helper()
-	pool, err := Open(t.Context(), urlFile(t, user, database))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
-}
-
-// migrated returns a new database with every migration applied.
-func migrated(t *testing.T) string {
-	t.Helper()
-	name := newDatabase(t)
-	if err := Migrate(t.Context(), open(t, "chitond_migrate", name)); err != nil {
-		t.Fatal(err)
-	}
-	return name
-}
-
 func TestMigrate(t *testing.T) {
-	name := newDatabase(t)
-	pool := open(t, "chitond_migrate", name)
+	name := dbtest.NewDatabase(t)
+	pool := dbtest.Open(t, "chitond_migrate", name)
 	for range 2 {
-		if err := Migrate(t.Context(), pool); err != nil {
+		if err := db.Migrate(t.Context(), pool); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -122,36 +41,36 @@ func TestMigrate(t *testing.T) {
 	}
 
 	// Two at once: one waits for the other.
-	name = newDatabase(t)
+	name = dbtest.NewDatabase(t)
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i := range 2 {
-		p := open(t, "chitond_migrate", name)
-		wg.Go(func() { errs[i] = Migrate(t.Context(), p) })
+		p := dbtest.Open(t, "chitond_migrate", name)
+		wg.Go(func() { errs[i] = db.Migrate(t.Context(), p) })
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	_ = open(t, "chitond_migrate", name).QueryRow(t.Context(), "SELECT count(*) FROM goose_db_version WHERE version_id = 1").Scan(&n)
+	_ = dbtest.Open(t, "chitond_migrate", name).QueryRow(t.Context(), "SELECT count(*) FROM goose_db_version WHERE version_id = 1").Scan(&n)
 	if n != 1 {
 		t.Errorf("migration 1 recorded %d times", n)
 	}
 }
 
 func TestCheckVersion(t *testing.T) {
-	name := migrated(t)
-	ingress := open(t, "chitond_ingress", name)
-	if err := CheckVersion(t.Context(), ingress); err != nil {
+	name := dbtest.Migrated(t)
+	ingress := dbtest.Open(t, "chitond_ingress", name)
+	if err := db.CheckVersion(t.Context(), ingress); err != nil {
 		t.Errorf("equal version: %v", err)
 	}
-	adminExec(t, name, "INSERT INTO goose_db_version (version_id, is_applied) VALUES (2, true)")
-	if err := CheckVersion(t.Context(), ingress); err != nil {
+	dbtest.AdminExec(t, name, "INSERT INTO goose_db_version (version_id, is_applied) VALUES (2, true)")
+	if err := db.CheckVersion(t.Context(), ingress); err != nil {
 		t.Errorf("higher version: %v", err)
 	}
-	adminExec(t, name, "DELETE FROM goose_db_version WHERE version_id >= 1")
-	if err := CheckVersion(t.Context(), ingress); !errors.Is(err, ErrSchemaTooOld) {
+	dbtest.AdminExec(t, name, "DELETE FROM goose_db_version WHERE version_id >= 1")
+	if err := db.CheckVersion(t.Context(), ingress); !errors.Is(err, db.ErrSchemaTooOld) {
 		t.Errorf("lower version: %v", err)
 	}
 }
@@ -183,8 +102,8 @@ var grants = map[string][]string{
 }
 
 func TestGrants(t *testing.T) {
-	name := migrated(t)
-	admin, err := pgx.Connect(t.Context(), connString(t, "postgres", name))
+	name := dbtest.Migrated(t)
+	admin, err := pgx.Connect(t.Context(), dbtest.ConnString(t, "postgres", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,12 +184,12 @@ func TestGrants(t *testing.T) {
 
 // TestRefusals runs, as each role, what the system design says it must be refused.
 func TestRefusals(t *testing.T) {
-	name := migrated(t)
-	adminExec(t, name,
+	name := dbtest.Migrated(t)
+	dbtest.AdminExec(t, name,
 		`INSERT INTO users (id, username, display_name, totp_secret) VALUES ('00000000-0000-0000-0000-000000000001', 'u', 'U', 'x')`,
 		`INSERT INTO oidc_grants VALUES ('00000000-0000-0000-0000-000000000001', 'r', now())`,
 		`INSERT INTO storage_locations VALUES ('loc', '{"type": "volume", "path": "/m"}', 'c')`)
-	web := open(t, "chitond_web", name)
+	web := dbtest.Open(t, "chitond_web", name)
 	if _, err := web.Exec(t.Context(), "INSERT INTO audit_log (actor_name, action, target) VALUES ('t', 'test', 'x')"); err != nil {
 		t.Fatalf("web adding to the audit log: %v", err)
 	}
@@ -287,7 +206,7 @@ func TestRefusals(t *testing.T) {
 		refused[role] = append(refused[role], "UPDATE audit_log SET action = 'changed'", "DELETE FROM audit_log")
 	}
 	for role, statements := range refused {
-		pool := open(t, role, name)
+		pool := dbtest.Open(t, role, name)
 		for _, s := range statements {
 			if _, err := pool.Exec(t.Context(), s); err == nil || !strings.Contains(err.Error(), "permission denied") {
 				t.Errorf("%s: %s: %v", role, s, err)
@@ -321,7 +240,7 @@ func TestRefusals(t *testing.T) {
 
 func seedConfig(t *testing.T, name string) {
 	t.Helper()
-	adminExec(t, name,
+	dbtest.AdminExec(t, name,
 		`INSERT INTO settings (key, value) VALUES ('scan.timeout', '"1h"'), ('archive.depth', '4')`,
 		`INSERT INTO storage_locations VALUES ('archive', '{"type": "s3", "url": "https://s3.example/archive"}', '\x0102')`,
 		`INSERT INTO groups (id, name) VALUES ('00000000-0000-0000-0000-0000000000aa', 'admins')`,
@@ -330,10 +249,10 @@ func seedConfig(t *testing.T, name string) {
 }
 
 func TestLoad(t *testing.T) {
-	name := migrated(t)
+	name := dbtest.Migrated(t)
 	seedConfig(t, name)
 	for _, role := range []config.Role{config.RoleIngress, config.RoleWorker, config.RoleWeb} {
-		raw, err := NewConfigSource(open(t, "chitond_"+string(role), name)).Load(t.Context(), role)
+		raw, err := db.NewConfigSource(dbtest.Open(t, "chitond_"+string(role), name)).Load(t.Context(), role)
 		if err != nil {
 			t.Errorf("%s: %v", role, err)
 			continue
@@ -357,7 +276,7 @@ func TestLoad(t *testing.T) {
 		}
 	}
 	// With no rows, the settings are an empty object.
-	raw, err := NewConfigSource(open(t, "chitond_worker", migrated(t))).Load(t.Context(), config.RoleWorker)
+	raw, err := db.NewConfigSource(dbtest.Open(t, "chitond_worker", dbtest.Migrated(t))).Load(t.Context(), config.RoleWorker)
 	if err != nil || string(raw.Settings) != "{}" {
 		t.Errorf("no rows: %s, %v", raw.Settings, err)
 	}
@@ -382,16 +301,16 @@ func notify(t *testing.T, pool *pgxpool.Pool, commit bool) {
 	}
 }
 
-func nextWithin(n *ConfigNotifier, d time.Duration) error {
+func nextWithin(n *db.ConfigNotifier, d time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
 	return n.Next(ctx)
 }
 
 func TestNotifier(t *testing.T) {
-	name := migrated(t)
-	web := open(t, "chitond_web", name)
-	n := NewConfigNotifier(urlFile(t, "chitond_worker", name), slog.New(slog.DiscardHandler))
+	name := dbtest.Migrated(t)
+	web := dbtest.Open(t, "chitond_web", name)
+	n := db.NewConfigNotifier(dbtest.URLFile(t, "chitond_worker", name), slog.New(slog.DiscardHandler))
 	defer n.Close()
 
 	if err := nextWithin(n, 5*time.Second); err != nil {
@@ -406,7 +325,8 @@ func TestNotifier(t *testing.T) {
 		t.Errorf("after a rolled-back NOTIFY: %v", err)
 	}
 
-	adminExec(t, name, fmt.Sprintf("SELECT pg_terminate_backend(%d)", n.conn.PgConn().PID()))
+	dbtest.AdminExec(t, name, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+		WHERE usename = 'chitond_worker' AND query = 'LISTEN chitond_config'`)
 	start := time.Now()
 	if err := nextWithin(n, 10*time.Second); err != nil {
 		t.Fatalf("after the connection was killed: %v", err)
@@ -419,9 +339,9 @@ func TestNotifier(t *testing.T) {
 }
 
 func TestConnectionString(t *testing.T) {
-	name := migrated(t)
-	file := urlFile(t, "chitond_web", name)
-	pool, err := Open(t.Context(), file)
+	name := dbtest.Migrated(t)
+	file := dbtest.URLFile(t, "chitond_web", name)
+	pool, err := db.Open(t.Context(), file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +356,7 @@ func TestConnectionString(t *testing.T) {
 	if u := user(); u != "chitond_web" {
 		t.Fatalf("connected as %s", u)
 	}
-	if err := os.WriteFile(file, []byte(connString(t, "chitond_worker", name)), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(dbtest.ConnString(t, "chitond_worker", name)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if u := user(); u != "chitond_web" {
@@ -450,17 +370,17 @@ func TestConnectionString(t *testing.T) {
 	if err := os.WriteFile(file, []byte("postgres://u:hunter2@[::1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(t.Context(), file); err == nil || strings.Contains(err.Error(), "hunter2") {
+	if _, err := db.Open(t.Context(), file); err == nil || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("a bad connection string: %v", err)
 	}
 }
 
 func TestReloading(t *testing.T) {
-	name := migrated(t)
+	name := dbtest.Migrated(t)
 	dep := testDeployment(t)
-	web := open(t, "chitond_web", name)
-	n := NewConfigNotifier(urlFile(t, "chitond_worker", name), slog.New(slog.DiscardHandler))
-	r := config.NewReloader(config.RoleWorker, dep, NewConfigSource(open(t, "chitond_worker", name)), n, slog.New(slog.DiscardHandler))
+	web := dbtest.Open(t, "chitond_web", name)
+	n := db.NewConfigNotifier(dbtest.URLFile(t, "chitond_worker", name), slog.New(slog.DiscardHandler))
+	r := config.NewReloader(config.RoleWorker, dep, db.NewConfigSource(dbtest.Open(t, "chitond_worker", name)), n, slog.New(slog.DiscardHandler))
 	changed := make(chan *config.Snapshot, 10)
 	r.OnChange(func(_, s *config.Snapshot) { changed <- s })
 	if err := r.Start(t.Context()); err != nil {
@@ -494,7 +414,7 @@ func TestReloading(t *testing.T) {
 	if _, err := web.Exec(t.Context(), `UPDATE settings SET value = '"30m"' WHERE key = 'scan.timeout'`); err != nil {
 		t.Fatal(err)
 	}
-	adminExec(t, name, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+	dbtest.AdminExec(t, name, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
 		WHERE usename = 'chitond_worker' AND query = 'LISTEN chitond_config'`)
 	if got := timeout(0); got != 30*time.Minute {
 		t.Errorf("scan.timeout %v after reconnecting", got)
@@ -533,7 +453,7 @@ net: {cluster_ranges: [10.42.0.0/16]}
 }
 
 func TestRekey(t *testing.T) {
-	name := migrated(t)
+	name := dbtest.Migrated(t)
 	keyFile := filepath.Join(t.TempDir(), "key")
 	key := func(b byte) string { return strings.Repeat(string(rune('A'+b)), 43) + "=" }
 	if err := os.WriteFile(keyFile, []byte("1:"+key(0)+"\n"), 0o600); err != nil {
@@ -547,7 +467,7 @@ func TestRekey(t *testing.T) {
 		}
 		return v
 	}
-	migrate := open(t, "chitond_migrate", name)
+	migrate := dbtest.Open(t, "chitond_migrate", name)
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := migrate.Exec(t.Context(), sql, args...); err != nil {
@@ -569,7 +489,7 @@ func TestRekey(t *testing.T) {
 	if err := os.WriteFile(keyFile, []byte("1:"+key(0)+"\n2:"+key(1)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	changed, remaining, err := Rekey(t.Context(), migrate, c)
+	changed, remaining, err := db.Rekey(t.Context(), migrate, c)
 	if err != nil || changed != 603 || remaining != 0 {
 		t.Fatalf("Rekey = %d, %d, %v; want 603, 0", changed, remaining, err)
 	}
@@ -591,31 +511,31 @@ func TestRekey(t *testing.T) {
 	if got, _ := c.Decrypt(plain); string(got) != "creds42" {
 		t.Errorf("loc042 decrypts to %q", got)
 	}
-	if changed, remaining, err := Rekey(t.Context(), migrate, c); err != nil || changed != 0 || remaining != 0 {
+	if changed, remaining, err := db.Rekey(t.Context(), migrate, c); err != nil || changed != 0 || remaining != 0 {
 		t.Errorf("second Rekey = %d, %d, %v", changed, remaining, err)
 	}
 }
 
 func TestLocks(t *testing.T) {
-	name := migrated(t)
-	podA, podB := open(t, "chitond_web", name), open(t, "chitond_web", name)
+	name := dbtest.Migrated(t)
+	podA, podB := dbtest.Open(t, "chitond_web", name), dbtest.Open(t, "chitond_web", name)
 	const key = 4242
-	releaseA, ok, err := TryLock(t.Context(), podA, key)
+	releaseA, ok, err := db.TryLock(t.Context(), podA, key)
 	if err != nil || !ok {
 		t.Fatalf("first TryLock: %v, %v", ok, err)
 	}
-	if _, ok, err := TryLock(t.Context(), podB, key); err != nil || ok {
+	if _, ok, err := db.TryLock(t.Context(), podB, key); err != nil || ok {
 		t.Fatalf("second TryLock while held: %v, %v", ok, err)
 	}
 	releaseA()
-	releaseB, ok, err := TryLock(t.Context(), podB, key)
+	releaseB, ok, err := db.TryLock(t.Context(), podB, key)
 	if err != nil || !ok {
 		t.Fatalf("TryLock after release: %v, %v", ok, err)
 	}
 
 	// The holder's connection is terminated: the lock goes with it.
-	adminExec(t, name, fmt.Sprintf("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND objid = %d", key))
-	release, ok, err := TryLock(t.Context(), podA, key)
+	dbtest.AdminExec(t, name, fmt.Sprintf("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND objid = %d", key))
+	release, ok, err := db.TryLock(t.Context(), podA, key)
 	if err != nil || !ok {
 		t.Fatalf("TryLock after the holder was terminated: %v, %v", ok, err)
 	}
