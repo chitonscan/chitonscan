@@ -1,0 +1,26 @@
+chitond_admission_deferred_total counter reason Synchronous requests deferred (answered 202) instead of waiting for the result, by reason.
+chitond_blocklist_apply_failures_total counter - Failures to apply the blocklist to clamd.
+chitond_blocklist_version gauge where Blocklist version, as set and as loaded in clamd.
+chitond_bucket_lifecycle_ok gauge - 1 when the working bucket has its three lifecycle rules and the one for working objects outlasts a scan.
+chitond_cache_requests_total counter result Verdict cache requests, by result.
+chitond_callbacks_total counter result Callback attempts, by result.
+chitond_caution_flags_total counter reason Caution flags set on results, by reason.
+chitond_dependency_up gauge dependency 1 when this pod's latest call to the dependency reached it, 0 when it did not.
+chitond_hash_lookups_total counter result External hash lookups, by result.
+chitond_hash_matches_total counter source Hash matches, by source.
+chitond_held_uploads gauge - Scans whose upload is held.
+chitond_placements_total counter kind,result,reason Deliveries to storage locations, by kind, result and reason.
+chitond_queue_depth gauge queue Tasks waiting in each queue.
+chitond_queue_oldest_age_seconds gauge queue Age of the oldest task waiting in each queue.
+chitond_queue_wait_seconds histogram queue Time a task waited in its queue before a worker started it.
+chitond_requests_refused_total counter via,code Scan requests refused, by how they were requested and the error code.
+chitond_scan_duration_seconds histogram via,mode Duration of completed scans, by how they were requested and their mode.
+chitond_scan_outcomes_total counter outcome,reason Scan outcomes, by outcome and reason.
+chitond_scans_completed_total counter via,outcome Scans completed, by how they were requested and their outcome.
+chitond_scans_lost_total counter via Scans ended by the lost-scan check, by how they were requested.
+chitond_scans_requested_total counter via Scans requested, by how they were requested.
+chitond_signature_age_seconds gauge - Age of the signatures clamd has loaded, from their build time.
+chitond_storage_location_up gauge location 1 when the storage location answered its latest probe, 0 when it did not.
+chitond_tasks_set_aside_total counter queue Tasks set aside after their last retry, by queue.
+chitond_worker_slots gauge - Tasks this worker runs at once (worker.slots).
+chitond_worker_slots_busy gauge - Tasks this worker is running.
