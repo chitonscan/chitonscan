@@ -1,4 +1,7 @@
-/bin/
+/chitond
+/chitonscan
+/dist/
+/ui/node_modules/
+/ui/dist/
 *.test
-__pycache__/
-/chitonscan.exe
+*.out
