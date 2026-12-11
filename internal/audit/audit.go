@@ -158,7 +158,7 @@ func List(ctx context.Context, db Querier, q Query) ([]Row, error) {
 		limit = defaultLimit
 	}
 	limit = min(limit, maxLimit)
-	sql := "SELECT id, at, actor_id::text, actor_name, action, target, detail, source_ip FROM audit_log"
+	sql := "SELECT id, at, actor_id, actor_name, action, target, detail, source_ip FROM audit_log"
 	if len(where) > 0 {
 		sql += " WHERE " + strings.Join(where, " AND ")
 	}
