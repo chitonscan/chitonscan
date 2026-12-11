@@ -520,25 +520,38 @@ func TestLocks(t *testing.T) {
 	name := dbtest.Migrated(t)
 	podA, podB := dbtest.Open(t, "chitond_web", name), dbtest.Open(t, "chitond_web", name)
 	const key = 4242
-	releaseA, ok, err := db.TryLock(t.Context(), podA, key)
-	if err != nil || !ok {
-		t.Fatalf("first TryLock: %v, %v", ok, err)
+	// held takes the lock and registers its release as a cleanup, so a test that stops early still returns the
+	// connection: the pool's Close, also a cleanup, waits for every acquired connection.
+	held := func(pool *pgxpool.Pool, what string) func() {
+		t.Helper()
+		release, ok, err := db.TryLock(t.Context(), pool, key)
+		if err != nil || !ok {
+			t.Fatalf("%s: %v, %v", what, ok, err)
+		}
+		var once sync.Once
+		f := func() { once.Do(release) }
+		t.Cleanup(f)
+		return f
 	}
+	releaseA := held(podA, "first TryLock")
 	if _, ok, err := db.TryLock(t.Context(), podB, key); err != nil || ok {
 		t.Fatalf("second TryLock while held: %v, %v", ok, err)
 	}
 	releaseA()
-	releaseB, ok, err := db.TryLock(t.Context(), podB, key)
-	if err != nil || !ok {
-		t.Fatalf("TryLock after release: %v, %v", ok, err)
-	}
+	releaseB := held(podB, "TryLock after release")
 
-	// The holder's connection is terminated: the lock goes with it.
-	dbtest.AdminExec(t, name, fmt.Sprintf("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND objid = %d", key))
-	release, ok, err := db.TryLock(t.Context(), podA, key)
-	if err != nil || !ok {
-		t.Fatalf("TryLock after the holder was terminated: %v, %v", ok, err)
+	// The holder's connection is terminated: the lock goes with it. pg_terminate_backend only signals the backend
+	// unless given a timeout, and the backend holds the lock until it has exited, so wait for that.
+	admin, err := pgx.Connect(t.Context(), dbtest.ConnString(t, "postgres", name))
+	if err != nil {
+		t.Fatal(err)
 	}
-	release()
+	defer func() { _ = admin.Close(context.Background()) }()
+	var terminated bool
+	if err := admin.QueryRow(t.Context(), "SELECT pg_terminate_backend(pid, 5000) FROM pg_locks "+
+		"WHERE locktype = 'advisory' AND objid = $1", key).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminating the holder: %v, %v", terminated, err)
+	}
+	held(podA, "TryLock after the holder was terminated")()
 	releaseB() // its connection is gone; release must not hang or panic
 }
