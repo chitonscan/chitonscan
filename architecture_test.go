@@ -25,12 +25,13 @@ var onlyMain = []string{"frontdoor", "worker", "web"}
 
 // libraries may be imported only by the packages listed, so each can be replaced in one place.
 var libraries = map[string][]string{
-	"github.com/hibiken/asynq":          {"internal/queue"},
-	"github.com/aws/aws-sdk-go-v2":      {"internal/store", "internal/storage"},
-	"github.com/pressly/goose":          {"internal/db"},
-	"github.com/jackc/pgx":              {"internal/db", "internal/records", "internal/identity", "internal/audit", "internal/web", "cmd/chitond"},
-	"github.com/redis/go-redis":         {"internal/queue", "internal/cache", "internal/identity", "internal/web", "cmd/chitond"},
-	"github.com/elastic/go-seccomp-bpf": {"internal/inspect"},
+	"github.com/hibiken/asynq":            {"internal/queue"},
+	"github.com/aws/aws-sdk-go-v2":        {"internal/store", "internal/storage"},
+	"github.com/pressly/goose":            {"internal/db"},
+	"github.com/jackc/pgx":                {"internal/db", "internal/records", "internal/identity", "internal/audit", "internal/web", "cmd/chitond"},
+	"github.com/redis/go-redis":           {"internal/queue", "internal/cache", "internal/identity", "internal/web", "cmd/chitond"},
+	"github.com/elastic/go-seccomp-bpf":   {"internal/inspect"},
+	"github.com/prometheus/client_golang": {"internal/obs"},
 }
 
 // imports maps each package directory (relative to the repository) to what its non-test files import.
