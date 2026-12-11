@@ -1,0 +1,602 @@
+//go:build integration
+
+package records
+
+import (
+	"cmp"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/chitonscan/chitonscan/internal/db"
+	"github.com/chitonscan/chitonscan/internal/db/dbtest"
+)
+
+// env is a migrated database with a Store for each role that uses the scan rows.
+type env struct {
+	name                 string
+	ingress, worker, web *Store
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	name := dbtest.Migrated(t)
+	return &env{
+		name:    name,
+		ingress: New(dbtest.Open(t, "chitond_ingress", name)),
+		worker:  New(dbtest.Open(t, "chitond_worker", name)),
+		web:     New(dbtest.Open(t, "chitond_web", name)),
+	}
+}
+
+func (e *env) sql(t *testing.T, stmts ...string) { t.Helper(); dbtest.AdminExec(t, e.name, stmts...) }
+
+// count is a number from a query, as the superuser.
+func (e *env) count(t *testing.T, query string) int {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), dbtest.ConnString(t, "postgres", e.name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	var n int
+	if err := conn.QueryRow(t.Context(), query).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return n
+}
+
+func newID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func now() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
+
+func ptr[T any](v T) *T { return &v }
+
+func str(p *string) string {
+	if p == nil {
+		return "<NULL>"
+	}
+	return *p
+}
+
+func (e *env) user(t *testing.T, name string) string {
+	t.Helper()
+	id := newID()
+	e.sql(t, fmt.Sprintf("INSERT INTO users (id, username, display_name) VALUES ('%s', '%s', '%s')", id, name, name))
+	return id
+}
+
+func (e *env) group(t *testing.T, name string, retired bool) string {
+	t.Helper()
+	id := newID()
+	deleted := "NULL"
+	if retired {
+		deleted = "now()"
+	}
+	e.sql(t, fmt.Sprintf("INSERT INTO groups (id, name, deleted_at) VALUES ('%s', '%s', %s)", id, name, deleted))
+	return id
+}
+
+func admitted(user, group *string, at time.Time) *Scan {
+	return &Scan{ID: newID(), Via: "api", Submitter: "alice", UserID: user, GroupID: group, ReceivedAt: at}
+}
+
+// TestLifecycle follows a scan from admission to a delivered callback, as the roles that make each call.
+func TestLifecycle(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	user, group := e.user(t, "alice"), e.group(t, "team", false)
+	sc := admitted(&user, &group, now())
+	sc.CallerJobID, sc.FileName = ptr("job-7"), ptr("report.pdf")
+
+	if err := e.ingress.Insert(ctx, sc); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.ingress.Get(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "received" || got.Via != "api" || got.Submitter != "alice" || str(got.UserID) != user ||
+		str(got.GroupID) != group || str(got.CallerJobID) != "job-7" || str(got.FileName) != "report.pdf" ||
+		!got.ReceivedAt.Equal(sc.ReceivedAt) || got.Placement != "none" || got.Caution || len(got.Findings) != 0 {
+		t.Errorf("after Insert: %+v", got)
+	}
+	for name, p := range map[string]*string{"outcome": got.Outcome, "reason": got.Reason, "resume": got.Resume,
+		"sha256": got.SHA256, "callback_state": got.CallbackState} {
+		if p != nil {
+			t.Errorf("after Insert: %s = %q, want NULL", name, *p)
+		}
+	}
+	if got.Size != nil || got.CompletedAt != nil {
+		t.Errorf("after Insert: size %v, completed_at %v, want NULL", got.Size, got.CompletedAt)
+	}
+
+	if err := e.ingress.SetResume(ctx, sc.ID, "https://example.test/callback"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = e.ingress.Get(ctx, sc.ID); str(got.Resume) != "https://example.test/callback" || got.State != "received" {
+		t.Errorf("after SetResume: resume %q, state %s", str(got.Resume), got.State)
+	}
+	if err := e.worker.SetRunning(ctx, sc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = e.worker.Get(ctx, sc.ID); got.State != "running" || got.CompletedAt != nil {
+		t.Errorf("after SetRunning: state %s", got.State)
+	}
+	if err := e.worker.Event(ctx, sc.ID, "scan.started", map[string]any{"slot": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.worker.Event(ctx, sc.ID, "scan.note", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	until := now().Add(24 * time.Hour)
+	err = e.worker.Complete(ctx, sc.ID, Completion{
+		Outcome: "infected", Detail: "found in an archive", Mode: "archive", Coverage: "full",
+		SignatureVersion: "daily-27480", DetectedType: "zip", Size: ptr(int64(48213377)), SHA256: strings.Repeat("ab", 32),
+		Caution: true, CautionReasons: []string{"mismatch"},
+		Findings: []Finding{
+			{Signature: "Eicar-Signature", Kind: "malware", Severity: "critical", Location: []string{"a.tar.gz", "a.tar", "eicar.com"}},
+			{Signature: "PUA.Tool", Kind: "pua", Severity: "medium"},
+		},
+		CallbackPending: true, CallbackUntil: &until,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = e.ingress.Get(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "completed" || got.CompletedAt == nil || str(got.Outcome) != "infected" || got.Reason != nil ||
+		str(got.Detail) != "found in an archive" || str(got.Mode) != "archive" || str(got.Coverage) != "full" ||
+		str(got.SignatureVersion) != "daily-27480" || str(got.DetectedType) != "zip" || !got.Caution ||
+		!slices.Equal(got.CautionReasons, []string{"mismatch"}) {
+		t.Errorf("after Complete: %+v", got)
+	}
+	if got.Size == nil || *got.Size != 48213377 || str(got.SHA256) != strings.Repeat("ab", 32) {
+		t.Errorf("after Complete: size %v, sha256 %s", got.Size, str(got.SHA256))
+	}
+	if str(got.Resume) != "https://example.test/callback" || str(got.CallbackState) != "pending" ||
+		got.CallbackUntil == nil || !got.CallbackUntil.Equal(until) {
+		t.Errorf("after Complete with a callback pending: resume %q, state %s, until %v", str(got.Resume),
+			str(got.CallbackState), got.CallbackUntil)
+	}
+	want := []Finding{
+		{Signature: "Eicar-Signature", Kind: "malware", Severity: "critical", Location: []string{"a.tar.gz", "a.tar", "eicar.com"}},
+		{Signature: "PUA.Tool", Kind: "pua", Severity: "medium", Location: []string{}},
+	}
+	if !reflect.DeepEqual(got.Findings, want) {
+		t.Errorf("findings %+v, want %+v", got.Findings, want)
+	}
+	if n := e.count(t, "SELECT count(*) FROM scan_events WHERE scan_id = '"+sc.ID+"' AND detail = '{}'"); n != 1 {
+		t.Errorf("%d events with the empty detail, want 1 (a nil detail is {})", n)
+	}
+
+	if err := e.worker.SetCallback(ctx, sc.ID, "delivered", nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = e.worker.Get(ctx, sc.ID)
+	if got.Resume != nil || str(got.CallbackState) != "delivered" || got.CallbackUntil == nil || !got.CallbackUntil.Equal(until) {
+		t.Errorf("after the callback was delivered: resume %s, state %s, until %v", str(got.Resume), str(got.CallbackState), got.CallbackUntil)
+	}
+}
+
+func TestCompleteWithoutCallback(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	sc := admitted(nil, nil, now())
+	must(t, e.ingress.Insert(ctx, sc))
+	must(t, e.ingress.SetResume(ctx, sc.ID, "")) // the empty marker: a scan with no callback
+	must(t, e.worker.Complete(ctx, sc.ID, Completion{Outcome: "clean", Mode: "whole"}))
+	got, _ := e.worker.Get(ctx, sc.ID)
+	if got.State != "completed" || got.Resume != nil || str(got.CallbackState) != "none" || got.CallbackUntil != nil {
+		t.Errorf("resume %s, callback_state %s, until %v, want NULL, none, NULL", str(got.Resume), str(got.CallbackState), got.CallbackUntil)
+	}
+	if got.CautionReasons == nil || len(got.Findings) != 0 {
+		t.Errorf("caution_reasons %v, findings %v", got.CautionReasons, got.Findings)
+	}
+}
+
+// TestSizeAndHashAreIndependent: each is NULL only when it is not known.
+func TestSizeAndHashAreIndependent(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		size   *int64
+		sha    string
+		wantSz string
+		wantH  string
+	}{
+		{ptr(int64(0)), "", "0", "<NULL>"}, // an empty file has a size of 0
+		{nil, strings.Repeat("0", 64), "<nil>", strings.Repeat("0", 64)},
+		{nil, "", "<nil>", "<NULL>"},
+	} {
+		sc := admitted(nil, nil, now())
+		must(t, e.ingress.Insert(ctx, sc))
+		must(t, e.worker.Complete(ctx, sc.ID, Completion{Outcome: "rejected", Reason: "type", Size: tc.size, SHA256: tc.sha}))
+		got, _ := e.worker.Get(ctx, sc.ID)
+		sz := "<nil>"
+		if got.Size != nil {
+			sz = fmt.Sprint(*got.Size)
+		}
+		if sz != tc.wantSz || str(got.SHA256) != tc.wantH {
+			t.Errorf("size %v, sha %q: stored size %s, sha256 %s; want %s, %s", tc.size, tc.sha, sz, str(got.SHA256), tc.wantSz, tc.wantH)
+		}
+	}
+}
+
+// TestRepeats runs every write twice: the row and its findings are the same after the second.
+func TestRepeats(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	sc := admitted(nil, nil, now())
+	until := now().Add(time.Hour)
+	steps := []struct {
+		name string
+		do   func() error
+	}{
+		{"Insert", func() error { return e.ingress.Insert(ctx, sc) }},
+		{"SetResume", func() error { return e.ingress.SetResume(ctx, sc.ID, "https://example.test/cb") }},
+		{"SetRunning", func() error { return e.worker.SetRunning(ctx, sc.ID) }},
+		{"Complete", func() error {
+			return e.worker.Complete(ctx, sc.ID, Completion{Outcome: "infected", Findings: []Finding{
+				{Signature: "A", Kind: "malware", Severity: "critical"}, {Signature: "B", Kind: "pua", Severity: "medium"}},
+				CallbackPending: true, CallbackUntil: &until})
+		}},
+		{"SetPlacement", func() error {
+			return e.worker.SetPlacement(ctx, sc.ID, Placement{State: "held", Reason: "infected", HeldUntil: &until})
+		}},
+		{"SetCallback", func() error { return e.worker.SetCallback(ctx, sc.ID, "failed", nil) }},
+	}
+	for _, st := range steps {
+		must(t, st.do())
+		first, err := e.worker.Get(ctx, sc.ID)
+		must(t, err)
+		must(t, st.do())
+		second, err := e.worker.Get(ctx, sc.ID)
+		must(t, err)
+		if !reflect.DeepEqual(first, second) {
+			t.Errorf("%s twice changed the row:\n first  %+v\n second %+v", st.name, first, second)
+		}
+	}
+	got, _ := e.worker.Get(ctx, sc.ID)
+	if got.Placement != "held" || str(got.PlacementReason) != "infected" || got.PlacedTo != nil || got.HeldUntil == nil || got.Resume != nil ||
+		str(got.CallbackState) != "failed" || len(got.Findings) != 2 {
+		t.Errorf("final row %+v", got)
+	}
+
+	// A step that comes after the row has moved on changes nothing.
+	must(t, e.worker.SetRunning(ctx, sc.ID))
+	must(t, e.worker.Complete(ctx, sc.ID, Completion{Outcome: "clean"}))
+	must(t, e.ingress.SetResume(ctx, sc.ID, "https://elsewhere.test"))
+	if after, _ := e.worker.Get(ctx, sc.ID); !reflect.DeepEqual(got, after) {
+		t.Errorf("steps after completion changed the row:\n before %+v\n after  %+v", got, after)
+	}
+
+	// Events are a timeline: a repeated one is another entry.
+	must(t, e.worker.Event(ctx, sc.ID, "scan.note", nil))
+	must(t, e.worker.Event(ctx, sc.ID, "scan.note", nil))
+	if n := e.count(t, "SELECT count(*) FROM scan_events WHERE scan_id = '"+sc.ID+"'"); n != 2 {
+		t.Errorf("%d events, want 2", n)
+	}
+}
+
+func TestMissingRow(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	id := newID()
+	for name, err := range map[string]error{
+		"SetResume":    e.ingress.SetResume(ctx, id, "x"),
+		"SetRunning":   e.worker.SetRunning(ctx, id),
+		"Complete":     e.worker.Complete(ctx, id, Completion{Outcome: "clean"}),
+		"SetPlacement": e.worker.SetPlacement(ctx, id, Placement{State: "done"}),
+		"SetCallback":  e.worker.SetCallback(ctx, id, "delivered", nil),
+		"Event":        e.worker.Event(ctx, id, "x", nil),
+	} {
+		if !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s of a scan with no row: %v, want ErrNotFound", name, err)
+		}
+	}
+	if _, err := e.ingress.Get(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get: %v, want ErrNotFound", err)
+	}
+	if err := e.ingress.Delete(ctx, id); err != nil {
+		t.Errorf("Delete of a scan with no row: %v", err)
+	}
+	if n := e.count(t, "SELECT count(*) FROM scan_findings"); n != 0 {
+		t.Errorf("%d findings written for no scan", n)
+	}
+}
+
+func TestDeleteOnlyWhileReceived(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	received, running := admitted(nil, nil, now()), admitted(nil, nil, now())
+	must(t, e.ingress.Insert(ctx, received))
+	must(t, e.ingress.Insert(ctx, running))
+	must(t, e.worker.SetRunning(ctx, running.ID))
+	must(t, e.ingress.Delete(ctx, received.ID))
+	must(t, e.ingress.Delete(ctx, running.ID))
+	if _, err := e.ingress.Get(ctx, received.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a received scan after Delete: %v", err)
+	}
+	if got, err := e.ingress.Get(ctx, running.ID); err != nil || got.State != "running" {
+		t.Errorf("a running scan after Delete: %v, %v", got, err)
+	}
+}
+
+// TestGrants: each function works as the role that calls it, and a role does not do another's work.
+func TestGrants(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	sc := admitted(nil, nil, now())
+	must(t, e.ingress.Insert(ctx, sc))
+	must(t, e.ingress.SetResume(ctx, sc.ID, "x"))
+	_, err := e.ingress.Get(ctx, sc.ID)
+	must(t, err)
+	_, err = e.web.Get(ctx, sc.ID)
+	must(t, err)
+	_, err = e.web.List(ctx, ListQuery{UserID: newID(), Limit: 10})
+	must(t, err)
+	must(t, e.worker.SetRunning(ctx, sc.ID))
+	must(t, e.worker.Event(ctx, sc.ID, "x", nil))
+	_, err = e.worker.Unfinished(ctx, now().Add(time.Hour))
+	must(t, err)
+	must(t, e.worker.Complete(ctx, sc.ID, Completion{Outcome: "clean"}))
+	_, err = e.worker.Retain(ctx, now().Add(-time.Hour))
+	must(t, err)
+	// The web role reads findings and events of scans and may update the row; ingress and web may not complete.
+	other := admitted(nil, nil, now())
+	must(t, e.ingress.Insert(ctx, other))
+	for name, err := range map[string]error{
+		"ingress SetRunning": e.ingress.SetRunning(ctx, other.ID),
+		"ingress Complete":   e.ingress.Complete(ctx, other.ID, Completion{Outcome: "clean"}),
+		"ingress Event":      e.ingress.Event(ctx, other.ID, "x", nil),
+		"web Insert":         e.web.Insert(ctx, admitted(nil, nil, now())),
+		"web Complete":       e.web.Complete(ctx, other.ID, Completion{Outcome: "clean"}),
+	} {
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42501" {
+			t.Errorf("%s: %v, want permission denied", name, err)
+		}
+	}
+}
+
+// TestList: what each caller sees, the narrowing by group and outcome, and the pages.
+func TestList(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	a, b := e.user(t, "alice"), e.user(t, "bob")
+	g1, g2 := e.group(t, "one", false), e.group(t, "two", false)
+	base := now().Add(-time.Hour)
+	mk := func(i int, user, group *string, outcome string) *Scan {
+		sc := admitted(user, group, base.Add(time.Duration(i)*time.Second))
+		must(t, e.ingress.Insert(ctx, sc))
+		if outcome != "" {
+			must(t, e.worker.Complete(ctx, sc.ID, Completion{Outcome: outcome}))
+		}
+		return sc
+	}
+	aOwn := mk(1, &a, nil, "clean")
+	aInG1 := mk(2, &a, &g1, "infected")
+	bInG1 := mk(3, &b, &g1, "clean")
+	noOwnerG1 := mk(4, nil, &g1, "")
+	aInG2 := mk(5, &a, &g2, "clean")
+	bInG2 := mk(6, &b, &g2, "clean")
+	bOwn := mk(7, &b, nil, "clean")
+
+	ids := func(scans []Scan) []string {
+		out := make([]string, len(scans))
+		for i, s := range scans {
+			out[i] = s.ID
+		}
+		return out
+	}
+	list := func(q ListQuery) []string {
+		q.Limit = 100
+		got, err := e.web.List(ctx, q)
+		must(t, err)
+		return ids(got)
+	}
+	sees := func(q ListQuery, want ...*Scan) {
+		t.Helper()
+		var w []string
+		for _, s := range want {
+			w = append(w, s.ID)
+		}
+		if got := list(q); !slices.Equal(got, w) {
+			t.Errorf("%+v:\n got  %v\n want %v", q, got, w)
+		}
+	}
+	// Alice, a member of group one: her own scans, wherever assigned, and the group's; newest first.
+	sees(ListQuery{UserID: a, GroupIDs: []string{g1}}, aInG2, noOwnerG1, bInG1, aInG1, aOwn)
+	// Bob, a member of both groups.
+	sees(ListQuery{UserID: b, GroupIDs: []string{g1, g2}}, bOwn, bInG2, aInG2, noOwnerG1, bInG1, aInG1)
+	// With no group, only one's own.
+	sees(ListQuery{UserID: a}, aInG2, aInG1, aOwn)
+	// Group narrows, to a group she may view...
+	sees(ListQuery{UserID: a, GroupIDs: []string{g1}, Group: g1}, noOwnerG1, bInG1, aInG1)
+	// ...and a group she may not view gives nothing, though she has a scan assigned to it.
+	sees(ListQuery{UserID: a, GroupIDs: []string{g1}, Group: g2})
+	sees(ListQuery{UserID: a, Group: g2})
+	// Outcome narrows.
+	sees(ListQuery{UserID: a, GroupIDs: []string{g1}, Outcome: "infected"}, aInG1)
+	// A caller with no user: the groups alone.
+	sees(ListQuery{GroupIDs: []string{g2}}, bInG2, aInG2)
+	// Nobody sees anything of a user and group that are not theirs.
+	sees(ListQuery{UserID: newID(), GroupIDs: []string{newID()}})
+}
+
+// TestListPages: paging by cursor is stable while newer rows are added, and ties in received_at are kept apart by id.
+func TestListPages(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	u := e.user(t, "alice")
+	base := now().Add(-time.Hour)
+	var all []*Scan
+	for i := range 25 {
+		sc := admitted(&u, nil, base.Add(time.Duration(i/5)*time.Second)) // five rows at each instant
+		must(t, e.ingress.Insert(ctx, sc))
+		all = append(all, sc)
+	}
+	slices.SortFunc(all, func(x, y *Scan) int {
+		return cmp.Or(y.ReceivedAt.Compare(x.ReceivedAt), cmp.Compare(y.ID, x.ID))
+	})
+	var got []string
+	var cur *Cursor
+	for page := 0; ; page++ {
+		rows, err := e.web.List(ctx, ListQuery{UserID: u, Limit: 7, Before: cur})
+		must(t, err)
+		for _, r := range rows {
+			got = append(got, r.ID)
+		}
+		if len(rows) < 7 {
+			break
+		}
+		last := rows[len(rows)-1]
+		cur = &Cursor{ReceivedAt: last.ReceivedAt, ID: last.ID}
+		// A newer scan arrives between pages; it must not shift the pages already read or yet to come.
+		must(t, e.ingress.Insert(ctx, admitted(&u, nil, now())))
+	}
+	var want []string
+	for _, s := range all {
+		want = append(want, s.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("pages gave %d rows, %d of them distinct; want the 25 scans in order, once each", len(got),
+			len(slices.Compact(slices.Sorted(slices.Values(got)))))
+	}
+}
+
+func TestUnfinished(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	old := now().Add(-time.Hour)
+	received, running, done, fresh := admitted(nil, nil, old), admitted(nil, nil, old.Add(time.Second)), admitted(nil, nil, old.Add(2*time.Second)),
+		admitted(nil, nil, now())
+	for _, s := range []*Scan{received, running, done, fresh} {
+		must(t, e.ingress.Insert(ctx, s))
+	}
+	must(t, e.worker.SetRunning(ctx, running.ID))
+	must(t, e.worker.Complete(ctx, done.ID, Completion{Outcome: "clean"}))
+	got, err := e.worker.Unfinished(ctx, now().Add(-time.Minute))
+	must(t, err)
+	if len(got) != 2 || got[0].ID != received.ID || got[1].ID != running.ID || got[0].Findings != nil {
+		t.Errorf("Unfinished: %+v, want the received and the running scan, oldest first", got)
+	}
+}
+
+// TestRetain: only completed scans past the age, in batches, with their findings and events; retired groups last.
+func TestRetain(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	e.group(t, "retired-empty", true)
+	retiredBusy := e.group(t, "retired-busy", true)
+	retiredOldOnly := e.group(t, "retired-old", true)
+	e.group(t, "active", false)
+	old, fresh := "now() - interval '30 days'", "now() - interval '1 hour'"
+	e.sql(t,
+		// 10 500 old completed scans: more than one batch.
+		`INSERT INTO scans (id, via, state, submitter, outcome, received_at, completed_at)
+		 SELECT gen_random_uuid(), 'api', 'completed', 'x', 'clean', `+old+`, `+old+` FROM generate_series(1, 10500)`,
+		fmt.Sprintf(`INSERT INTO scans (id, via, state, submitter, outcome, group_id, received_at, completed_at)
+		 VALUES ('%s', 'api', 'completed', 'x', 'clean', '%s', %s, %s)`, newID(), retiredOldOnly, old, old),
+		fmt.Sprintf(`INSERT INTO scans (id, via, state, submitter, outcome, group_id, received_at, completed_at)
+		 VALUES ('%s', 'api', 'completed', 'x', 'clean', '%s', %s, %s)`, newID(), retiredBusy, fresh, fresh),
+	)
+	keep := []string{newID(), newID(), newID()}
+	e.sql(t,
+		fmt.Sprintf(`INSERT INTO scans (id, via, state, submitter, outcome, received_at, completed_at) VALUES
+		 ('%s', 'api', 'completed', 'x', 'clean', %s, %s)`, keep[0], fresh, fresh),
+		fmt.Sprintf(`INSERT INTO scans (id, via, state, submitter, received_at) VALUES ('%s', 'api', 'running', 'x', %s)`, keep[1], old),
+		fmt.Sprintf(`INSERT INTO scans (id, via, state, submitter, received_at) VALUES ('%s', 'api', 'received', 'x', %s)`, keep[2], old),
+	)
+	// One old completed scan with findings and events, to see them go with it.
+	gone := newID()
+	e.sql(t,
+		fmt.Sprintf(`INSERT INTO scans (id, via, state, submitter, outcome, received_at, completed_at) VALUES
+		 ('%s', 'api', 'completed', 'x', 'infected', %s, %s)`, gone, old, old),
+		fmt.Sprintf(`INSERT INTO scan_findings (scan_id, n, signature, kind, severity) VALUES ('%s', 0, 'S', 'malware', 'critical')`, gone),
+		fmt.Sprintf(`INSERT INTO scan_events (scan_id, at, event) VALUES ('%s', now(), 'scan.done')`, gone),
+	)
+
+	deleted, err := e.worker.Retain(ctx, now().Add(-7*24*time.Hour))
+	must(t, err)
+	if deleted != 10500+1+1 {
+		t.Errorf("Retain deleted %d scans, want %d", deleted, 10500+2)
+	}
+	if n := e.count(t, "SELECT count(*) FROM scans"); n != 3+1 {
+		t.Errorf("%d scans left, want the fresh completed one, the running and received ones, and the retired group's recent one", n)
+	}
+	if n := e.count(t, "SELECT count(*) FROM scan_findings") + e.count(t, "SELECT count(*) FROM scan_events"); n != 0 {
+		t.Errorf("%d findings and events left behind", n)
+	}
+	for _, id := range keep {
+		if _, err := e.worker.Get(ctx, id); err != nil {
+			t.Errorf("scan %s kept: %v", id, err)
+		}
+	}
+	groups := func() string {
+		conn, err := pgx.Connect(ctx, dbtest.ConnString(t, "postgres", e.name))
+		must(t, err)
+		defer func() { _ = conn.Close(ctx) }()
+		rows, err := conn.Query(ctx, "SELECT name FROM groups ORDER BY name")
+		must(t, err)
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		must(t, err)
+		return strings.Join(names, " ")
+	}
+	// Retired and without a scan: gone, whether it never had one or its last just went. Retired with a scan, and not
+	// retired: kept.
+	if g := groups(); g != "active retired-busy" {
+		t.Errorf("groups left: %q, want %q", g, "active retired-busy")
+	}
+	if n, err := e.worker.Retain(ctx, now().Add(-7*24*time.Hour)); err != nil || n != 0 {
+		t.Errorf("Retain again: %d, %v", n, err)
+	}
+}
+
+// TestUnavailable: a database that is down is an error that db.Unavailable recognises.
+func TestUnavailable(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://chitond_worker:x@127.0.0.1:1/none?sslmode=disable&connect_timeout=2")
+	must(t, err)
+	defer pool.Close()
+	s := New(pool)
+	for name, err := range map[string]error{
+		"Complete":   s.Complete(t.Context(), newID(), Completion{Outcome: "clean"}),
+		"SetRunning": s.SetRunning(t.Context(), newID()),
+		"Event":      s.Event(t.Context(), newID(), "x", nil),
+		"Insert":     s.Insert(t.Context(), admitted(nil, nil, now())),
+	} {
+		if !db.Unavailable(err) {
+			t.Errorf("%s with the database down: %v, want an error db.Unavailable recognises", name, err)
+		}
+	}
+	if _, err := s.Get(t.Context(), newID()); !db.Unavailable(err) {
+		t.Errorf("Get with the database down: %v", err)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
