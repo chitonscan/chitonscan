@@ -52,10 +52,16 @@ func (f *fakeSource) count() int {
 	return f.loads
 }
 
-// fakeNotifier returns from Next once for each value sent on c.
-type fakeNotifier struct{ c chan struct{} }
+// fakeNotifier returns from Next once for each value sent on c, and counts the calls to Next.
+type fakeNotifier struct {
+	c     chan struct{}
+	calls *atomic.Int32
+}
 
 func (n fakeNotifier) Next(ctx context.Context) error {
+	if n.calls != nil {
+		n.calls.Add(1)
+	}
 	select {
 	case <-n.c:
 		return nil
@@ -66,7 +72,7 @@ func (n fakeNotifier) Next(ctx context.Context) error {
 
 func newTestReloader(t *testing.T, src *fakeSource) (*Reloader, fakeNotifier, chan *Snapshot) {
 	t.Helper()
-	n := fakeNotifier{c: make(chan struct{})}
+	n := fakeNotifier{c: make(chan struct{}), calls: new(atomic.Int32)}
 	r := NewReloader(RoleWorker, testDeployment(t), src, n, slog.New(slog.DiscardHandler))
 	changed := make(chan *Snapshot, 10)
 	r.OnChange(func(old, new *Snapshot) { changed <- new })
@@ -188,6 +194,11 @@ func TestReloadMergesNotifications(t *testing.T) {
 	<-loading // the first reload is running
 	for range 3 {
 		n.c <- struct{}{}
+	}
+	// A send returns when Next receives it, before the goroutine has signalled the reload. Its fifth call to Next
+	// means all three have been signalled, so they can only merge into one more reload.
+	for n.calls.Load() < 5 {
+		time.Sleep(time.Millisecond)
 	}
 	src.mu.Lock()
 	src.hold, src.loading = nil, nil
