@@ -460,7 +460,6 @@ func TestReloading(t *testing.T) {
 	dep := testDeployment(t)
 	web := open(t, "chitond_web", name)
 	n := NewConfigNotifier(urlFile(t, "chitond_worker", name), slog.New(slog.DiscardHandler))
-	defer n.Close()
 	r := config.NewReloader(config.RoleWorker, dep, NewConfigSource(open(t, "chitond_worker", name)), n, slog.New(slog.DiscardHandler))
 	changed := make(chan *config.Snapshot, 10)
 	r.OnChange(func(_, s *config.Snapshot) { changed <- s })
@@ -468,8 +467,9 @@ func TestReloading(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go r.Run(ctx)
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done; n.Close() }() // Run has returned, so Next is not using the connection
 	timeout := func(d time.Duration) time.Duration {
 		select {
 		case s := <-changed:
