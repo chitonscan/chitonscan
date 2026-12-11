@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -210,5 +211,29 @@ func TestStartRetriesUntilUsable(t *testing.T) {
 	}
 	if r.Current() != nil || !slices.Equal(ruleNames(r.Status().Violations), []string{"audit_retention"}) {
 		t.Errorf("status %+v", r.Status())
+	}
+}
+
+// slowNotifier's Next returns a while after ctx ends, and records that it has.
+type slowNotifier struct{ returned atomic.Bool }
+
+func (n *slowNotifier) Next(ctx context.Context) error {
+	<-ctx.Done()
+	time.Sleep(50 * time.Millisecond)
+	n.returned.Store(true)
+	return ctx.Err()
+}
+
+func TestRunWaitsForNext(t *testing.T) {
+	n := &slowNotifier{}
+	r := NewReloader(RoleWorker, testDeployment(t), &fakeSource{settings: `{}`}, n, slog.New(slog.DiscardHandler))
+	if err := r.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r.Run(ctx)
+	if !n.returned.Load() {
+		t.Error("Run returned before its call to Next")
 	}
 }

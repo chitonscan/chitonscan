@@ -86,10 +86,13 @@ func (r *Reloader) Start(ctx context.Context) error {
 }
 
 // Run reloads each time the Notifier reports, until ctx ends. Reports that arrive during a reload are merged into one
-// more reload. Call it after Start has returned nil.
+// more reload. Call it after Start has returned nil. It returns only once its call to Next has returned, so the caller
+// may then close the Notifier.
 func (r *Reloader) Run(ctx context.Context) {
 	kick := make(chan struct{}, 1)
-	go func() {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() {
 		for {
 			if err := r.n.Next(ctx); err != nil {
 				if ctx.Err() != nil {
@@ -107,7 +110,7 @@ func (r *Reloader) Run(ctx context.Context) {
 			default: // a reload is already due
 			}
 		}
-	}()
+	})
 	for {
 		select {
 		case <-ctx.Done():
