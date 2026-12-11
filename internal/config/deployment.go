@@ -19,11 +19,12 @@ import (
 // Role is the role a pod runs.
 type Role string
 
-// The roles.
+// The roles. RoleMigrate is not a server role: it is the role of the commands that run as chitond_migrate.
 const (
 	RoleIngress Role = "ingress"
 	RoleWorker  Role = "worker"
 	RoleWeb     Role = "web"
+	RoleMigrate Role = "migrate"
 )
 
 // Deployment is the deployment configuration file.
@@ -143,7 +144,7 @@ func LoadDeployment(path string, role Role, log *slog.Logger) (*Deployment, erro
 
 // parseDeployment is LoadDeployment without reading files.
 func parseDeployment(b []byte, role Role) (*Deployment, error) {
-	if role != RoleIngress && role != RoleWorker && role != RoleWeb {
+	if role != RoleIngress && role != RoleWorker && role != RoleWeb && role != RoleMigrate {
 		return nil, fmt.Errorf("config: unknown role %q", role)
 	}
 	d := defaultDeployment()
@@ -158,15 +159,17 @@ func parseDeployment(b []byte, role Role) (*Deployment, error) {
 	}
 	missing("database.url_file", d.Database.URLFile)
 	missing("encryption.key_file", d.Encryption.KeyFile)
-	missing("valkey.address", d.Valkey.Address)
-	missing("valkey.password_file", d.Valkey.PasswordFile)
-	missing("s3.url", d.S3.URL)
-	missing("s3.credentials_file", d.S3.CredentialsFile)
-	missing("tls.cert_file", d.TLS.CertFile)
-	missing("tls.key_file", d.TLS.KeyFile)
-	missing("web.public_url", d.Web.PublicURL)
-	if len(d.Net.ClusterRanges) == 0 {
-		errs = append(errs, errors.New("net.cluster_ranges is required"))
+	if role != RoleMigrate {
+		missing("valkey.address", d.Valkey.Address)
+		missing("valkey.password_file", d.Valkey.PasswordFile)
+		missing("s3.url", d.S3.URL)
+		missing("s3.credentials_file", d.S3.CredentialsFile)
+		missing("tls.cert_file", d.TLS.CertFile)
+		missing("tls.key_file", d.TLS.KeyFile)
+		missing("web.public_url", d.Web.PublicURL)
+		if len(d.Net.ClusterRanges) == 0 {
+			errs = append(errs, errors.New("net.cluster_ranges is required"))
+		}
 	}
 	if role == RoleWeb {
 		missing("admin.password_file", d.Admin.PasswordFile)
@@ -229,17 +232,22 @@ func parseDeployment(b []byte, role Role) (*Deployment, error) {
 	return d, nil
 }
 
-// checkFiles applies rule files_readable: every file the role uses can be read, except admin.password_file.
+// checkFiles applies rule files_readable: every file the role uses can be read, except admin.password_file. The
+// migrate role uses only database.url_file and encryption.key_file.
 func (d *Deployment) checkFiles(role Role) error {
 	files := []struct{ key, path string }{
 		{"database.url_file", d.Database.URLFile},
 		{"encryption.key_file", d.Encryption.KeyFile},
-		{"valkey.password_file", d.Valkey.PasswordFile},
-		{"valkey.ca", d.Valkey.CA},
-		{"s3.credentials_file", d.S3.CredentialsFile},
-		{"s3.url's ca", d.S3Target.CA},
-		{"tls.cert_file", d.TLS.CertFile},
-		{"tls.key_file", d.TLS.KeyFile},
+	}
+	if role != RoleMigrate {
+		files = append(files, []struct{ key, path string }{
+			{"valkey.password_file", d.Valkey.PasswordFile},
+			{"valkey.ca", d.Valkey.CA},
+			{"s3.credentials_file", d.S3.CredentialsFile},
+			{"s3.url's ca", d.S3Target.CA},
+			{"tls.cert_file", d.TLS.CertFile},
+			{"tls.key_file", d.TLS.KeyFile},
+		}...)
 	}
 	if role == RoleWeb {
 		files = append(files, struct{ key, path string }{"oidc.client_secret_file", d.OIDC.ClientSecretFile})
