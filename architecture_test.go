@@ -23,6 +23,9 @@ var leaves = []string{"config", "crypt", "token", "obs"}
 // onlyMain may be imported by cmd/chitond and nothing else.
 var onlyMain = []string{"frontdoor", "worker", "web"}
 
+// testOnly may be imported only by _test.go files.
+const testOnly = "internal/db/dbtest"
+
 // libraries may be imported only by the packages listed, so each can be replaced in one place.
 var libraries = map[string][]string{
 	"github.com/hibiken/asynq":            {"internal/queue"},
@@ -95,6 +98,9 @@ func TestDependencyRule(t *testing.T) {
 			}
 			if dir == "cmd/chitonscan" || strings.HasPrefix(dir, "cmd/chitonscan/") {
 				t.Errorf("%s imports %s: the client uses only the public API", dir, imp)
+			}
+			if target == testOnly {
+				t.Errorf("%s imports %s: only _test.go files may", dir, imp)
 			}
 		}
 	}
