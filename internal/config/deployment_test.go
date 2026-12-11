@@ -260,3 +260,47 @@ func prefixes(s ...string) []netip.Prefix {
 	}
 	return out
 }
+
+func TestMigrateRole(t *testing.T) {
+	const two = "database: {url_file: /s/db}\nencryption: {key_file: /s/key}\n"
+	if _, err := parseDeployment([]byte(two), RoleMigrate); err != nil {
+		t.Errorf("the two keys alone: %v", err)
+	}
+	for _, key := range []string{"database:", "encryption:"} {
+		var kept []string
+		for l := range strings.SplitSeq(two, "\n") {
+			if !strings.HasPrefix(l, key) {
+				kept = append(kept, l)
+			}
+		}
+		if _, err := parseDeployment([]byte(strings.Join(kept, "\n")), RoleMigrate); err == nil || !strings.Contains(err.Error(), "required") {
+			t.Errorf("without %s: error %v", key, err)
+		}
+	}
+
+	// Only the two files it names are read.
+	dir := t.TempDir()
+	file := func(name string) string { return filepath.Join(dir, name) }
+	for _, k := range []string{"url_file", "key_file"} {
+		if err := os.WriteFile(file(k), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := file("config.yaml")
+	load := func(yaml string) error {
+		if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadDeployment(cfg, RoleMigrate, slog.New(slog.DiscardHandler))
+		return err
+	}
+	ok := strings.NewReplacer("/s/db", file("url_file"), "/s/key", file("key_file")).Replace(two)
+	if err := load(ok + "tls: {cert_file: " + file("missing") + "}\n"); err != nil {
+		t.Errorf("a file migrate does not use, missing: %v", err)
+	}
+	for _, k := range []string{"url_file", "key_file"} {
+		if err := load(strings.Replace(ok, file(k), file(k)+".missing", 1)); err == nil || !strings.Contains(err.Error(), "files_readable") {
+			t.Errorf("missing %s: error %v", k, err)
+		}
+	}
+}

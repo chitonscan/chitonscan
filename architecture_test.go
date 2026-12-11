@@ -36,6 +36,7 @@ var libraries = map[string][]string{
 	"github.com/elastic/go-seccomp-bpf":   {"internal/inspect"},
 	"github.com/prometheus/client_golang": {"internal/obs"},
 	"sigs.k8s.io/yaml":                    {"internal/config"},
+	"golang.org/x/sync":                   {"cmd/chitond"},
 }
 
 // imports maps each package directory (relative to the repository) to what its non-test files import.

@@ -6,12 +6,18 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 )
 
-// version is set at build time with -ldflags "-X main.version=…".
-var version = "dev"
-
 func main() {
-	fmt.Fprintf(os.Stderr, "chitonscan %s: not built yet\n", version)
+	fmt.Fprintf(os.Stderr, "chitonscan %s: not built yet\n", version())
 	os.Exit(2)
+}
+
+// version is the module version Go stamps into the binary from git; "(devel)" when it was built without one.
+func version() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		return bi.Main.Version
+	}
+	return "(devel)"
 }
