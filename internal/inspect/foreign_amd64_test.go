@@ -20,9 +20,9 @@ func foreignCall(which string) {
 		}
 		copy(page, code)
 		// A Go function value is a pointer to a pointer to the code.
-		start := uintptr(unsafe.Pointer(&page[0]))
+		start := uintptr(unsafe.Pointer(&page[0])) //nolint:gosec // to call the code just written
 		fn := &start
-		(*(*func())(unsafe.Pointer(&fn)))()
+		(*(*func())(unsafe.Pointer(&fn)))() //nolint:gosec // the same
 	}
 }
 
