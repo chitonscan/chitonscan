@@ -1,0 +1,450 @@
+package frontdoor
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/obs"
+	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/store"
+)
+
+const (
+	// framing is how much longer than the artefact a multipart body may say it is, before it is read.
+	framing = 1 << 20
+	// maxPassword is the longest archive password, in bytes.
+	maxPassword = 1024
+	// maxName is the longest file name, in characters.
+	maxName = 255
+	// cleanupTimeout bounds what follows an upload, which goes on though the client may have gone.
+	cleanupTimeout = 30 * time.Second
+)
+
+// upload is one upload or stream being submitted.
+type upload struct {
+	boundary string // empty for a stream
+	name     string // the name parameter
+	async    bool
+}
+
+// parse reads the query parameters and the content type, and refuses what this principal may not ask for.
+func parse(r *http.Request, p identity.Principal) (upload, error) {
+	q := r.URL.Query()
+	u := upload{name: q.Get("name")}
+	switch q.Get("async") {
+	case "", "false":
+	case "true":
+		u.async = true
+	default:
+		return u, refuseWith(codeSchema, "async is true or false")
+	}
+	if !validName(u.name) {
+		return u, refuseWith(codeSchema, "name is at most 255 characters, none of them a control character")
+	}
+	// A session's upload is delivered to a storage location; a token's is not.
+	switch session, storage := p.Kind == identity.KindSession, q.Has("storage"); {
+	case session && !storage:
+		return u, refuse(codeStorageRequired)
+	case session:
+		return u, refuse(codeStorageNotOffered) // no location can exist yet
+	case storage:
+		return u, refuse(codeStorageNotAllowed)
+	}
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	switch {
+	case err == nil && mediaType == "multipart/form-data" && params["boundary"] != "":
+		u.boundary = params["boundary"]
+	case err == nil && mediaType == "application/octet-stream":
+	default:
+		return u, refuse(codeUnsupportedMediaType)
+	}
+	return u, nil
+}
+
+func validName(name string) bool {
+	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxName && !strings.ContainsFunc(name, unicode.IsControl)
+}
+
+// submit admits an upload, stores it, queues it and answers.
+func (s *Server) submit(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
+	u, err := parse(r, p)
+	if err != nil {
+		return err
+	}
+	settings := s.Config().Settings
+	limit := int64(settings.ScanMaxTotalBytes)
+	if u.boundary != "" {
+		limit += framing
+	}
+	if r.ContentLength > limit {
+		return refuse(codeTooLarge)
+	}
+	owner, err := s.Auth.CanSubmit(r.Context(), p, r.URL.Query().Get("group"))
+	switch {
+	case errors.Is(err, identity.ErrGroupRequired):
+		return refuse(codeGroupRequired)
+	case errors.Is(err, identity.ErrGroupForbidden):
+		return refuse(codeGroupForbidden)
+	case errors.Is(err, identity.ErrForbidden):
+		return refuse(codePermissionInsufficient)
+	case err != nil:
+		return down(depDatabase, err)
+	}
+
+	row, hashes, err := s.receiveOne(w, r, p, owner, u, settings)
+	if err != nil {
+		return err
+	}
+	return s.finishSubmit(w, r, u, row, hashes, settings)
+}
+
+// receiveOne takes one of the pod's upload places, admits the scan and stores its body. On any failure the scan is
+// given up.
+func (s *Server) receiveOne(w http.ResponseWriter, r *http.Request, p identity.Principal, owner identity.Owner, u upload,
+	settings config.Settings) (*records.Scan, store.Hashes, error) {
+	select {
+	case s.uploads <- struct{}{}:
+		defer func() { <-s.uploads }()
+	default:
+		return nil, store.Hashes{}, refuse(codeUploads)
+	}
+
+	row, err := s.reserve(r.Context(), p, owner, u, settings)
+	if err != nil {
+		return nil, store.Hashes{}, err
+	}
+	hashes, inserted, err := s.receive(w, r, row, u, int64(settings.ScanMaxTotalBytes))
+	if err != nil {
+		if !s.giveUp(r.Context(), row.ID) && inserted {
+			// Decided while it was arriving, which only a cancel does: it is finished, not given up.
+			s.accepted(r.Context(), row)
+		}
+		return nil, store.Hashes{}, err
+	}
+	return row, hashes, nil
+}
+
+func nonEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// reserve takes the scan's place in the queue, before its body is read, and returns the row it is to have.
+func (s *Server) reserve(ctx context.Context, p identity.Principal, owner identity.Owner, u upload,
+	settings config.Settings) (*records.Scan, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return nil, fmt.Errorf("frontdoor: a scan id: %w", err)
+	}
+	ownerID := owner.Group
+	if ownerID == "" {
+		ownerID = owner.ID
+	}
+	submitter := p.TokenID
+	if submitter == "" {
+		submitter = p.UserID
+	}
+	via := viaAPI
+	if p.Kind == identity.KindSession {
+		via = viaUI
+	}
+	now := time.Now()
+	err = s.Queue.Reserve(ctx, queue.Reservation{
+		ScanID: id.String(), Owner: ownerID, QueueLimit: settings.AdmissionQueueLimit,
+		OwnerShare: settings.AdmissionOwnerShare,
+		Record: queue.Job{Group: owner.Group, Submitter: submitter, Via: via,
+			QueuedUntil: now.Add(time.Duration(settings.ScanMaxWait)).Unix()},
+	})
+	switch {
+	case errors.Is(err, queue.ErrQueueFull):
+		return nil, refuse(codeQueueFull)
+	case errors.Is(err, queue.ErrOwnerShare):
+		return nil, refuse(codeOwnerShare)
+	case err != nil:
+		return nil, down(depValkey, err)
+	}
+	row := &records.Scan{
+		ID: id.String(), GroupID: nonEmpty(owner.Group), Via: via, State: "received", UserID: nonEmpty(owner.ID),
+		TokenID: nonEmpty(p.TokenID), Submitter: p.Name, FileName: nonEmpty(u.name), Placement: placementNone,
+		ReceivedAt: now.UTC(),
+	}
+	return row, nil
+}
+
+// insert writes the row of a reserved scan.
+func (s *Server) insert(ctx context.Context, row *records.Scan) error {
+	if err := s.Records.Insert(ctx, row); err != nil {
+		return down(depDatabase, err)
+	}
+	return nil
+}
+
+// bodyReader remembers a failure of the request's body, to tell it from a failure to store what it gave.
+type bodyReader struct {
+	r   io.Reader
+	err error
+}
+
+func (b *bodyReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.err = err
+	}
+	return n, err
+}
+
+// receive inserts the scan's row and stores its artefact, within upload_timeout. A multipart upload's row is inserted
+// once the file part's header has been read, so that it has the file name. It reports whether the row was inserted.
+func (s *Server) receive(w http.ResponseWriter, r *http.Request, row *records.Scan, u upload, max int64) (store.Hashes,
+	bool, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), s.uploadTimeout)
+	defer cancel()
+	// A read that is waiting for the client does not see the context.
+	control := http.NewResponseController(w)
+	if err := control.SetReadDeadline(time.Now().Add(s.uploadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return store.Hashes{}, false, fmt.Errorf("frontdoor: the upload's deadline: %w", err)
+	}
+	defer func() { _ = control.SetReadDeadline(time.Time{}) }()
+
+	body := &bodyReader{r: r.Body}
+	// failed says why the upload failed, from what failed.
+	failed := func(err error) error {
+		switch {
+		case errors.Is(body.err, os.ErrDeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
+			return refuse(codeUploadTimeout)
+		case body.err != nil || r.Context().Err() != nil:
+			return &problem{code: codeSchema, detail: "the body could not be read to its end", err: err}
+		}
+		return err
+	}
+
+	var artefact io.Reader = body
+	var parts *multipart.Reader
+	if u.boundary != "" {
+		parts = multipart.NewReader(body, u.boundary)
+		part, err := s.filePart(ctx, parts, row.ID)
+		if err != nil {
+			return store.Hashes{}, false, failed(err)
+		}
+		if !validName(part.FileName()) {
+			return store.Hashes{}, false, refuseWith(codeSchema, "the file name is at most 255 characters, with no control character")
+		}
+		// The name parameter, already on the row, is kept in place of the file's.
+		if row.FileName == nil {
+			row.FileName = nonEmpty(part.FileName())
+		}
+		artefact = part
+	}
+	if err := s.insert(ctx, row); err != nil {
+		return store.Hashes{}, false, failed(err)
+	}
+
+	source := &bodyReader{r: artefact}
+	hashes, err := s.Store.Put(ctx, "artefacts/"+row.ID+"/original", source, max)
+	switch {
+	case errors.Is(err, store.ErrTooLarge):
+		return store.Hashes{}, true, refuse(codeTooLarge)
+	case err != nil && source.err != nil && body.err == nil:
+		// The part ended badly though the body did not: the multipart framing is wrong.
+		return store.Hashes{}, true, failed(&problem{code: codeSchema, detail: "the multipart body is malformed", err: err})
+	case err != nil:
+		if body.err == nil && ctx.Err() == nil {
+			return store.Hashes{}, true, down(depS3, err)
+		}
+		return store.Hashes{}, true, failed(err)
+	}
+	if parts != nil {
+		if _, err := parts.NextRawPart(); !errors.Is(err, io.EOF) {
+			return store.Hashes{}, true, failed(refuseWith(codeSchema, "the file part is the last"))
+		}
+	}
+	return hashes, true, nil
+}
+
+// filePart reads a multipart body up to its file, keeping the archive password given before it.
+func (s *Server) filePart(ctx context.Context, parts *multipart.Reader, id string) (*multipart.Part, error) {
+	malformed := refuseWith(codeSchema, "a multipart body is an optional archivePassword part and then a file part")
+	// Raw: a part's Content-Transfer-Encoding is not to change the artefact's bytes.
+	part, err := parts.NextRawPart()
+	if err != nil {
+		return nil, malformed
+	}
+	if part.FormName() == "archivePassword" {
+		password, err := io.ReadAll(io.LimitReader(part, maxPassword+1))
+		if err != nil || len(password) > maxPassword {
+			return nil, refuseWith(codeSchema, "archivePassword is at most 1024 bytes")
+		}
+		if len(password) > 0 {
+			if err := s.Queue.StorePassword(ctx, id, string(password)); err != nil {
+				return nil, down(depValkey, err)
+			}
+		}
+		if part, err = parts.NextRawPart(); err != nil {
+			return nil, malformed
+		}
+	}
+	if part.FormName() != "file" {
+		return nil, malformed
+	}
+	return part, nil
+}
+
+// giveUp takes back the reservation of an upload that failed, with its row and what was stored. It returns false for a
+// scan that has been decided meanwhile, which is not given up. Whatever it cannot do, the lost-scan check does.
+func (s *Server) giveUp(ctx context.Context, id string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	err := s.Queue.Release(ctx, id)
+	switch {
+	case errors.Is(err, queue.ErrAlreadyDecided):
+		s.enqueue(ctx, queue.Task{Kind: queue.KindFinish, ScanID: id})
+		return false
+	case err != nil && !errors.Is(err, queue.ErrNotFound):
+		s.Log.Warn("frontdoor: a reservation not released", "scan", id, "error", err)
+		return true
+	}
+	s.discard(ctx, id)
+	return true
+}
+
+// discard deletes the row and the objects of a scan that was never accepted.
+func (s *Server) discard(ctx context.Context, id string) {
+	if err := s.Records.Delete(ctx, id); err != nil {
+		s.Log.Warn("frontdoor: a released scan's row not deleted", "scan", id, "error", err)
+	}
+	if err := s.Store.DeleteScan(ctx, id, false); err != nil {
+		s.Log.Warn("frontdoor: a released scan's objects not deleted", "scan", id, "error", err)
+	}
+}
+
+// accepted writes what makes the row one of an accepted scan, for a scan that is already decided.
+func (s *Server) accepted(ctx context.Context, row *records.Scan) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	if err := s.Records.SetResume(ctx, row.ID, ""); err != nil {
+		s.Log.Warn("frontdoor: resume not written", "scan", row.ID, "error", err)
+	}
+}
+
+func (s *Server) enqueue(ctx context.Context, t queue.Task) {
+	// A task that is not queued is queued by the lost-scan check.
+	if err := s.Queue.Enqueue(ctx, t); err != nil {
+		s.Log.Warn("frontdoor: task not queued", "scan", t.ScanID, "kind", t.Kind, "error", err)
+	}
+}
+
+// finishSubmit moves a stored upload to active, queues it and answers: with the result if it comes within
+// api.sync_wait, and otherwise with 202.
+func (s *Server) finishSubmit(w http.ResponseWriter, r *http.Request, u upload, row *records.Scan, hashes store.Hashes,
+	settings config.Settings) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
+	defer cancel()
+
+	err := s.Queue.SetPhase(ctx, row.ID, queue.PhaseChange{
+		From: queue.PhaseReserved, To: queue.PhaseActive,
+		SHA256: hex.EncodeToString(hashes.SHA256), SHA1: hex.EncodeToString(hashes.SHA1),
+		MD5: hex.EncodeToString(hashes.MD5), Size: hashes.Size,
+		Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare},
+	})
+	decided := errors.Is(err, queue.ErrAlreadyDecided)
+	switch {
+	case err == nil || decided:
+	case errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrPhase):
+		// The lost-scan check released it, which it does only after upload_timeout.
+		s.discard(ctx, row.ID)
+		return refuse(codeUploadTimeout)
+	default:
+		s.giveUp(ctx, row.ID)
+		return down(depValkey, err)
+	}
+
+	// The scan is stored and active: it goes on whatever happens to its row here.
+	if err := s.Records.SetResume(ctx, row.ID, ""); err != nil {
+		s.Log.Warn("frontdoor: resume not written", "scan", row.ID, "error", err)
+	}
+	obs.ScansRequested.WithLabelValues(row.Via).Inc()
+	if decided {
+		s.enqueue(ctx, queue.Task{Kind: queue.KindFinish, ScanID: row.ID})
+		s.answer(w, ctx, row, false)
+		return nil
+	}
+
+	// Subscribing comes before queuing, so that the scan's end cannot be missed.
+	var waiter queue.Waiter
+	if !u.async && hashes.Size <= int64(settings.APISyncMax) {
+		w, err := s.Queue.Subscribe(ctx, row.ID)
+		if err != nil {
+			s.Log.Warn("frontdoor: not waiting for the result", "scan", row.ID, "error", err)
+		} else {
+			defer func() { _ = w.Close() }()
+			waiter = w
+		}
+	}
+	if err := s.Queue.Enqueue(ctx, queue.Task{Kind: queue.KindPrepare, ScanID: row.ID}); err != nil {
+		s.Log.Warn("frontdoor: task not queued", "scan", row.ID, "kind", queue.KindPrepare, "error", err)
+		waiter = nil
+	}
+	if waiter == nil {
+		s.answer(w, ctx, row, false)
+		return nil
+	}
+
+	wait, done := context.WithTimeout(r.Context(), time.Duration(settings.APISyncWait))
+	defer done()
+	defer context.AfterFunc(s.stop, done)()
+	err = waiter.Wait(wait)
+	if r.Context().Err() != nil {
+		return nil // the client has gone
+	}
+	reason := "sync_wait"
+	switch {
+	case s.stop.Err() != nil:
+		reason = "stopping"
+	case err != nil && wait.Err() == nil:
+		s.Log.Warn("frontdoor: waiting for the result", "scan", row.ID, "error", err)
+		reason = "valkey"
+	}
+	// ctx has run since before the wait, which may be longer than it.
+	after, end := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
+	defer end()
+	if !s.answer(w, after, row, true) {
+		obs.AdmissionDeferred.WithLabelValues(reason).Inc()
+	}
+	return nil
+}
+
+// answer gives the scan: 200 once it has completed, if the request may wait for that, and otherwise 202 with where to
+// ask again. It reports whether the answer was the result.
+func (s *Server) answer(w http.ResponseWriter, ctx context.Context, row *records.Scan, waited bool) bool {
+	got, err := s.Records.Get(ctx, row.ID)
+	if err != nil {
+		// The scan is accepted whatever happens here.
+		s.Log.Warn("frontdoor: the scan not read for its answer", "scan", row.ID, "error", err)
+		got = row
+	}
+	if waited && got.State == stateCompleted {
+		writeJSON(w, http.StatusOK, bodyOf(got))
+		return true
+	}
+	w.Header().Set("Location", "/v1/scans/"+row.ID)
+	writeJSON(w, http.StatusAccepted, bodyOf(got))
+	return false
+}

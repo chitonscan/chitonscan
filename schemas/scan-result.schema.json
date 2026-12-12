@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chitonscan.io/schemas/scan-result.schema.json",
+  "title": "Scan result",
+  "description": "A scan as GET /v1/scans/{id} and a submitted upload give it, whether or not it has completed. Every field is present.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scanId",
+    "jobId",
+    "name",
+    "state",
+    "outcome",
+    "reason",
+    "detail",
+    "findings",
+    "sha256",
+    "size",
+    "detectedType",
+    "mode",
+    "coverage",
+    "signatureVersion",
+    "caution",
+    "cautionReasons",
+    "placement",
+    "receivedAt",
+    "completedAt"
+  ],
+  "properties": {
+    "scanId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "jobId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "received",
+        "running",
+        "completed"
+      ]
+    },
+    "outcome": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "clean",
+        "infected",
+        "pua",
+        "rejected",
+        "failed",
+        null
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "bomb_limit",
+        "unopenable",
+        "unsupported_format",
+        "encrypted_no_password",
+        "encrypted_wrong_password",
+        "password_timeout",
+        "too_large",
+        "executable_too_large",
+        "engine_limit",
+        "fetch_failed",
+        "part_failed",
+        "timeout",
+        "queue_timeout",
+        "expired",
+        "cancelled",
+        "permission_revoked",
+        "lost",
+        null
+      ]
+    },
+    "detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "callback.schema.json#/$defs/finding"
+      }
+    },
+    "sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "size": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "detectedType": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mode": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "coverage": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "full",
+        "chunked",
+        "embedded_skipped",
+        "chunked_embedded_skipped",
+        null
+      ]
+    },
+    "signatureVersion": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "caution": {
+      "type": "boolean"
+    },
+    "cautionReasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "placement": {
+      "type": "string",
+      "enum": [
+        "none",
+        "pending",
+        "done",
+        "failed",
+        "held",
+        "discarded",
+        "expired"
+      ]
+    },
+    "receivedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "completedAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    }
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chitonscan.io/schemas/problem.schema.json",
+  "title": "Problem",
+  "description": "The body of a refusal, application/problem+json (RFC 9457).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "title",
+    "status",
+    "code"
+  ],
+  "properties": {
+    "type": {
+      "type": "string",
+      "pattern": "^https://chitonscan\\.io/problems/[a-z-]+$"
+    },
+    "title": {
+      "type": "string"
+    },
+    "status": {
+      "type": "integer",
+      "minimum": 400,
+      "maximum": 599
+    },
+    "code": {
+      "type": "string",
+      "enum": [
+        "missing_credentials",
+        "invalid_credentials",
+        "mfa_required",
+        "group_forbidden",
+        "permission_insufficient",
+        "password_change_required",
+        "storage_not_offered",
+        "csrf",
+        "invalid_json",
+        "schema",
+        "bad_address",
+        "host_not_allowed",
+        "bad_expiry",
+        "expired",
+        "group_required",
+        "storage_required",
+        "storage_not_allowed",
+        "not_found",
+        "upload_timeout",
+        "too_large",
+        "unsupported_media_type",
+        "already_completed",
+        "not_awaiting_password",
+        "storage_capability",
+        "owner_share",
+        "queue_full",
+        "uploads",
+        "dependency_unavailable",
+        "in_progress",
+        "internal_error"
+      ]
+    },
+    "detail": {
+      "type": "string"
+    },
+    "retryAfter": {
+      "description": "Seconds; also the Retry-After header.",
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}
