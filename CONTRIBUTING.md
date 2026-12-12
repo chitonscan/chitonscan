@@ -21,6 +21,15 @@ docker compose -f deploy/compose/compose.yaml down -v
 The environment variables the integration tests read are listed in `.github/workflows/ci.yml`. A test whose service is
 not configured is skipped.
 
+The inspector's tool tests need binwalk and magika-pipe, so they run inside the inspector image, as its pod runs it:
+
+```sh
+docker build -t chitonscan-inspector deploy/inspector
+CGO_ENABLED=0 go test -c -tags inspector -o inspect.test ./internal/inspect
+docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
+  -v "$PWD":/src:ro -w /src/internal/inspect chitonscan-inspector /src/inspect.test -test.v
+```
+
 CI runs all of this on amd64 and arm64, plus `golangci-lint`.
 
 **The race detector on a Raspberry Pi 5.** `-race` aborts at start (`ThreadSanitizer: unsupported VMA range`) on arm64

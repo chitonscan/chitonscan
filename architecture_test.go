@@ -35,10 +35,13 @@ var libraries = map[string][]string{
 	"github.com/jackc/pgx":                {"internal/db", "internal/records", "internal/identity", "internal/audit", "internal/web", "cmd/chitond"},
 	"github.com/redis/go-redis":           {"internal/queue", "internal/cache", "internal/identity", "internal/web", "cmd/chitond"},
 	"github.com/elastic/go-seccomp-bpf":   {"internal/inspect"},
+	"github.com/gabriel-vasile/mimetype":  {"internal/inspect"},
 	"github.com/prometheus/client_golang": {"internal/obs"},
 	"sigs.k8s.io/yaml":                    {"internal/config"},
 	"golang.org/x/sync":                   {"cmd/chitond"},
 	"golang.org/x/crypto":                 {"internal/identity"},
+	"golang.org/x/net/bpf":                {"internal/inspect"},
+	"golang.org/x/sys/unix":               {"internal/inspect"},
 }
 
 // imports maps each package directory (relative to the repository) to what its non-test files import.

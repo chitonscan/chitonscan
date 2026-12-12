@@ -1,0 +1,63 @@
+// Package inspect is the inspector: the supervisor that runs the tools which read untrusted content, confined, in the
+// inspector container, and the worker's client for it. See docs/lld/inspect.md in chitonscan-design. It depends on obs
+// only.
+package inspect
+
+import "io"
+
+// The samples the detection methods read from each end of an artefact.
+const (
+	// EndsSize is what magic reads from each end.
+	EndsSize = 64 << 10
+	// sampleSize is what the content model reads from each end.
+	sampleSize = 4 << 10
+)
+
+// The caution reasons the three methods can give.
+const (
+	ReasonTypeDisagreement = "type_disagreement"
+	ReasonTypeUnknown      = "type_unknown"
+	ReasonEmbedded         = "embedded"
+	ReasonPolyglot         = "polyglot"
+)
+
+// DetectInput is one artefact or archive entry.
+//
+// Head and Tail are its first and last EndsSize bytes, all of a shorter one in both, and Size its length. A caller that
+// does not have them yet, as the walker does not for an entry it is extracting, leaves Head nil: Detect then reads
+// Stream to its end and takes them from it.
+type DetectInput struct {
+	Head, Tail []byte
+	Size       int64     // the artefact's length, or -1 when it is not known
+	Stream     io.Reader // the whole artefact, for the embedded search
+	// EmbeddedMax is scan.embedded_max_bytes: a larger artefact is not searched.
+	EmbeddedMax int64
+}
+
+// Detection is what the three methods say of an artefact.
+type Detection struct {
+	Type string // the agreed type; empty when no method names one
+	// Magic, Model and Embedded are each method's own answer, empty when it had none.
+	Magic, Model, Embedded string
+	Reasons                []string // caution reasons
+	// EmbeddedSkipped is an artefact too large for the embedded search. It is not a caution reason.
+	EmbeddedSkipped bool
+}
+
+// Signature is one thing the embedded search found.
+type Signature struct {
+	Offset int64  `json:"offset"`
+	Size   int64  `json:"size"`
+	Name   string `json:"name"` // binwalk's name, such as "zip" or "pe"
+}
+
+// magicAnswer is the body of the answer to /magic: the MIME type and the types it is built on, nearest first.
+type magicAnswer struct {
+	Type []string `json:"type"`
+}
+
+// modelAnswer is the body of the answer to /model.
+type modelAnswer struct {
+	Type  string  `json:"type"`
+	Score float64 `json:"score"`
+}

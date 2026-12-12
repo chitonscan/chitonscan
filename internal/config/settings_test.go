@@ -16,6 +16,7 @@ var table = []struct{ key, value string }{
 	{"audit.retention_days", `30`},
 	{"records.retention", `"720h"`},
 	{"scan.max_total_bytes", `"4G"`},
+	{"scan.embedded_max_bytes", `"128M"`},
 	{"scan.max_file_bytes", `"2047M"`},
 	{"scan.chunk_size", `"1G"`}, {"scan.chunk_overlap", `"16M"`},
 	{"scan.pua", `false`}, {"scan.pua_categories", `null`},

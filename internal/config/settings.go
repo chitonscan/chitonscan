@@ -13,6 +13,7 @@ type Settings struct {
 	AuditRetentionDays     int      `json:"audit.retention_days"`
 	RecordsRetention       Duration `json:"records.retention"`
 	ScanMaxTotalBytes      Size     `json:"scan.max_total_bytes"`
+	ScanEmbeddedMaxBytes   Size     `json:"scan.embedded_max_bytes"`
 	ScanMaxFileBytes       Size     `json:"scan.max_file_bytes"`
 	ScanChunkSize          Size     `json:"scan.chunk_size"`
 	ScanChunkOverlap       Size     `json:"scan.chunk_overlap"`
@@ -60,6 +61,7 @@ func Defaults() Settings {
 		AuditRetentionDays:   30,
 		RecordsRetention:     Duration(720 * time.Hour),
 		ScanMaxTotalBytes:    4 * gib,
+		ScanEmbeddedMaxBytes: 128 * mib,
 		ScanMaxFileBytes:     2047 * mib,
 		ScanChunkSize:        1 * gib,
 		ScanChunkOverlap:     16 * mib,

@@ -1,0 +1,14 @@
+[package]
+name = "magika-pipe"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+magika = "=1.1.0"
+# ONNX Runtime is linked from the build that ort publishes for each architecture, checked against a pinned hash.
+ort = { version = "=2.0.0-rc.12", features = ["download-binaries", "tls-native"] }
+
+[profile.release]
+strip = true
