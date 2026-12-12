@@ -63,6 +63,32 @@ jobs:
         if: always()
         run: docker compose -f deploy/compose/compose.yaml down -v
 
+  inspector:
+    name: inspector image (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build the inspector image
+        run: docker build -t chitonscan-inspector:ci deploy/inspector
+      - name: Build the tests
+        run: CGO_ENABLED=0 go test -c -tags inspector -o inspect.test ./internal/inspect
+      # As the pod runs it: the runtime's default seccomp profile, no capabilities and a read-only root.
+      - name: Tests in the image
+        run: >-
+          docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
+          --tmpfs /tmp -v "$PWD":/src:ro -w /src/internal/inspect
+          chitonscan-inspector:ci /src/inspect.test -test.v -test.count=1
+
   lint:
     runs-on: ubuntu-24.04
     steps:
