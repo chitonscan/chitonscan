@@ -109,3 +109,11 @@ func (p *Pipeline) Scan(ctx context.Context, a Artefact, _ func(queue.Part) erro
 	r.Detail.SignatureVersion = a.SignatureVersion
 	return &r, nil
 }
+
+// errNoParts is Part's error until chunked and walked scans are built: nothing emits a part before then.
+var errNoParts = errors.New("pipeline: parts come with chunked and walked scans")
+
+// Part scans one part of a chunked or walked scan. Nothing makes parts yet.
+func (p *Pipeline) Part(_ context.Context, _ Artefact, _ queue.Part) (PartResult, error) {
+	return PartResult{}, errNoParts
+}

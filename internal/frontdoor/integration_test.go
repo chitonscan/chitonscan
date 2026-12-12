@@ -133,7 +133,7 @@ func TestAnUploadReachesPrepare(t *testing.T) {
 		if err := qc.Decide(ctx, id, queue.OutcomeClean, ""); err != nil {
 			return err
 		}
-		if err := workerRecords.Complete(ctx, id, records.Completion{Outcome: queue.OutcomeClean, Mode: "whole",
+		if _, err := workerRecords.Complete(ctx, id, records.Completion{Outcome: queue.OutcomeClean, Mode: "whole",
 			Coverage: "full", SHA256: job.SHA256, Size: &job.Size}); err != nil {
 			return err
 		}

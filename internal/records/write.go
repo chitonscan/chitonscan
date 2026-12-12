@@ -94,12 +94,13 @@ func (s *Store) Event(ctx context.Context, id, event string, detail any) error {
 	return nil
 }
 
-// Complete writes the end of a scan in one transaction: its row, moved to completed, and its findings. A row already
-// completed is left as it is.
-func (s *Store) Complete(ctx context.Context, id string, c Completion) error {
+// Complete writes the end of a scan in one transaction: its row, moved to completed, and its findings. It returns the
+// scan's received_at, so that the caller can tell how long it took. A row already completed is left as it is, and the
+// time returned is zero, so that a repeat is not counted twice.
+func (s *Store) Complete(ctx context.Context, id string, c Completion) (receivedAt time.Time, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("records: complete %s: %w", id, err)
+		return time.Time{}, fmt.Errorf("records: complete %s: %w", id, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	reasons := c.CautionReasons
@@ -111,24 +112,25 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) error {
 		sha = c.SHA256
 	}
 	// $14 is cast: in a CASE with NULL, Postgres types a bare parameter as text, which callback_until refuses.
-	tag, err := tx.Exec(ctx, `UPDATE scans SET state = 'completed', completed_at = now(), outcome = $2,
+	err = tx.QueryRow(ctx, `UPDATE scans SET state = 'completed', completed_at = now(), outcome = $2,
 			reason = NULLIF($3, ''), detail = NULLIF($4, ''), mode = NULLIF($5, ''), coverage = NULLIF($6, ''),
 			signature_version = NULLIF($7, ''), detected_type = NULLIF($8, ''), size = $9, sha256 = $10,
 			caution = $11, caution_reasons = $12,
 			resume = CASE WHEN $13 THEN resume ELSE NULL END,
 			callback_state = CASE WHEN $13 THEN 'pending' ELSE 'none' END,
 			callback_until = CASE WHEN $13 THEN $14::timestamptz ELSE NULL END
-		WHERE id = $1 AND state <> 'completed'`,
+		WHERE id = $1 AND state <> 'completed'
+		RETURNING received_at`,
 		id, c.Outcome, c.Reason, c.Detail, c.Mode, c.Coverage, c.SignatureVersion, c.DetectedType, c.Size, sha,
-		c.Caution, reasons, c.CallbackPending, c.CallbackUntil)
-	if err != nil {
-		return fmt.Errorf("records: complete %s: %w", id, err)
+		c.Caution, reasons, c.CallbackPending, c.CallbackUntil).Scan(&receivedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, s.absent(ctx, id, "Complete")
 	}
-	if tag.RowsAffected() == 0 {
-		return s.absent(ctx, id, "Complete")
+	if err != nil {
+		return time.Time{}, fmt.Errorf("records: complete %s: %w", id, err)
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM scan_findings WHERE scan_id = $1", id); err != nil {
-		return fmt.Errorf("records: complete %s: %w", id, err)
+		return time.Time{}, fmt.Errorf("records: complete %s: %w", id, err)
 	}
 	rows := make([][]any, len(c.Findings))
 	for i, f := range c.Findings {
@@ -140,12 +142,12 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) error {
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"scan_findings"},
 		[]string{"scan_id", "n", "signature", "kind", "severity", "location"}, pgx.CopyFromRows(rows)); err != nil {
-		return fmt.Errorf("records: complete %s: findings: %w", id, err)
+		return time.Time{}, fmt.Errorf("records: complete %s: findings: %w", id, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("records: complete %s: %w", id, err)
+		return time.Time{}, fmt.Errorf("records: complete %s: %w", id, err)
 	}
-	return nil
+	return receivedAt, nil
 }
 
 // Retain deletes the completed scans completed before the time given, 10 000 at a time, with their findings and

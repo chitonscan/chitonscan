@@ -14,6 +14,7 @@ const (
 	ReasonEngineLimit            = "engine_limit"
 	ReasonFetchFailed            = "fetch_failed"
 	ReasonPartFailed             = "part_failed"
+	ReasonFinishFailed           = "finish_failed"
 	ReasonTimeout                = "timeout"
 	ReasonQueueTimeout           = "queue_timeout"
 	ReasonExpired                = "expired"
@@ -27,6 +28,6 @@ var (
 	Outcomes = []string{OutcomeClean, OutcomeInfected, OutcomePUA, OutcomeRejected, OutcomeFailed}
 	Reasons  = []string{ReasonBombLimit, ReasonUnopenable, ReasonUnsupportedFormat, ReasonEncryptedNoPassword,
 		ReasonEncryptedWrongPassword, ReasonPasswordTimeout, ReasonTooLarge, ReasonExecutableTooLarge, ReasonEngineLimit,
-		ReasonFetchFailed, ReasonPartFailed, ReasonTimeout, ReasonQueueTimeout, ReasonExpired, ReasonCancelled,
+		ReasonFetchFailed, ReasonPartFailed, ReasonFinishFailed, ReasonTimeout, ReasonQueueTimeout, ReasonExpired, ReasonCancelled,
 		ReasonPermissionRevoked, ReasonLost}
 )
