@@ -38,9 +38,9 @@ func agree(answers ...string) (string, []string) {
 		case a == "":
 		case first == "":
 			first, agreed = a, a
-		case isA(a, agreed):
+		case IsA(a, agreed):
 			agreed = a
-		case !isA(agreed, a):
+		case !IsA(agreed, a):
 			disagree = true
 		}
 	}
@@ -55,7 +55,7 @@ func agree(answers ...string) (string, []string) {
 
 // inspectFound gives the reasons that what was found inside an artefact of type t and length size calls for.
 func inspectFound(t string, size int64, found []Signature) []string {
-	holder := slices.ContainsFunc(holders, func(h string) bool { return isA(t, h) })
+	holder := slices.ContainsFunc(holders, func(h string) bool { return IsA(t, h) })
 	var embedded, polyglot bool
 	for _, s := range found {
 		if s.Offset <= 0 {

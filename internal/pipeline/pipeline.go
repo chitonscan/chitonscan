@@ -1,0 +1,141 @@
+// Package pipeline holds every decision about content: the pre-scan checks, the scan, what clamd's replies mean and
+// the result. The worker only calls it. See docs/lld/pipeline.md in chitonscan-design.
+//
+// Chunked and walked scans are not built yet. What would need them is rejected, never reported clean.
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/engine"
+	"github.com/chitonscan/chitonscan/internal/inspect"
+	"github.com/chitonscan/chitonscan/internal/queue"
+)
+
+// Reader reads one artefact, in working storage or in place.
+type Reader interface {
+	Open(ctx context.Context) (io.ReadCloser, error)
+	OpenRange(ctx context.Context, off, n int64) (io.ReadCloser, error)
+	Size() int64
+}
+
+// Inspector is the type detection, confined in its own container.
+type Inspector interface {
+	Detect(ctx context.Context, in inspect.DetectInput) (inspect.Detection, error)
+	Versions() map[string]string
+}
+
+// Engine is clamd.
+type Engine interface {
+	Scan(ctx context.Context, r io.Reader) (engine.Reply, error)
+}
+
+// HashSets are the worker's in-memory sets of whole-file hashes.
+type HashSets interface {
+	// Engine looks an artefact up in the engine's hash signatures.
+	Engine(size int64, h Hashes) (signature string, pua bool, ok bool)
+	// Blocklist looks an artefact up in the administrators' lists.
+	Blocklist(size int64, sha256 string) (list string, ok bool)
+}
+
+// Hashes are an artefact's digests, in lower-case hex.
+type Hashes struct{ SHA256, SHA1, MD5 string }
+
+// Artefact is what is scanned: the worker builds it from the job record.
+type Artefact struct {
+	Reader Reader
+	Hashes Hashes
+	// Type is the one Prepare agreed, as the job record keeps it; Prepare does not read it.
+	Type        string
+	HasPassword bool // an archive password was given with the request
+	// SignatureVersion is the worker's clamd's, recorded with what is found.
+	SignatureVersion string
+}
+
+// The rejection reasons the pipeline gives.
+const (
+	ReasonExecutableTooLarge  = "executable_too_large"
+	ReasonUnsupportedFormat   = "unsupported_format"
+	ReasonEngineLimit         = "engine_limit"
+	ReasonEncryptedNoPassword = "encrypted_no_password"
+	ReasonUnopenable          = "unopenable"
+)
+
+// The kinds of finding, and their severities.
+const (
+	KindMalware = "malware"
+	KindPUA     = "pua"
+	KindPolicy  = "policy"
+
+	SeverityCritical = "critical"
+	SeverityMedium   = "medium"
+)
+
+// Finding is one thing found in an artefact.
+type Finding struct {
+	Signature string `json:"signature"`
+	Kind      string `json:"kind"`
+	Severity  string `json:"severity"`
+	// Location is the path inside the artefact through nested archives, outermost first; empty for the artefact itself.
+	Location []string `json:"location,omitempty"`
+}
+
+// Detail is what one step found, kept for the result.
+type Detail struct {
+	Findings         []Finding `json:"findings,omitempty"`
+	Caution          []string  `json:"caution,omitempty"`
+	Text             string    `json:"detail,omitempty"` // the free text beside a rejection's reason
+	EmbeddedSkipped  bool      `json:"embeddedSkipped,omitempty"`
+	SignatureVersion string    `json:"signatureVersion,omitempty"`
+}
+
+// PartResult is what one step decides: the checks before the scan, or one part of it.
+type PartResult struct {
+	Infected, PUA, Rejected, Failed bool
+	Reason                          string // the rejection reason, when Rejected
+	Detail                          Detail
+}
+
+// Queue is r as the queue keeps it.
+func (r PartResult) Queue() (queue.PartResult, error) {
+	b, err := json.Marshal(r.Detail)
+	if err != nil {
+		return queue.PartResult{}, fmt.Errorf("pipeline: part result: %w", err)
+	}
+	return queue.PartResult{Infected: r.Infected, PUA: r.PUA, Rejected: r.Rejected, Failed: r.Failed, Reason: r.Reason,
+		Detail: b}, nil
+}
+
+// add records a finding.
+func (r *PartResult) add(signature, kind string) {
+	severity := SeverityMedium
+	switch kind {
+	case KindMalware:
+		severity, r.Infected = SeverityCritical, true
+	case KindPUA:
+		r.PUA = true
+	}
+	r.Detail.Findings = append(r.Detail.Findings, Finding{Signature: signature, Kind: kind, Severity: severity})
+}
+
+func (r *PartResult) reject(reason, text string) {
+	r.Rejected, r.Reason, r.Detail.Text = true, reason, text
+}
+
+// Pipeline decides about artefacts.
+type Pipeline struct {
+	inspector Inspector
+	engine    Engine
+	hashes    HashSets
+	settings  func() config.Settings
+}
+
+// New returns a Pipeline. settings returns the settings in force, which for those that clamd is configured with are the
+// ones its configuration was written from.
+func New(inspector Inspector, eng Engine, hashes HashSets, settings func() config.Settings) *Pipeline {
+	return &Pipeline{inspector: inspector, engine: eng, hashes: hashes, settings: settings}
+}

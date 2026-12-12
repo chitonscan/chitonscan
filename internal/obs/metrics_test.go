@@ -22,7 +22,7 @@ var all = []prometheus.Collector{
 	ScansRequested, ScansCompleted, RequestsRefused, ScanOutcomes, ScanDuration, QueueWait,
 	QueueDepth, QueueOldestAge, TasksSetAside, WorkerSlots, WorkerSlotsBusy, AdmissionDeferred,
 	DependencyUp, SignatureAge, CacheRequests, Callbacks, ScansLost, Placements, HeldUploads,
-	BucketLifecycleOK, StorageLocationUp, CautionFlags, HashMatches, HashLookups, BlocklistApplyFails,
+	BucketLifecycleOK, StorageLocationUp, CautionFlags, HashMatches, BlocklistApplyFails,
 	BlocklistVersion,
 }
 

@@ -17,6 +17,10 @@ var modelTypes = func() map[string]string {
 	for _, l := range strings.Fields(modelTextLabels) {
 		m[l] = textType
 	}
+	// Mail is text that carries other files, so it keeps its own name, as a form of text.
+	for _, l := range []string{"eml", "mht"} {
+		m[l] = l
+	}
 	for _, l := range strings.Fields(modelBinaryLabels) {
 		m[l] = l
 		if to, ok := modelRenames[l]; ok {
@@ -122,10 +126,11 @@ var builtOn = map[string]string{
 	"docx": "zip", "xlsx": "zip", "pptx": "zip", "xlsb": "zip", "odt": "zip", "ods": "zip", "odp": "zip",
 	"epub": "zip", "jar": "zip", "apk": "jar", "xpi": "zip", "nupkg": "zip",
 	"msi": "ole", "doc": "ole", "xls": "ole", "ppt": "ole", "outlook": "ole", "thumbsdb": "ole",
+	"eml": textType, "mht": textType,
 }
 
-// isA reports that t is kind, or a form of it.
-func isA(t, kind string) bool {
+// IsA reports that t is kind, or a form of it.
+func IsA(t, kind string) bool {
 	for ; t != ""; t = builtOn[t] {
 		if t == kind {
 			return true
