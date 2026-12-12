@@ -10,6 +10,9 @@ go vet ./...
 go test -race ./...            # unit tests; no services needed
 ```
 
+The client's types in `cmd/chitonscan` are generated from `api/openapi.yaml`. After changing that file, run
+`go generate ./...` and commit the result; CI fails on any difference.
+
 Integration tests need the compose stack (PostgreSQL, Valkey, SeaweedFS, clamd with a test signature, and Dex):
 
 ```sh

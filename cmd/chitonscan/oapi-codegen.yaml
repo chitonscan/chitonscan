@@ -1,0 +1,14 @@
+# Types only: the requests are written by hand in client.go. The two formats are mapped to plain Go types so that the
+# generated file imports only the standard library.
+package: main
+generate:
+  models: true
+output-options:
+  type-mapping:
+    string:
+      formats:
+        uuid:
+          type: string
+        binary:
+          type: "[]byte"
+output: types.gen.go

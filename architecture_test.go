@@ -116,6 +116,25 @@ func TestDependencyRule(t *testing.T) {
 	}
 }
 
+// The client is built and tested on the public API alone, so its tests import no module either.
+func TestClientTestsImportNoModule(t *testing.T) {
+	files, err := filepath.Glob("cmd/chitonscan/*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("cmd/chitonscan: %d files, %v", len(files), err)
+	}
+	for _, path := range files {
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range f.Imports {
+			if p, _ := strconv.Unquote(spec.Path.Value); strings.HasPrefix(p, module+"/") {
+				t.Errorf("%s imports %s: the client uses only the public API", path, p)
+			}
+		}
+	}
+}
+
 func TestLibrariesStayInTheirModules(t *testing.T) {
 	for dir, imps := range imports(t) {
 		for _, imp := range imps {

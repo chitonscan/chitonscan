@@ -27,6 +27,11 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: go.mod is tidy
         run: go mod tidy -diff
+      # The generator's version is pinned in the go:generate line.
+      - name: Generated code is current
+        run: |
+          go generate ./...
+          test -z "$(git status --porcelain)" || { git status; git diff; exit 1; }
       - run: go vet ./...
       - name: Unit tests, with the race detector
         run: go test -race ./...
