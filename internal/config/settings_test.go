@@ -21,7 +21,6 @@ var table = []struct{ key, value string }{
 	{"scan.chunk_size", `"1G"`}, {"scan.chunk_overlap", `"16M"`},
 	{"scan.pua", `false`}, {"scan.pua_categories", `null`},
 	{"scan.exec_max_bytes", `"2G"`}, {"scan.exec_policy", `"allow"`},
-	{"scan.hash_lookup", `false`},
 	{"scan.timeout", `"2h"`}, {"scan.password_wait", `"15m"`},
 	{"scan.max_wait", `"24h"`},
 	{"archive.depth", `6`}, {"archive.entries", `100000`},

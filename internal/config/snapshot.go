@@ -180,7 +180,7 @@ func rules(s *Snapshot, dep *Deployment) []Violation {
 	if st.ScanChunkOverlap >= st.ScanChunkSize || st.ScanChunkSize > st.ScanMaxFileBytes {
 		add("chunking", "scan.chunk_overlap must be less than scan.chunk_size, which must be at most scan.max_file_bytes")
 	}
-	if !slices.Contains([]string{"allow", "flag", "reject"}, st.ScanExecPolicy) {
+	if !slices.Contains([]string{ExecAllow, ExecFlag, ExecReject}, st.ScanExecPolicy) {
 		add("exec_policy", "scan.exec_policy must be allow, flag or reject")
 	}
 	if st.ArchiveBombProbe > st.ArchiveSize {

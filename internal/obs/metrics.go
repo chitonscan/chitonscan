@@ -67,7 +67,6 @@ var (
 	StorageLocationUp   = gauge("storage_location_up", "1 when the storage location answered its latest probe, 0 when it did not.", "location")
 	CautionFlags        = counter("caution_flags_total", "Caution flags set on results, by reason.", "reason")
 	HashMatches         = counter("hash_matches_total", "Hash matches, by source.", "source")
-	HashLookups         = counter("hash_lookups_total", "External hash lookups, by result.", "result")
 	BlocklistApplyFails = auto.NewCounter(prometheus.CounterOpts{Name: "chitond_blocklist_apply_failures_total", Help: "Failures to apply the blocklist to clamd."})
 	BlocklistVersion    = gauge("blocklist_version", "Blocklist version, as set and as loaded in clamd.", "where")
 )

@@ -6,7 +6,6 @@ chitond_cache_requests_total counter result Verdict cache requests, by result.
 chitond_callbacks_total counter result Callback attempts, by result.
 chitond_caution_flags_total counter reason Caution flags set on results, by reason.
 chitond_dependency_up gauge dependency 1 when this pod's latest call to the dependency reached it, 0 when it did not.
-chitond_hash_lookups_total counter result External hash lookups, by result.
 chitond_hash_matches_total counter source Hash matches, by source.
 chitond_held_uploads gauge - Scans whose upload is held.
 chitond_placements_total counter kind,result,reason Deliveries to storage locations, by kind, result and reason.

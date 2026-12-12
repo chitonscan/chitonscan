@@ -30,6 +30,15 @@ docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-
   -v "$PWD":/src:ro -w /src/internal/inspect chitonscan-inspector /src/inspect.test -test.v
 ```
 
+The engine's hash sets are tested against ClamAV's real databases, inside the ClamAV image, which also reports how much
+memory the set takes:
+
+```sh
+CGO_ENABLED=0 go test -c -tags clamavdb -o pipeline.test ./internal/pipeline
+docker run --rm --user clamav --tmpfs /tmp:size=1g,mode=1777 -v "$PWD":/src:ro --entrypoint /src/pipeline.test \
+  clamav/clamav-debian:1.5 -test.v -test.run ImageDatabases
+```
+
 CI runs all of this on amd64 and arm64, plus `golangci-lint`.
 
 **The race detector on a Raspberry Pi 5.** `-race` aborts at start (`ThreadSanitizer: unsupported VMA range`) on arm64

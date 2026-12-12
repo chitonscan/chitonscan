@@ -1,0 +1,437 @@
+package pipeline
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/engine"
+	"github.com/chitonscan/chitonscan/internal/inspect"
+	"github.com/chitonscan/chitonscan/internal/queue"
+)
+
+// memory is a Reader over bytes, which may claim another size than it has.
+type memory struct {
+	data  []byte
+	size  int64 // what Size says; 0 for the data's length
+	opens int
+}
+
+func (m *memory) Size() int64 {
+	if m.size != 0 {
+		return m.size
+	}
+	return int64(len(m.data))
+}
+
+func (m *memory) Open(context.Context) (io.ReadCloser, error) {
+	m.opens++
+	return io.NopCloser(bytes.NewReader(m.data)), nil
+}
+
+func (m *memory) OpenRange(_ context.Context, off, n int64) (io.ReadCloser, error) {
+	// An artefact that claims a large size repeats its data.
+	b := make([]byte, n)
+	for i := range b {
+		if len(m.data) > 0 {
+			b[i] = m.data[(off+int64(i))%int64(len(m.data))]
+		}
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+type fakeInspector struct {
+	d            inspect.Detection
+	err          error
+	head, tail   []byte
+	size         int64
+	streamed     []byte
+	streamAbsent bool
+}
+
+func (f *fakeInspector) Detect(_ context.Context, in inspect.DetectInput) (inspect.Detection, error) {
+	f.head, f.tail, f.size, f.streamAbsent = in.Head, in.Tail, in.Size, in.Stream == nil
+	if in.Stream != nil {
+		f.streamed, _ = io.ReadAll(in.Stream)
+	}
+	return f.d, f.err
+}
+
+func (f *fakeInspector) Versions() map[string]string { return nil }
+
+type fakeEngine struct {
+	reply engine.Reply
+	err   error
+	got   []byte
+}
+
+func (f *fakeEngine) Scan(_ context.Context, r io.Reader) (engine.Reply, error) {
+	f.got, _ = io.ReadAll(r)
+	return f.reply, f.err
+}
+
+type fakeHashes struct {
+	signature, list string
+	pua             bool
+	engineAsked     bool
+}
+
+func (f *fakeHashes) Engine(int64, Hashes) (string, bool, bool) {
+	f.engineAsked = true
+	return f.signature, f.pua, f.signature != ""
+}
+
+func (f *fakeHashes) Blocklist(int64, string) (string, bool) { return f.list, f.list != "" }
+
+func pipelineWith(i *fakeInspector, e *fakeEngine, h *fakeHashes, change func(*config.Settings)) *Pipeline {
+	s := config.Defaults()
+	if change != nil {
+		change(&s)
+	}
+	return New(i, e, h, func() config.Settings { return s })
+}
+
+// prepare runs Prepare on size bytes detected as typ.
+func prepare(t *testing.T, typ string, size int64, h *fakeHashes, change func(*config.Settings)) Prepared {
+	t.Helper()
+	p := pipelineWith(&fakeInspector{d: inspect.Detection{Type: typ}}, &fakeEngine{}, h, change)
+	got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: []byte("content"), size: size}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func signatures(r PartResult) []string {
+	var out []string
+	for _, f := range r.Detail.Findings {
+		out = append(out, f.Kind+" "+f.Severity+" "+f.Signature)
+	}
+	return out
+}
+
+// Until chunked and walked scans are built, what needs them is rejected. The work packages that build them (2.1 for
+// chunks, 2.2 and 2.3 for walks) are expected to change this test.
+func TestRejectedUntilItCanBeScanned(t *testing.T) {
+	max := int64(config.Defaults().ScanMaxFileBytes)
+	for _, typ := range []string{"zstd", "deb", "rpm", "rar", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"} {
+		got := prepare(t, typ, 100, &fakeHashes{}, nil)
+		if !got.Decided || got.Found.Reason != ReasonUnsupportedFormat || got.Found.Detail.Text != typ {
+			t.Errorf("%s: %+v", typ, got.Found)
+		}
+	}
+	for _, typ := range []string{"zip", "sevenzip", "tar", "gzip", "bzip2", "xz", "docx", "pdf", "pe", "dmg", "text", ""} {
+		if got := prepare(t, typ, max, &fakeHashes{}, nil); got.Decided {
+			t.Errorf("%q at the limit: rejected %s", typ, got.Found.Reason)
+		}
+		got := prepare(t, typ, max+1, &fakeHashes{}, nil)
+		if !got.Decided || !got.Found.Rejected || got.Found.Reason != ReasonEngineLimit ||
+			!strings.Contains(got.Found.Detail.Text, "chunked") {
+			t.Errorf("%q above the limit: %+v", typ, got.Found)
+		}
+	}
+}
+
+func TestPrepareHashes(t *testing.T) {
+	max := int64(config.Defaults().ScanMaxFileBytes)
+	// What clamd is given whole, it checks itself.
+	h := &fakeHashes{signature: "Win.Test-1"}
+	if got := prepare(t, "text", 100, h, nil); h.engineAsked || got.Decided {
+		t.Errorf("a whole scan: asked %v, %+v", h.engineAsked, got.Found)
+	}
+	// What it is not given is checked here, and a match is Infected rather than rejected.
+	for _, size := range []int64{100, max + 1} {
+		typ := "text"
+		if size == 100 {
+			typ = "zstd"
+		}
+		got := prepare(t, typ, size, &fakeHashes{signature: "Win.Test-1"}, nil)
+		if !got.Decided || !got.Found.Infected || got.Found.Rejected ||
+			!slices.Equal(signatures(got.Found), []string{"malware critical Win.Test-1"}) {
+			t.Errorf("%s of %d bytes: %+v", typ, size, got.Found)
+		}
+	}
+	// A PUA match is a finding, and the checks go on.
+	got := prepare(t, "zstd", 100, &fakeHashes{signature: "PUA.Test-1", pua: true}, nil)
+	if !got.Found.PUA || got.Found.Infected || !got.Found.Rejected ||
+		!slices.Equal(signatures(got.Found), []string{"pua medium PUA.Test-1"}) {
+		t.Errorf("a PUA hash: %+v", got.Found)
+	}
+	// Blocklists are checked against every artefact.
+	got = prepare(t, "text", 100, &fakeHashes{list: "vendors"}, nil)
+	if !got.Decided || !got.Found.Infected ||
+		!slices.Equal(signatures(got.Found), []string{"malware critical Blocklist.vendors"}) {
+		t.Errorf("a blocklisted artefact: %+v", got.Found)
+	}
+}
+
+func TestPrepareExecutables(t *testing.T) {
+	policy := func(p string) func(*config.Settings) {
+		return func(s *config.Settings) { s.ScanExecMaxBytes, s.ScanExecPolicy = 10, p }
+	}
+	for _, typ := range []string{"pe", "elf", "macho", "apk", "dmg"} {
+		if got := prepare(t, typ, 11, &fakeHashes{}, policy(config.ExecReject)); !got.Decided ||
+			got.Found.Reason != ReasonExecutableTooLarge {
+			t.Errorf("%s rejected: %+v", typ, got.Found)
+		}
+		got := prepare(t, typ, 11, &fakeHashes{}, policy(config.ExecFlag))
+		if got.Decided || got.Found.Infected || got.Found.PUA ||
+			!slices.Equal(signatures(got.Found), []string{"policy medium ChitonScan.Policy.LargeExecutable"}) {
+			t.Errorf("%s flagged: %+v", typ, got.Found)
+		}
+		for name, got := range map[string]Prepared{
+			"allowed":      prepare(t, typ, 11, &fakeHashes{}, policy(config.ExecAllow)),
+			"at the limit": prepare(t, typ, 10, &fakeHashes{}, policy(config.ExecReject)),
+		} {
+			if got.Decided || len(got.Found.Detail.Findings) != 0 {
+				t.Errorf("%s %s: %+v", typ, name, got.Found)
+			}
+		}
+	}
+	// The other installers are rejected anyway until they can be walked; the policy comes first.
+	for _, typ := range []string{"msi", "deb", "rpm"} {
+		if got := prepare(t, typ, 11, &fakeHashes{}, policy(config.ExecReject)); got.Found.Reason != ReasonExecutableTooLarge {
+			t.Errorf("%s: %+v", typ, got.Found)
+		}
+	}
+	for _, typ := range []string{"zip", "jar", "pdf", "text"} {
+		if got := prepare(t, typ, 11, &fakeHashes{}, policy(config.ExecReject)); got.Decided {
+			t.Errorf("%s is not an executable: %+v", typ, got.Found)
+		}
+	}
+}
+
+func TestPrepareDetection(t *testing.T) {
+	content := func(n int) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte(i % 251)
+		}
+		return b
+	}
+	for _, n := range []int{0, 10, inspect.EndsSize, inspect.EndsSize + 1, 3 * inspect.EndsSize} {
+		i := &fakeInspector{}
+		p := pipelineWith(i, &fakeEngine{}, &fakeHashes{}, nil)
+		data := content(n)
+		if _, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}}); err != nil {
+			t.Fatalf("%d bytes: %v", n, err)
+		}
+		ends := min(n, inspect.EndsSize)
+		if i.head == nil || !bytes.Equal(i.head, data[:ends]) || !bytes.Equal(i.tail, data[n-ends:]) ||
+			i.size != int64(n) || !bytes.Equal(i.streamed, data) {
+			t.Errorf("%d bytes: head %d, tail %d, size %d, stream %d", n, len(i.head), len(i.tail), i.size, len(i.streamed))
+		}
+	}
+
+	// An artefact too large to search is not opened for it.
+	i := &fakeInspector{d: inspect.Detection{Type: "zip", Magic: "zip", Model: "jar", EmbeddedSkipped: true,
+		Reasons: []string{inspect.ReasonTypeDisagreement}}}
+	p := pipelineWith(i, &fakeEngine{}, &fakeHashes{}, func(s *config.Settings) { s.ScanEmbeddedMaxBytes = 5 })
+	r := &memory{data: []byte("six by")}
+	got, err := p.Prepare(t.Context(), Artefact{Reader: r, SignatureVersion: "daily-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !i.streamAbsent || r.opens != 0 {
+		t.Errorf("opened for a search it is too large for: %d", r.opens)
+	}
+	want := Detail{Caution: []string{inspect.ReasonTypeDisagreement}, EmbeddedSkipped: true, SignatureVersion: "daily-1"}
+	if got.Type != "zip" || got.Magic != "zip" || got.Model != "jar" || !reflect.DeepEqual(got.Found.Detail, want) {
+		t.Errorf("prepared %+v", got)
+	}
+
+	failed := errors.New("the inspector is down")
+	p = pipelineWith(&fakeInspector{err: failed}, &fakeEngine{}, &fakeHashes{}, nil)
+	if _, err := p.Prepare(t.Context(), Artefact{Reader: &memory{}}); !errors.Is(err, failed) {
+		t.Errorf("an inspector failure: %v", err)
+	}
+}
+
+func TestClassify(t *testing.T) {
+	for signature, want := range map[string]class{
+		"ChitonScan.BlocklistVersion.7":                   classMarker,
+		"ChitonScan.BlocklistVersion.7.UNOFFICIAL":        classMarker,
+		"Blocklist.vendors.UNOFFICIAL":                    classBlocklist,
+		"Heuristics.Encrypted.Zip":                        classEncrypted,
+		"Heuristics.Limits.Exceeded.MaxFiles":             classLimit,
+		"Heuristics.Limits.Exceeded":                      classLimit,
+		"Heuristics.Broken.Executable":                    classBroken,
+		"PUA.Win.Tool.X":                                  classPUA,
+		"Win.Trojan.Agent-1":                              classMalware,
+		"Heuristics.Phishing.Email":                       classMalware,
+		"ChitonScan.Test.EICAR.UNOFFICIAL":                classMalware,
+		"Blocklist.not-from-our-file":                     classMalware,
+		"Win.Trojan.PUA.Heuristics.Encrypted.Confusables": classMalware,
+	} {
+		if got := classify(engine.Reply{Signature: signature}); got != want {
+			t.Errorf("%s: class %d, want %d", signature, got, want)
+		}
+	}
+	if classify(engine.Reply{Clean: true}) != classClean {
+		t.Error("a clean reply")
+	}
+}
+
+func TestWhole(t *testing.T) {
+	type want struct {
+		infected, pua, rejected bool
+		reason                  string
+		findings                []string
+	}
+	reply := func(s string) engine.Reply { return engine.Reply{Signature: s} }
+	for _, c := range []struct {
+		name     string
+		reply    engine.Reply
+		typ      string
+		password bool
+		want     want
+	}{
+		{"clean", engine.Reply{Clean: true}, "zip", false, want{}},
+		{"the marker", reply("ChitonScan.BlocklistVersion.1.UNOFFICIAL"), "text", false, want{}},
+		{"blocklisted", reply("Blocklist.v.UNOFFICIAL"), "zip", false,
+			want{infected: true, findings: []string{"malware critical Blocklist.v"}}},
+		{"malware", reply("Win.Test-1"), "pe", false,
+			want{infected: true, findings: []string{"malware critical Win.Test-1"}}},
+		{"broken", reply("Heuristics.Broken.Executable"), "pe", false,
+			want{infected: true, findings: []string{"malware critical Heuristics.Broken.Executable"}}},
+		{"encrypted", reply("Heuristics.Encrypted.Zip"), "zip", false,
+			want{rejected: true, reason: ReasonEncryptedNoPassword}},
+		{"encrypted, with a password", reply("Heuristics.Encrypted.Zip"), "zip", true,
+			want{rejected: true, reason: ReasonUnopenable}},
+		{"a limit", reply("Heuristics.Limits.Exceeded.MaxFiles"), "zip", false,
+			want{rejected: true, reason: ReasonEngineLimit}},
+		{"PUA in text", reply("PUA.X"), "text", false, want{pua: true, findings: []string{"pua medium PUA.X"}}},
+		{"PUA in a picture", reply("PUA.X"), "png", false, want{pua: true, findings: []string{"pua medium PUA.X"}}},
+	} {
+		got := whole(c.reply, c.typ, c.password)
+		g := want{got.Infected, got.PUA, got.Rejected, got.Reason, signatures(got)}
+		if !reflect.DeepEqual(g, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, g, c.want)
+		}
+	}
+	// A PUA match on what may hold other content could have hidden that it was not looked at.
+	for _, typ := range []string{"", "pdf", "pe", "elf", "macho", "eml", "mht", "outlook", "zip", "docx", "apk", "cab",
+		"cpio", "doc", "dmg", "tar"} {
+		got := whole(reply("PUA.X"), typ, false)
+		if !got.PUA || !got.Rejected || got.Reason != ReasonEngineLimit || got.Detail.Text != "pua" ||
+			len(got.Detail.Findings) != 1 {
+			t.Errorf("PUA on %q: %+v", typ, got)
+		}
+	}
+}
+
+func TestScan(t *testing.T) {
+	e := &fakeEngine{reply: engine.Reply{Signature: "Win.Test-1"}}
+	p := pipelineWith(&fakeInspector{}, e, &fakeHashes{}, nil)
+	a := Artefact{Reader: &memory{data: []byte("all of it")}, Type: "text", SignatureVersion: "daily-2"}
+	got, err := p.Scan(t.Context(), a, nil)
+	if err != nil || !got.Infected || got.Detail.SignatureVersion != "daily-2" || string(e.got) != "all of it" {
+		t.Errorf("%+v, %v, scanned %q", got, err, e.got)
+	}
+	e.err = engine.ErrSizeLimit
+	if got, err := p.Scan(t.Context(), a, nil); err != nil || got.Reason != ReasonEngineLimit || !got.Rejected {
+		t.Errorf("too large for clamd: %+v, %v", got, err)
+	}
+	e.err = errors.New("clamd is down")
+	if _, err := p.Scan(t.Context(), a, nil); !errors.Is(err, e.err) {
+		t.Errorf("a clamd failure: %v", err)
+	}
+}
+
+func TestResult(t *testing.T) {
+	p := pipelineWith(&fakeInspector{}, &fakeEngine{}, &fakeHashes{}, nil)
+	kept := func(r PartResult) queue.PartResult {
+		q, err := r.Queue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	prepared := PartResult{Detail: Detail{Caution: []string{"polyglot", "embedded"}, SignatureVersion: "daily-3",
+		Findings: []Finding{{Signature: "P", Kind: KindPolicy, Severity: SeverityMedium}}}}
+	scanned := PartResult{Rejected: true, Reason: ReasonEngineLimit, Detail: Detail{Text: "pua",
+		Caution: []string{"embedded"}, EmbeddedSkipped: true,
+		Findings: []Finding{{Signature: "PUA.X", Kind: KindPUA, Severity: SeverityMedium}}}}
+	job := &queue.Job{Outcome: queue.OutcomeRejected, Reason: ReasonEngineLimit, Format: "zip", Size: 9, SHA256: "ab"}
+	got, err := p.Result(t.Context(), job, map[string]queue.PartResult{"whole": kept(scanned), "prepare": kept(prepared)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Result{Outcome: "rejected", Reason: ReasonEngineLimit, Detail: "pua", Coverage: CoverageEmbeddedSkipped,
+		Caution: true, CautionReasons: []string{"embedded", "polyglot"}, Mode: ModeWhole, DetectedType: "zip",
+		SignatureVersion: "daily-3", Size: 9, SHA256: "ab",
+		Findings: []Finding{prepared.Detail.Findings[0], scanned.Detail.Findings[0]}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("result\n%+v\nwant\n%+v", got, want)
+	}
+
+	got, err = p.Result(t.Context(), &queue.Job{Outcome: queue.OutcomeFailed, Reason: "cancelled"}, nil)
+	if err != nil || got.Coverage != CoverageFull || got.Mode != "" || got.Caution || got.Detail != "" {
+		t.Errorf("nothing kept: %+v, %v", got, err)
+	}
+	if _, err := p.Result(t.Context(), &queue.Job{}, nil); err == nil {
+		t.Error("a result for an undecided scan")
+	}
+	if _, err := p.Result(t.Context(), job, map[string]queue.PartResult{"whole": {Detail: []byte("{")}}); err == nil {
+		t.Error("a result from a detail that cannot be read")
+	}
+}
+
+func TestProfile(t *testing.T) {
+	tools := map[string]string{"magic": "1", "model": "2"}
+	base := func(change func(*config.Settings)) string {
+		s := config.Defaults()
+		if change != nil {
+			change(&s)
+		}
+		return Profile(s, "1.5.5", "daily-1", 7, tools)
+	}
+	first := base(nil)
+	if len(first) != 16 || first != base(nil) {
+		t.Fatalf("profile %q is not 16 characters and stable", first)
+	}
+	seen := map[string]string{first: "nothing changed"}
+	differ := func(name, got string) {
+		t.Helper()
+		if other, ok := seen[got]; ok {
+			t.Errorf("changing %s gives the same profile as %s", name, other)
+		}
+		seen[got] = name
+	}
+	for name, change := range map[string]func(*config.Settings){
+		"scan.pua":                func(s *config.Settings) { s.ScanPUA = true },
+		"scan.pua_categories":     func(s *config.Settings) { s.ScanPUACategories = []string{"Tool"} },
+		"archive.depth":           func(s *config.Settings) { s.ArchiveDepth++ },
+		"archive.entries":         func(s *config.Settings) { s.ArchiveEntries++ },
+		"archive.size":            func(s *config.Settings) { s.ArchiveSize++ },
+		"archive.ratio":           func(s *config.Settings) { s.ArchiveRatio++ },
+		"scan.max_file_bytes":     func(s *config.Settings) { s.ScanMaxFileBytes++ },
+		"scan.chunk_size":         func(s *config.Settings) { s.ScanChunkSize++ },
+		"scan.chunk_overlap":      func(s *config.Settings) { s.ScanChunkOverlap++ },
+		"scan.exec_policy":        func(s *config.Settings) { s.ScanExecPolicy = config.ExecFlag },
+		"scan.exec_max_bytes":     func(s *config.Settings) { s.ScanExecMaxBytes++ },
+		"scan.embedded_max_bytes": func(s *config.Settings) { s.ScanEmbeddedMaxBytes++ },
+	} {
+		differ(name, base(change))
+	}
+	s := config.Defaults()
+	differ("the engine", Profile(s, "1.5.6", "daily-1", 7, tools))
+	differ("the signatures", Profile(s, "1.5.5", "daily-2", 7, tools))
+	differ("the blocklist", Profile(s, "1.5.5", "daily-1", 8, tools))
+	more := maps.Clone(tools)
+	more["magic"] = "3"
+	differ("a tool", Profile(s, "1.5.5", "daily-1", 7, more))
+
+	// The order the categories are given in means nothing.
+	ordered := func(c ...string) string { return base(func(s *config.Settings) { s.ScanPUACategories = c }) }
+	if ordered("Tool", "Win") != ordered("Win", "Tool") {
+		t.Error("the order of the categories changes the profile")
+	}
+}

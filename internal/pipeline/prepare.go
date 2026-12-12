@@ -1,0 +1,148 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/inspect"
+)
+
+// policySignature is the finding for an executable above scan.exec_max_bytes under the flag policy.
+const policySignature = "ChitonScan.Policy.LargeExecutable"
+
+// blocklistPrefix starts the name of a finding from an administrators' list.
+const blocklistPrefix = "Blocklist."
+
+// executables are the executable and installer types that scan.exec_policy applies to.
+var executables = []string{"pe", "elf", "macho", "msi", "deb", "rpm", "dmg", "apk"}
+
+// unscannable are the types that clamd does not open, or that only the walker reads, so that a scan of one would not
+// look inside it. They are rejected until they can be walked.
+var unscannable = []string{"zstd", "deb", "rpm", "rar", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"}
+
+// Prepared is what the checks before a scan found.
+type Prepared struct {
+	// Type is the agreed type, empty when no method names one; Magic, Model and Embedded are each method's answer.
+	Type, Magic, Model, Embedded string
+	// Found is to be kept whether or not the scan is decided.
+	Found PartResult
+	// Decided says that Found decides the scan, and nothing is to be scanned.
+	Decided bool
+}
+
+// Prepare runs the checks that come before a scan: the type, the whole-file hashes, the executable policy, and whether
+// the artefact can be scanned at all.
+func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
+	s := p.settings()
+	size := a.Reader.Size()
+
+	d, err := p.detect(ctx, a.Reader, int64(s.ScanEmbeddedMaxBytes))
+	if err != nil {
+		return Prepared{}, err
+	}
+	out := Prepared{Type: d.Type, Magic: d.Magic, Model: d.Model, Embedded: d.Embedded}
+	found := &out.Found
+	found.Detail = Detail{Caution: d.Reasons, EmbeddedSkipped: d.EmbeddedSkipped, SignatureVersion: a.SignatureVersion}
+
+	reason, text := route(d.Type, size, int64(s.ScanMaxFileBytes))
+
+	// clamd checks the hashes of what it is given whole; for anything else they are checked here.
+	if reason != "" {
+		if signature, pua, ok := p.hashes.Engine(size, a.Hashes); ok {
+			if pua {
+				found.add(signature, KindPUA)
+			} else {
+				found.add(signature, KindMalware)
+			}
+		}
+	}
+	if list, ok := p.hashes.Blocklist(size, a.Hashes.SHA256); ok {
+		found.add(blocklistPrefix+list, KindMalware)
+	}
+	if found.Infected {
+		out.Decided = true
+		return out, nil
+	}
+
+	if size > int64(s.ScanExecMaxBytes) && slices.Contains(executables, d.Type) {
+		switch s.ScanExecPolicy {
+		case config.ExecFlag:
+			found.add(policySignature, KindPolicy)
+		case config.ExecReject:
+			found.reject(ReasonExecutableTooLarge, "")
+			out.Decided = true
+			return out, nil
+		}
+	}
+
+	if reason != "" {
+		found.reject(reason, text)
+		out.Decided = true
+	}
+	return out, nil
+}
+
+// route says why an artefact of this type and size cannot be scanned; "" when it can be, whole.
+func route(typ string, size, maxFile int64) (reason, text string) {
+	switch {
+	case slices.Contains(unscannable, typ):
+		return ReasonUnsupportedFormat, typ
+	case size > maxFile:
+		return ReasonEngineLimit, "above scan.max_file_bytes, which needs chunked scanning"
+	}
+	return "", ""
+}
+
+// detect asks the inspector for the type, giving it the two ends of the artefact and, for one small enough to be
+// searched, all of it.
+func (p *Pipeline) detect(ctx context.Context, r Reader, embeddedMax int64) (inspect.Detection, error) {
+	size := r.Size()
+	in := inspect.DetectInput{Size: size, EmbeddedMax: embeddedMax}
+	var err error
+	if in.Head, err = readRange(ctx, r, 0, min(size, inspect.EndsSize)); err != nil {
+		return inspect.Detection{}, err
+	}
+	in.Tail = in.Head
+	if size > inspect.EndsSize {
+		if in.Tail, err = readRange(ctx, r, size-inspect.EndsSize, inspect.EndsSize); err != nil {
+			return inspect.Detection{}, err
+		}
+	}
+	if size <= embeddedMax {
+		stream, err := r.Open(ctx)
+		if err != nil {
+			return inspect.Detection{}, fmt.Errorf("pipeline: opening the artefact: %w", err)
+		}
+		defer func() { _ = stream.Close() }()
+		in.Stream = stream
+	}
+	d, err := p.inspector.Detect(ctx, in)
+	if err != nil {
+		return inspect.Detection{}, fmt.Errorf("pipeline: type detection: %w", err)
+	}
+	return d, nil
+}
+
+// readRange reads the n bytes at off. The result is not nil, even when n is 0.
+func readRange(ctx context.Context, r Reader, off, n int64) ([]byte, error) {
+	b := make([]byte, n)
+	if n == 0 {
+		return b, nil
+	}
+	body, err := r.OpenRange(ctx, off, n)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline: opening a range of the artefact: %w", err)
+	}
+	defer func() { _ = body.Close() }()
+	if _, err := io.ReadFull(body, b); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF // the artefact is shorter than it was said to be
+		}
+		return nil, fmt.Errorf("pipeline: reading a range of the artefact: %w", err)
+	}
+	return b, nil
+}
