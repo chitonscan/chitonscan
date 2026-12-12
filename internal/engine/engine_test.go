@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -154,7 +155,7 @@ func TestFraming(t *testing.T) {
 				for i := range body {
 					body[i] = byte(i * 7)
 				}
-				reply, err := New(f.socket, 1).Scan(t.Context(), pieces{bytes.NewReader(body), readSize})
+				reply, err := New(f.socket, 1, time.Minute).Scan(t.Context(), pieces{bytes.NewReader(body), readSize})
 				if err != nil || !reply.Clean {
 					t.Fatalf("Scan: %+v, %v", reply, err)
 				}
@@ -202,7 +203,7 @@ func TestReplies(t *testing.T) {
 	} {
 		t.Run(tc.reply, func(t *testing.T) {
 			f := newFake(t, replying(tc.reply))
-			got, err := New(f.socket, 1).Scan(t.Context(), bytes.NewReader([]byte("x")))
+			got, err := New(f.socket, 1, time.Minute).Scan(t.Context(), bytes.NewReader([]byte("x")))
 			switch {
 			case tc.is != nil && !errors.Is(err, tc.is):
 				t.Errorf("error %v, want %v", err, tc.is)
@@ -225,17 +226,28 @@ func TestReplySplit(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 		_, _ = io.WriteString(c, "UND\x00")
 	})
-	got, err := New(f.socket, 1).Scan(t.Context(), bytes.NewReader([]byte("x")))
+	got, err := New(f.socket, 1, time.Minute).Scan(t.Context(), bytes.NewReader([]byte("x")))
 	if err != nil || got.Signature != "Win.Test.EICAR_HDB-1" {
 		t.Errorf("Scan: %+v, %v", got, err)
 	}
 }
 
 func TestNoReply(t *testing.T) {
-	f := newFake(t, func(*conn) {})
-	_, err := New(f.socket, 1).Scan(t.Context(), bytes.NewReader([]byte("x")))
+	f := newFake(t, func(c *conn) {
+		if c.command == "zPING" {
+			c.reply("PONG")
+		}
+	})
+	e := New(f.socket, 1, time.Minute)
+	_, err := e.Scan(t.Context(), bytes.NewReader([]byte("x")))
 	if !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("a closed connection with no reply: %v, want an unexpected EOF", err)
+	}
+	// The slot is free at once.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := e.Ping(ctx); err != nil {
+		t.Errorf("Ping after a closed connection: %v", err)
 	}
 }
 
@@ -263,7 +275,7 @@ func TestRefusedWhileWriting(t *testing.T) {
 		}
 	}()
 	for i := range 30 {
-		_, err := New(socket, 1).Scan(t.Context(), io.LimitReader(zeros{}, 256<<20))
+		_, err := New(socket, 1, time.Minute).Scan(t.Context(), io.LimitReader(zeros{}, 256<<20))
 		if !errors.Is(err, ErrSizeLimit) {
 			t.Fatalf("run %d: %v, want ErrSizeLimit", i, err)
 		}
@@ -285,7 +297,7 @@ func TestPingReload(t *testing.T) {
 			c.reply("UNKNOWN COMMAND")
 		}
 	})
-	e := New(f.socket, 1)
+	e := New(f.socket, 1, time.Minute)
 	if err := e.Ping(t.Context()); err != nil {
 		t.Errorf("Ping: %v", err)
 	}
@@ -293,10 +305,10 @@ func TestPingReload(t *testing.T) {
 		t.Errorf("Reload: %v", err)
 	}
 	bad := newFake(t, replying("WAT"))
-	if err := New(bad.socket, 1).Ping(t.Context()); err == nil {
+	if err := New(bad.socket, 1, time.Minute).Ping(t.Context()); err == nil {
 		t.Error("Ping accepted a reply that is not PONG")
 	}
-	if err := New(bad.socket, 1).Reload(t.Context()); err == nil {
+	if err := New(bad.socket, 1, time.Minute).Reload(t.Context()); err == nil {
 		t.Error("Reload accepted a reply that is not RELOADING")
 	}
 }
@@ -321,7 +333,7 @@ func TestVersion(t *testing.T) {
 	} {
 		t.Run(tc.reply, func(t *testing.T) {
 			f := newFake(t, replying(tc.reply))
-			got, err := New(f.socket, 1).Version(t.Context())
+			got, err := New(f.socket, 1, time.Minute).Version(t.Context())
 			if tc.bad {
 				if err == nil {
 					t.Errorf("Version: %+v, want an error", got)
@@ -338,25 +350,116 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+// TestCancel cancels once clamd has the whole stream: clamd scans it anyway, so Scan keeps the connection, and its
+// slot, until the reply, and then returns ctx's error.
 func TestCancel(t *testing.T) {
-	released := make(chan error, 1)
+	answer := make(chan struct{})
 	f := newFake(t, func(c *conn) {
-		// Never answers; reports when the worker closes the connection.
-		_, err := c.Read(make([]byte, 1))
-		released <- err
+		if c.command == "zINSTREAM" {
+			<-answer
+			c.reply("stream: OK")
+			return
+		}
+		c.reply("PONG")
 	})
+	// Released on a failure too: the fake's cleanup, which runs after this one, waits for its connections.
+	release := sync.OnceFunc(func() { close(answer) })
+	t.Cleanup(release)
+	e := New(f.socket, 1, time.Minute)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { _, err := New(f.socket, 1).Scan(ctx, bytes.NewReader([]byte("x"))); done <- err }()
-	time.Sleep(100 * time.Millisecond)
+	go func() { _, err := e.Scan(ctx, bytes.NewReader([]byte("x"))); done <- err }()
+	if got := <-f.seen; !got.ended {
+		t.Fatal("the stream was not ended")
+	}
 	cancel()
+
+	// Scan waits, and holds the slot: a Ping cannot connect.
+	pctx, pcancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer pcancel()
+	if err := e.Ping(pctx); !errors.Is(err, ErrNoSlot) {
+		t.Errorf("Ping while a cancelled scan waits for its reply: %v, want ErrNoSlot", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("Scan returned before clamd replied: %v", err)
+	default:
+	}
+
+	release()
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("Scan: %v, want context.Canceled", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Scan did not return after the context was cancelled")
+		t.Fatal("Scan did not return after clamd replied")
+	}
+}
+
+// TestCancelRace cancels just as the stream's end is to be written. Either the end is not written and the connection
+// is closed, or it is written and Scan returns only after the reply: never a slot freed while clamd scans.
+func TestCancelRace(t *testing.T) {
+	for range 20 {
+		var replied atomic.Bool
+		f := newFake(t, func(c *conn) {
+			if c.ended {
+				time.Sleep(20 * time.Millisecond)
+				replied.Store(true)
+				c.reply("stream: OK")
+			}
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		_, err := New(f.socket, 1, time.Minute).Scan(ctx, cancelAtEnd{bytes.NewReader([]byte("x")), cancel})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Scan: %v, want context.Canceled", err)
+		}
+		if got := <-f.seen; got.ended && !replied.Load() {
+			t.Fatal("Scan returned while clamd had the whole stream and had not replied")
+		}
+		cancel()
+	}
+}
+
+// cancelAtEnd cancels when its reader ends, just before the stream's end is written.
+type cancelAtEnd struct {
+	r      io.Reader
+	cancel context.CancelFunc
+}
+
+func (c cancelAtEnd) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if err == io.EOF { //nolint:errorlint // the io.Reader contract
+		c.cancel()
+	}
+	return n, err
+}
+
+// TestCeiling is a clamd that never replies to a stream it has whole: the connection is closed and the slot freed at
+// the ceiling, and that is clamd's failure.
+func TestCeiling(t *testing.T) {
+	released := make(chan error, 1)
+	f := newFake(t, func(c *conn) {
+		if c.command != "zINSTREAM" {
+			c.reply("PONG")
+			return
+		}
+		_, err := c.Read(make([]byte, 1))
+		released <- err
+	})
+	up := obs.DependencyUp.WithLabelValues("clamd")
+	up.Set(1)
+	e := New(f.socket, 1, 200*time.Millisecond)
+	start := time.Now()
+	_, err := e.Scan(t.Context(), bytes.NewReader([]byte("x")))
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("Scan: %v, want the ceiling's deadline", err)
+	}
+	if d := time.Since(start); d < 200*time.Millisecond || d > 5*time.Second {
+		t.Errorf("Scan returned after %v, want the ceiling of 200ms", d)
+	}
+	if v := testutil.ToFloat64(up); v != 0 {
+		t.Errorf("dependency_up = %v at the ceiling, want 0", v)
 	}
 	select {
 	case err := <-released:
@@ -365,6 +468,32 @@ func TestCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("the connection was not closed")
+	}
+	pctx, pcancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer pcancel()
+	if err := e.Ping(pctx); err != nil {
+		t.Errorf("Ping after the ceiling: %v", err)
+	}
+}
+
+// TestCeilingCancelled cancels once clamd has the whole stream, and clamd never replies: Scan still waits for the
+// ceiling, and reaching it is clamd's failure.
+func TestCeilingCancelled(t *testing.T) {
+	f := newFake(t, func(c *conn) { _, _ = c.Read(make([]byte, 1)) })
+	up := obs.DependencyUp.WithLabelValues("clamd")
+	up.Set(1)
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		if (<-f.seen).ended {
+			cancel()
+		}
+	}()
+	_, err := New(f.socket, 1, 200*time.Millisecond).Scan(ctx, bytes.NewReader([]byte("x")))
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("Scan: %v, want the ceiling's deadline", err)
+	}
+	if v := testutil.ToFloat64(up); v != 0 {
+		t.Errorf("dependency_up = %v at the ceiling, want 0", v)
 	}
 }
 
@@ -388,7 +517,7 @@ func TestCancelMidStream(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(100*time.Millisecond, cancel)
 	start := time.Now()
-	_, err := New(f.socket, 1).Scan(ctx, &blocked{ctx: ctx})
+	_, err := New(f.socket, 1, time.Minute).Scan(ctx, &blocked{ctx: ctx})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Scan: %v, want context.Canceled", err)
 	}
@@ -415,7 +544,7 @@ func TestSourceFails(t *testing.T) {
 			up := obs.DependencyUp.WithLabelValues("clamd")
 			up.Set(1)
 			src := io.MultiReader(bytes.NewReader([]byte("some bytes")), errReader{tc.err})
-			reply, err := New(f.socket, 1).Scan(t.Context(), src)
+			reply, err := New(f.socket, 1, time.Minute).Scan(t.Context(), src)
 			if !errors.Is(err, tc.err) || reply.Clean {
 				t.Errorf("Scan: %+v, %v, want the source's error and no verdict", reply, err)
 			}
@@ -439,7 +568,7 @@ func TestPoolSize(t *testing.T) {
 	// Released on a failure too: the fake's cleanup, which runs after this one, waits for its connections.
 	release := sync.OnceFunc(func() { close(hold) })
 	t.Cleanup(release)
-	e := New(f.socket, 3)
+	e := New(f.socket, 3, time.Minute)
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Go(func() {
@@ -460,8 +589,8 @@ func TestPoolSize(t *testing.T) {
 	up.Set(1)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if err := e.Ping(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("Ping with every slot busy: %v, want a deadline error", err)
+	if err := e.Ping(ctx); !errors.Is(err, ErrNoSlot) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Ping with every slot busy: %v, want ErrNoSlot and a deadline error", err)
 	}
 	if v := testutil.ToFloat64(up); v != 1 {
 		t.Errorf("dependency_up = %v after a deadline while waiting for a slot, want it unchanged", v)
@@ -477,7 +606,7 @@ func TestPoolSizeBelowOne(t *testing.T) {
 	f := newFake(t, replying("PONG"))
 	for _, n := range []int{0, -4} {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		if err := New(f.socket, n).Ping(ctx); err != nil {
+		if err := New(f.socket, n, time.Minute).Ping(ctx); err != nil {
 			t.Errorf("poolSize %d: %v", n, err)
 		}
 		cancel()
@@ -489,7 +618,7 @@ func TestReporting(t *testing.T) {
 	dir := t.TempDir()
 
 	up.Set(1)
-	if err := New(filepath.Join(dir, "none.sock"), 1).Ping(t.Context()); err == nil {
+	if err := New(filepath.Join(dir, "none.sock"), 1, time.Minute).Ping(t.Context()); err == nil {
 		t.Fatal("Ping to no socket succeeded")
 	}
 	if v := testutil.ToFloat64(up); v != 0 {
@@ -500,14 +629,14 @@ func TestReporting(t *testing.T) {
 	for _, reply := range []string{"PONG", "UNKNOWN COMMAND"} {
 		up.Set(0)
 		f := newFake(t, replying(reply))
-		_ = New(f.socket, 1).Ping(t.Context())
+		_ = New(f.socket, 1, time.Minute).Ping(t.Context())
 		if v := testutil.ToFloat64(up); v != 1 {
 			t.Errorf("dependency_up after %q = %v, want 1", reply, v)
 		}
 	}
 	up.Set(0)
 	f := newFake(t, replying("INSTREAM size limit exceeded. ERROR"))
-	_, _ = New(f.socket, 1).Scan(t.Context(), bytes.NewReader([]byte("x")))
+	_, _ = New(f.socket, 1, time.Minute).Scan(t.Context(), bytes.NewReader([]byte("x")))
 	if v := testutil.ToFloat64(up); v != 1 {
 		t.Errorf("dependency_up after ErrSizeLimit = %v, want 1", v)
 	}
@@ -516,7 +645,7 @@ func TestReporting(t *testing.T) {
 	up.Set(1)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_ = New(filepath.Join(dir, "none.sock"), 1).Ping(ctx)
+	_ = New(filepath.Join(dir, "none.sock"), 1, time.Minute).Ping(ctx)
 	if v := testutil.ToFloat64(up); v != 1 {
 		t.Errorf("dependency_up after a cancelled call = %v, want unchanged 1", v)
 	}

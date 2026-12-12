@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -19,19 +20,26 @@ import (
 // chunkSize is the size of the writes of a stream to clamd.
 const chunkSize = 1 << 20
 
-// ErrSizeLimit is a stream clamd refused because it passed StreamMaxLength.
-var ErrSizeLimit = errors.New("engine: stream larger than StreamMaxLength")
+var (
+	// ErrSizeLimit is a stream clamd refused because it passed StreamMaxLength.
+	ErrSizeLimit = errors.New("engine: stream larger than StreamMaxLength")
+	// ErrNoSlot is a call whose ctx ended while it waited for a slot; the error wraps ctx's too. It is no sign that
+	// clamd is down.
+	ErrNoSlot = errors.New("engine: no free slot")
+)
 
 // Engine reaches the clamd listening on a Unix socket.
 type Engine struct {
-	socket string
-	slots  chan struct{} // a token for each open connection
+	socket  string
+	slots   chan struct{} // a token for each open connection
+	ceiling time.Duration // the longest wait for clamd's verdict on a stream it has whole
 }
 
 // New returns an Engine for the socket that has at most poolSize connections open at once, one for each command. A
-// poolSize below 1 is taken as 1.
-func New(socket string, poolSize int) *Engine {
-	return &Engine{socket: socket, slots: make(chan struct{}, max(poolSize, 1))}
+// poolSize below 1 is taken as 1. ceiling, clamd's MaxScanTime and a margin, is the longest Scan waits for a verdict
+// once clamd has the whole stream; a ceiling of 0 or less sets no limit.
+func New(socket string, poolSize int, ceiling time.Duration) *Engine {
+	return &Engine{socket: socket, slots: make(chan struct{}, max(poolSize, 1)), ceiling: ceiling}
 }
 
 // Reply is clamd's verdict on a stream.
@@ -50,6 +58,9 @@ type Version struct {
 // Scan streams r to clamd and returns its verdict. A stream past clamd's StreamMaxLength is ErrSizeLimit. r is read to
 // its end, or until it fails: then the connection is closed, so clamd drops the scan, and r's error is returned. A
 // reader that is blocked does not see ctx; the caller's reader ends when ctx does.
+//
+// Once the stream's end is being written, clamd scans what it has whatever this side does, so Scan holds its slot
+// until clamd replies, up to the ceiling, even when ctx ends: it then returns ctx's error.
 func (e *Engine) Scan(ctx context.Context, r io.Reader) (Reply, error) {
 	reply, err := e.call(ctx, "INSTREAM", func(w io.Writer) error { return stream(w, r) })
 	if err != nil {
@@ -125,9 +136,15 @@ type sourceError struct{ err error }
 func (e *sourceError) Error() string { return e.err.Error() }
 func (e *sourceError) Unwrap() error { return e.err }
 
+// ceilingError is clamd not replying within the ceiling to a stream it has whole.
+type ceilingError struct{ err error }
+
+func (e *ceilingError) Error() string { return "no verdict within the ceiling: " + e.err.Error() }
+func (e *ceilingError) Unwrap() error { return e.err }
+
 // call runs one command: it waits for a slot, exchanges the command and returns clamd's reply. It reports to obs the
-// errors that are clamd's own: those of the socket, and not a failing source reader, a cancelled ctx or a deadline
-// that passed while waiting or during the call, which obs would take for clamd being down.
+// errors that are clamd's own: those of the socket and reaching the ceiling, and not a failing source reader, a
+// cancelled ctx or a deadline that passed while waiting or during the call, which obs would take for clamd being down.
 func (e *Engine) call(ctx context.Context, name string, send func(io.Writer) error) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("engine: %s: %w", name, err)
@@ -136,14 +153,21 @@ func (e *Engine) call(ctx context.Context, name string, send func(io.Writer) err
 	case e.slots <- struct{}{}:
 		defer func() { <-e.slots }()
 	case <-ctx.Done():
-		return "", fmt.Errorf("engine: %s: %w", name, ctx.Err())
+		return "", fmt.Errorf("engine: %s: %w: %w", name, ErrNoSlot, ctx.Err())
 	}
 	reply, err := e.exchange(ctx, name, send)
 	var src *sourceError
+	var ceil *ceilingError
 	switch {
 	case err == nil:
 		obs.Observe("clamd", nil)
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("engine: %s: %w", name, ctx.Err())
+		}
 		return reply, nil
+	case errors.As(err, &ceil):
+		obs.Observe("clamd", err)
+		return "", fmt.Errorf("engine: %s: %w", name, err)
 	case ctx.Err() != nil:
 		return "", fmt.Errorf("engine: %s: %w", name, ctx.Err())
 	case errors.As(err, &src):
@@ -155,7 +179,8 @@ func (e *Engine) call(ctx context.Context, name string, send func(io.Writer) err
 
 // exchange sends the command, then what send writes, and reads the reply. A reply that clamd sent is returned even
 // when writing failed: clamd answers a stream it refuses and closes the connection while the stream is still being
-// written. Cancelling ctx closes the connection.
+// written. Cancelling ctx closes the connection, until a stream's end is written: from then on clamd scans whatever
+// happens, so the connection stays open, keeping the slot, until clamd replies or the ceiling passes.
 func (e *Engine) exchange(ctx context.Context, name string, send func(io.Writer) error) (string, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", e.socket)
@@ -163,7 +188,8 @@ func (e *Engine) exchange(ctx context.Context, name string, send func(io.Writer)
 		return "", err
 	}
 	defer func() { _ = conn.Close() }()
-	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	_, werr := io.WriteString(conn, "z"+name+"\x00")
 	if werr == nil && send != nil {
@@ -173,9 +199,23 @@ func (e *Engine) exchange(ctx context.Context, name string, send func(io.Writer)
 	if errors.As(werr, &src) {
 		return "", werr // closing the connection, with no end to the stream, makes clamd drop the scan
 	}
+	held := false
+	if werr == nil && send != nil {
+		if !stop() {
+			return "", ctx.Err() // cancelled first: the connection is closed, and clamd drops the scan
+		}
+		held = true
+		if e.ceiling > 0 {
+			_ = conn.SetDeadline(time.Now().Add(e.ceiling))
+		}
+		_, werr = conn.Write([]byte{0, 0, 0, 0})
+	}
 	reply, rerr := readReply(conn)
 	if rerr == nil {
 		return reply, nil
+	}
+	if held && errors.Is(rerr, os.ErrDeadlineExceeded) {
+		return "", &ceilingError{rerr}
 	}
 	if werr != nil {
 		return "", werr
@@ -196,8 +236,8 @@ func readReply(r io.Reader) (string, error) {
 }
 
 // stream writes r as clamd's INSTREAM wants it: chunks of up to chunkSize, each after its length as four bytes, big
-// endian, then a length of zero. Each chunk is filled, so the framing does not depend on how r splits its reads. A
-// failure of r is a *sourceError; any other is a failure to write.
+// endian. The length of zero that ends it is exchange's to write. Each chunk is filled, so the framing does not depend
+// on how r splits its reads. A failure of r is a *sourceError; any other is a failure to write.
 func stream(w io.Writer, r io.Reader) error {
 	buf := make([]byte, 4+chunkSize)
 	for done := false; !done; {
@@ -214,8 +254,7 @@ func stream(w io.Writer, r io.Reader) error {
 			}
 		}
 	}
-	_, err := w.Write([]byte{0, 0, 0, 0})
-	return err
+	return nil
 }
 
 // fill reads from r until p is full or r ends. Only io.EOF itself is the end: io.ReadFull would take the

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/chitonscan/chitonscan/internal/engine"
 	"github.com/chitonscan/chitonscan/internal/inspect"
@@ -21,7 +22,7 @@ func TestRealWholeScan(t *testing.T) {
 	if socket == "" {
 		t.Skip("CHITOND_TEST_CLAMD is not set")
 	}
-	p := New(&fakeInspector{d: inspect.Detection{Type: "zip"}}, engine.New(socket, 1), &fakeHashes{}, nil)
+	p := New(&fakeInspector{d: inspect.Detection{Type: "zip"}}, engine.New(socket, 1, 150*time.Second), &fakeHashes{}, nil)
 
 	var packed bytes.Buffer
 	z := zip.NewWriter(&packed)
