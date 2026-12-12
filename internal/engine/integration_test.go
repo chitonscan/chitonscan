@@ -27,7 +27,7 @@ func realEngine(t *testing.T, poolSize int) *Engine {
 	if socket == "" {
 		t.Skip("CHITOND_TEST_CLAMD is not set")
 	}
-	return New(socket, poolSize)
+	return New(socket, poolSize, 150*time.Second)
 }
 
 func TestRealScan(t *testing.T) {
