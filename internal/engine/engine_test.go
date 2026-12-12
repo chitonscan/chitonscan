@@ -26,7 +26,7 @@ type fake struct {
 	ln     net.Listener
 	wg     sync.WaitGroup
 
-	open, peak atomic.Int32 // connections now being handled, and the most at once
+	open, peak atomic.Int32 // connections not yet answered, and the most at once
 	handle     func(c *conn)
 	seen       chan *conn // each connection, once its command and chunks have been read
 }
@@ -38,6 +38,7 @@ type conn struct {
 	sum     [32]byte // SHA-256 of the chunks' data
 	ended   bool     // the zero-length chunk arrived
 	readErr error    // how reading the chunks stopped, when they did not end
+	done    func()   // counts the connection out of fake.open, once
 }
 
 func newFake(t *testing.T, handle func(c *conn)) *fake {
@@ -65,14 +66,15 @@ func newFake(t *testing.T, handle func(c *conn)) *fake {
 func (f *fake) serve(nc net.Conn) {
 	defer func() { _ = nc.Close() }()
 	n := f.open.Add(1)
-	defer f.open.Add(-1)
+	done := sync.OnceFunc(func() { f.open.Add(-1) })
+	defer done()
 	for {
 		p := f.peak.Load()
 		if n <= p || f.peak.CompareAndSwap(p, n) {
 			break
 		}
 	}
-	c := &conn{Conn: nc}
+	c := &conn{Conn: nc, done: done}
 	var cmd []byte
 	b := make([]byte, 1)
 	for {
@@ -115,7 +117,12 @@ func (c *conn) readChunks() {
 	copy(c.sum[:], h.Sum(nil))
 }
 
-func (c *conn) reply(s string) { _, _ = io.WriteString(c, s+"\x00") }
+// reply answers, counting the connection out first: once it has the reply the Engine may free its slot and connect
+// again, before this side has run on.
+func (c *conn) reply(s string) {
+	c.done()
+	_, _ = io.WriteString(c, s+"\x00")
+}
 
 func replying(s string) func(*conn) { return func(c *conn) { c.reply(s) } }
 
@@ -429,6 +436,9 @@ func (e errReader) Read([]byte) (int, error) { return 0, e.err }
 func TestPoolSize(t *testing.T) {
 	hold := make(chan struct{})
 	f := newFake(t, func(c *conn) { <-hold; c.reply("stream: OK") })
+	// Released on a failure too: the fake's cleanup, which runs after this one, waits for its connections.
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
 	e := New(f.socket, 3)
 	var wg sync.WaitGroup
 	for range 10 {
@@ -456,7 +466,7 @@ func TestPoolSize(t *testing.T) {
 	if v := testutil.ToFloat64(up); v != 1 {
 		t.Errorf("dependency_up = %v after a deadline while waiting for a slot, want it unchanged", v)
 	}
-	close(hold)
+	release()
 	wg.Wait()
 	if p := f.peak.Load(); p != 3 {
 		t.Errorf("peak %d connections, want 3", p)
