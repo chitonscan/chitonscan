@@ -7,9 +7,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +22,7 @@ import (
 // These run in the inspector image, with its tools, under the filter.
 const (
 	imageMagika  = "/usr/local/bin/magika-pipe"
-	imageBinwalk = "/usr/local/bin/binwalk"
+	imageBinwalk = "/usr/local/bin/binwalk-pipe"
 )
 
 func picture(t *testing.T) []byte {
@@ -134,4 +137,32 @@ func TestTools(t *testing.T) {
 		})
 	}
 	scratchEmpty(t, i.work)
+}
+
+// The real binwalk-pipe answers with the number of bytes it scanned, and gives no answer for input it cannot read.
+func TestBinwalkPipeRead(t *testing.T) {
+	run := func(stdin string) ([]byte, error) {
+		t.Helper()
+		in, err := os.Open(stdin) //nolint:gosec // the test's own files
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = in.Close() }()
+		cmd := exec.CommandContext(t.Context(), imageBinwalk) //nolint:gosec // the image's tool
+		cmd.Stdin = in
+		return cmd.Output()
+	}
+	content := zipOf(t, "f.txt")
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(file)
+	if err != nil || !bytes.Contains(out, fmt.Appendf(nil, `"size":%d`, len(content))) || !bytes.Contains(out, []byte(`"name":"zip"`)) {
+		t.Errorf("a ZIP of %d bytes: %v, %s", len(content), err, out)
+	}
+	// Reading a directory fails.
+	if out, err := run(t.TempDir()); err == nil || len(out) != 0 {
+		t.Errorf("input that cannot be read: %v, %s", err, out)
+	}
 }

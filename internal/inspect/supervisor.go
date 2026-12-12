@@ -33,8 +33,8 @@ const (
 type Config struct {
 	Self    []string // the command that runs `chitond inspect`, such as {"/usr/local/bin/chitond", "inspect"}
 	Magika  string   // magika-pipe
-	Binwalk string
-	WorkDir string // scratch, for each job a directory of its own
+	Binwalk string   // binwalk-pipe
+	WorkDir string   // scratch, for each job a directory of its own
 	Log     *slog.Logger
 }
 
@@ -278,8 +278,14 @@ func (s *Supervisor) search(ctx context.Context, dir string, body io.Reader, dea
 	}
 	defer func() { _ = inW.Close() }()
 	result := filepath.Join(dir, "result.json")
-	p, err := start(s.cfg.Self, dir, inR, nil, s.cfg.Binwalk, "--quiet", "--log", result, "/dev/stdin")
+	out, err := os.Create(result) //nolint:gosec // the job's own scratch
+	if err != nil {
+		_ = inR.Close()
+		return nil, err
+	}
+	p, err := start(s.cfg.Self, dir, inR, out, s.cfg.Binwalk)
 	_ = inR.Close()
+	_ = out.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +299,8 @@ func (s *Supervisor) search(ctx context.Context, dir string, body io.Reader, dea
 	defer context.AfterFunc(ctx, p.kill)()
 
 	src := &sourceReader{r: progress{body, deadline, timer, timeout}}
-	_, err = io.Copy(inW, src)
+	sent, err := io.Copy(inW, src)
+	stopped := err != nil // binwalk did not take all of it
 	switch {
 	case ctx.Err() != nil:
 		return nil, context.Cause(ctx)
@@ -312,35 +319,44 @@ func (s *Supervisor) search(ctx context.Context, dir string, body io.Reader, dea
 	case p.err != nil:
 		return nil, fmt.Errorf("inspect: %s: %w", s.cfg.Binwalk, p.failure())
 	}
-	return readResult(result)
+	found, read, err := readResult(result)
+	switch {
+	case err != nil:
+		return nil, err
+	case stopped || read != sent:
+		return nil, fmt.Errorf("inspect: the search read %d of the artefact's %d bytes", read, sent)
+	}
+	return found, nil
 }
 
-// readResult reads binwalk's result file. binwalk exits 0 even when it cannot write it, so a file that is missing, is
-// not a regular file or does not decode is a failure.
-func readResult(path string) ([]Signature, error) {
+// readResult reads binwalk-pipe's answer: what it found, and in how many bytes. No answer is an error, never an answer
+// that found nothing.
+func readResult(path string) ([]Signature, int64, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
-		return nil, fmt.Errorf("inspect: the search left no result: %w", err)
+		return nil, 0, fmt.Errorf("inspect: the search left no result: %w", err)
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxResult {
-		return nil, fmt.Errorf("inspect: the search's result is not a regular file of at most %d bytes", maxResult)
+		return nil, 0, fmt.Errorf("inspect: the search's result is not a regular file of at most %d bytes", maxResult)
+	}
+	if info.Size() == 0 {
+		return nil, 0, errors.New("inspect: the search left no result")
 	}
 	b, err := os.ReadFile(path) //nolint:gosec // the job's own scratch, checked above
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	var results []struct {
-		Analysis *struct {
-			FileMap []Signature `json:"file_map"`
-		}
+	var result struct {
+		Size    *int64       `json:"size"`
+		FileMap *[]Signature `json:"file_map"`
 	}
-	if err := json.Unmarshal(b, &results); err != nil {
-		return nil, fmt.Errorf("inspect: the search's result: %w", err)
+	if err := json.Unmarshal(b, &result); err != nil {
+		return nil, 0, fmt.Errorf("inspect: the search's result: %w", err)
 	}
-	if len(results) != 1 || results[0].Analysis == nil {
-		return nil, errors.New("inspect: the search's result holds no analysis")
+	if result.Size == nil || result.FileMap == nil {
+		return nil, 0, errors.New("inspect: the search's result holds no analysis")
 	}
-	return results[0].Analysis.FileMap, nil
+	return *result.FileMap, *result.Size, nil
 }
 
 // Serve listens on the Unix socket and serves until ctx ends. A check that fails leaves the inspector not ready, and is
