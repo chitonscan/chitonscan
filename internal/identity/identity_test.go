@@ -90,30 +90,13 @@ func TestRecoveryCodes(t *testing.T) {
 }
 
 func TestPasswordRules(t *testing.T) {
-	if common() == nil || len(common()) < 100 {
-		t.Fatalf("common list has %d entries", len(common()))
-	}
-	for w := range common() {
-		if len(w) < minPassword {
-			t.Fatalf("%q in the list is shorter than the minimum", w)
-		}
-		if w != strings.ToLower(w) {
-			t.Fatalf("%q in the list is not lower-case", w)
-		}
-	}
-	var someCommon string
-	for w := range common() {
-		someCommon = w
-		break
-	}
 	for _, tc := range []struct {
 		pw   string
 		want error
 	}{
-		{"short", ErrPasswordTooShort}, {"elevenchars", ErrPasswordTooShort}, {"", ErrPasswordTooShort},
-		{"ünïcödé-ünïcödé", nil}, // 15 characters, more bytes
-		{someCommon, ErrPasswordCommon}, {strings.ToUpper(someCommon), ErrPasswordCommon},
-		{"correct horse battery staple", nil}, {"exactly12char", nil},
+		{"short", ErrPasswordTooShort}, {"sevench", ErrPasswordTooShort}, {"", ErrPasswordTooShort},
+		{"ünïcödé", ErrPasswordTooShort}, // 7 characters, 11 bytes
+		{"eightchr", nil}, {"ünïcödé8", nil}, {"correct horse battery staple", nil}, {"aaaaaaaa", nil},
 	} {
 		if got := checkPassword(tc.pw); !errors.Is(got, tc.want) {
 			t.Errorf("checkPassword(%q) = %v, want %v", tc.pw, got, tc.want)

@@ -1,12 +1,9 @@
 package identity
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	_ "embed" // the common-password list
 	"encoding/base64"
 	"fmt"
 	"math/big"
@@ -27,31 +24,13 @@ const (
 	argonSalt    = 16
 	argonKey     = 32
 
-	minPassword = 12
+	minPassword = 8
 )
-
-//go:embed common-passwords.txt
-var commonList []byte
-
-// common is the set of common passwords: those of the published list that are long enough to pass the length rule.
-var common = sync.OnceValue(func() map[string]struct{} {
-	m := map[string]struct{}{}
-	sc := bufio.NewScanner(bytes.NewReader(commonList))
-	for sc.Scan() {
-		if w := sc.Text(); w != "" {
-			m[w] = struct{}{}
-		}
-	}
-	return m
-})
 
 // checkPassword applies the rules for a new password.
 func checkPassword(pw string) error {
 	if utf8.RuneCountInString(pw) < minPassword {
 		return ErrPasswordTooShort
-	}
-	if _, ok := common()[strings.ToLower(pw)]; ok {
-		return ErrPasswordCommon
 	}
 	return nil
 }
