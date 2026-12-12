@@ -1,8 +1,12 @@
 package pipeline
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,52 +26,66 @@ func write(t *testing.T, dir, name string, lines ...string) {
 	}
 }
 
-// standInSigtool "unpacks" a container by copying the files beside it named after it, or fails when the container
-// holds "broken".
-func standInSigtool(t *testing.T) {
+// container writes a database container holding files, as name and content pairs: a header, then a tar, gzipped or not.
+func container(t *testing.T, path string, zipped bool, files ...string) []byte {
 	t.Helper()
-	script := filepath.Join(t.TempDir(), "sigtool")
-	body := `#!/bin/sh
-src=${1#--unpack=}
-grep -q broken "$src" && { echo "cannot unpack" >&2; exit 1; }
-cp "$src".d/* .
-`
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil { //nolint:gosec // a script to run
+	var content bytes.Buffer
+	w := tar.NewWriter(&content)
+	for pair := range slices.Chunk(files, 2) {
+		if err := w.WriteHeader(&tar.Header{Name: pair[0], Size: int64(len(pair[1])), Mode: 0o600}); err != nil { //nolint:gosec // files holds pairs
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(pair[1])); err != nil { //nolint:gosec // as above
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	old := sigtool
-	sigtool = script
-	t.Cleanup(func() { sigtool = old })
+	out := bytes.NewBuffer(append([]byte("ClamAV-VDB:test"), bytes.Repeat([]byte(" "), containerHeader-15)...))
+	if zipped {
+		z := gzip.NewWriter(out)
+		if _, err := z.Write(content.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		out.Write(content.Bytes())
+	}
+	if err := os.WriteFile(path, out.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
 }
 
-// container makes a database container whose unpacked files are the ones written into the returned directory.
-func container(t *testing.T, dbDir, name string) string {
-	t.Helper()
-	write(t, dbDir, name, "a container")
-	inside := filepath.Join(dbDir, name+".d")
-	if err := os.Mkdir(inside, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return inside
-}
+func lines(l ...string) string { return strings.Join(l, "\n") + "\n" }
 
 func TestEngineHashes(t *testing.T) {
-	standInSigtool(t)
-	db, work := t.TempDir(), t.TempDir()
-	in := container(t, db, "daily.cvd")
-	write(t, in, "daily.hdb", md5A+":10:Md5.One", md5B+":20:Allowed.By.Hash", "not a signature", "zz:1:Bad.Hash",
-		md5A+":x:Bad.Size", "# a comment")
-	write(t, in, "daily.hsb", sha256A+":*:Sha256.Any:73", sha1A+":30:Sha1.One", sha256B+":40:Ignored.By.Name")
-	write(t, in, "daily.hdu", md5A+":50:PUA.One", md5A+":10:PUA.Same.As.Md5.One")
-	write(t, in, "daily.fp", md5B+":20:False.Positive")
-	write(t, in, "daily.ign2", "Ignored.By.Name")
+	for _, zipped := range []bool{true, false} {
+		testEngineHashes(t, zipped)
+	}
+}
+
+func testEngineHashes(t *testing.T, zipped bool) {
+	db := t.TempDir()
+	container(t, filepath.Join(db, "daily.cvd"), zipped,
+		"daily.hdb", lines(md5A+":10:Md5.One", md5B+":20:Allowed.By.Hash", "not a signature", "zz:1:Bad.Hash",
+			md5A+":x:Bad.Size", "# a comment"),
+		"daily.hsb", lines(sha256A+":*:Sha256.Any:73", sha1A+":30:Sha1.One", sha256B+":40:Ignored.By.Name"),
+		"daily.hdu", lines(md5A+":50:PUA.One", md5A+":10:PUA.Same.As.Md5.One"),
+		"daily.ndb", strings.Repeat("x", 100_000)) // not read, however long its lines
+	// The allow lists are honoured wherever they are, one in a .cld here.
+	container(t, filepath.Join(db, "local.cld"), zipped,
+		"local.fp", lines(md5B+":20:False.Positive"), "local.ign2", lines("Ignored.By.Name"))
 	// Loose databases are read too, but the service's own blocklist is not.
 	write(t, db, "local.hsb", sha256B+":60:Loose.One")
 	write(t, db, blocklistFile, sha256B+":70:Blocklist.vendors")
 
 	load := func(pua bool) *EngineHashes {
 		t.Helper()
-		set, err := LoadEngineHashes(t.Context(), db, work, pua)
+		set, err := LoadEngineHashes(t.Context(), db, pua)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,23 +124,22 @@ func TestEngineHashes(t *testing.T) {
 			t.Errorf("pua %v, malware and PUA: %q %v", pua, name, isPUA)
 		}
 	}
-	if left, err := os.ReadDir(work); err != nil || len(left) != 0 {
-		t.Errorf("work directory not emptied: %v, %v", left, err)
-	}
 }
 
 func TestEngineHashesFailure(t *testing.T) {
-	standInSigtool(t)
-	db, work := t.TempDir(), t.TempDir()
-	write(t, db, "main.cvd", "broken")
-	set, err := LoadEngineHashes(t.Context(), db, work, false)
-	if set != nil || err == nil || !strings.Contains(err.Error(), "cannot unpack") {
-		t.Errorf("a failed unpack: %v, %v", set, err)
+	for _, zipped := range []bool{true, false} {
+		db := t.TempDir()
+		path := filepath.Join(db, "main.cvd")
+		whole := container(t, path, zipped, "main.hdb", strings.Repeat(lines(md5A+":10:Md5.One"), 100))
+		cut := containerHeader + (len(whole)-containerHeader)/4
+		if err := os.WriteFile(path, whole[:cut], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if set, err := LoadEngineHashes(t.Context(), db, false); set != nil || err == nil || !strings.Contains(err.Error(), "main.cvd") {
+			t.Errorf("zipped %v, a container cut short: %v, %v", zipped, set, err)
+		}
 	}
-	if left, _ := os.ReadDir(work); len(left) != 0 {
-		t.Errorf("work directory not emptied: %v", left)
-	}
-	if _, err := LoadEngineHashes(t.Context(), filepath.Join(db, "none"), work, false); err == nil {
+	if _, err := LoadEngineHashes(t.Context(), filepath.Join(t.TempDir(), "none"), false); err == nil {
 		t.Error("no database directory")
 	}
 }

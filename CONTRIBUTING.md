@@ -24,10 +24,17 @@ docker compose -f deploy/compose/compose.yaml down -v
 The environment variables the integration tests read are listed in `.github/workflows/ci.yml`. A test whose service is
 not configured is skipped.
 
+The exit test builds the service's images, runs them as they are deployed (the compose file's `exit` profile) and
+scans with the real `chitonscan`. It uses its own project but the same ports, so stop the stack above first:
+
+```sh
+go test -tags exit -timeout 30m -run Exit -v ./cmd/chitond
+```
+
 The inspector's tool tests need binwalk and magika-pipe, so they run inside the inspector image, as its pod runs it:
 
 ```sh
-docker build -t chitonscan-inspector deploy/inspector
+docker build -t chitonscan-inspector -f deploy/inspector/Dockerfile .
 CGO_ENABLED=0 go test -c -tags inspector -o inspect.test ./internal/inspect
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
   -v "$PWD":/src:ro -w /src/internal/inspect chitonscan-inspector /src/inspect.test -test.v

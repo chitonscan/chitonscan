@@ -1,22 +1,20 @@
 package pipeline
 
 import (
+	"archive/tar"
 	"bufio"
+	"compress/gzip"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 )
-
-// sigtool unpacks ClamAV's database containers. A variable so that tests can stand in for it.
-var sigtool = "sigtool"
 
 // blocklistFile is the service's own database, whose entries are checked as blocklists, not as the engine's signatures.
 const blocklistFile = "chitonscan-blocklist.hsb"
@@ -74,50 +72,32 @@ func newKey(digest string, size int64) (hashKey, bool) {
 	return k, err == nil
 }
 
-// LoadEngineHashes reads the whole-file hash signatures of the databases in dbDir, unpacking the containers in a
-// directory of its own under workDir. ClamAV's allow lists are honoured; the PUA databases are read only with pua.
-func LoadEngineHashes(ctx context.Context, dbDir, workDir string, pua bool) (*EngineHashes, error) {
-	dbDir, err := filepath.Abs(dbDir)
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: hash sets: %w", err)
-	}
-	tmp, err := os.MkdirTemp(workDir, "unpack-")
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: hash sets: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tmp) }()
-
-	files, err := databases(ctx, dbDir, tmp)
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: hash sets: %w", err)
-	}
-
+// LoadEngineHashes reads the whole-file hash signatures of the databases in dbDir: those that lie loose and those
+// inside each container. ClamAV's allow lists are honoured; the PUA databases are read only with pua.
+func LoadEngineHashes(ctx context.Context, dbDir string, pua bool) (*EngineHashes, error) {
 	// The allow lists first: a hash or a name on one is not to be loaded.
 	allowed, ignored := map[hashKey]bool{}, map[string]bool{}
-	for _, file := range files {
-		switch filepath.Ext(file) {
-		case ".fp", ".sfp":
-			err = eachLine(file, func(fields []string) {
-				if k, ok := newKey(fields[0], 0); ok {
-					allowed[k] = true
-				}
-			})
-		case ".ign2":
-			err = eachLine(file, func(fields []string) { ignored[fields[0]] = true })
-		}
-		if err != nil {
-			return nil, fmt.Errorf("pipeline: hash sets: %w", err)
-		}
+	err := eachDatabase(ctx, dbDir, []string{".fp", ".sfp", ".ign2"}, func(ext string, r io.Reader) error {
+		return eachLine(r, func(fields []string) {
+			if ext == ".ign2" {
+				ignored[fields[0]] = true
+			} else if k, ok := newKey(fields[0], 0); ok {
+				allowed[k] = true
+			}
+		})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pipeline: hash sets: %w", err)
 	}
 
 	set := &EngineHashes{m: map[hashKey]signature{}}
-	for _, file := range files {
-		ext := filepath.Ext(file)
+	wanted := []string{".hdb", ".hsb"}
+	if pua {
+		wanted = append(wanted, ".hdu", ".hsu")
+	}
+	err = eachDatabase(ctx, dbDir, wanted, func(ext string, r io.Reader) error {
 		unwanted := ext == ".hdu" || ext == ".hsu"
-		if !slices.Contains([]string{".hdb", ".hsb", ".hdu", ".hsu"}, ext) || unwanted && !pua {
-			continue
-		}
-		err := eachLine(file, func(fields []string) {
+		return eachLine(r, func(fields []string) {
 			if len(fields) < 3 || ignored[fields[2]] {
 				return
 			}
@@ -143,62 +123,86 @@ func LoadEngineHashes(ctx context.Context, dbDir, workDir string, pua bool) (*En
 			}
 			set.m[key] = signature{name: strings.Clone(fields[2]), pua: unwanted}
 		})
-		if err != nil {
-			return nil, fmt.Errorf("pipeline: hash sets: %w", err)
-		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pipeline: hash sets: %w", err)
 	}
 	return set, nil
 }
 
-// databases gives the files to read: those loose in dbDir, and those unpacked from its containers into tmp.
-func databases(ctx context.Context, dbDir, tmp string) ([]string, error) {
+// eachDatabase calls f with each database in dbDir that has one of the extensions, the service's own blocklist
+// excepted: the loose files, and those inside each .cvd and .cld.
+func eachDatabase(ctx context.Context, dbDir string, exts []string, f func(ext string, r io.Reader) error) error {
 	entries, err := os.ReadDir(dbDir)
 	if err != nil {
-		return nil, err
-	}
-	var files []string
-	for _, e := range entries {
-		path := filepath.Join(dbDir, e.Name())
-		switch ext := filepath.Ext(e.Name()); {
-		case e.IsDir() || e.Name() == blocklistFile:
-		case ext == ".cvd" || ext == ".cld":
-			into := filepath.Join(tmp, e.Name())
-			if err := os.Mkdir(into, 0o700); err != nil {
-				return nil, err
-			}
-			cmd := exec.CommandContext(ctx, sigtool, "--unpack="+path) //nolint:gosec // our own program and directory
-			cmd.Dir = into
-			if out, err := cmd.CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("unpacking %s: %w: %.200s", e.Name(), err, strings.TrimSpace(string(out)))
-			}
-		default:
-			files = append(files, path)
-		}
-	}
-	err = filepath.WalkDir(tmp, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
-			files = append(files, path)
-		}
 		return err
-	})
-	return files, err
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ext := filepath.Ext(e.Name())
+		container := ext == ".cvd" || ext == ".cld"
+		if e.IsDir() || e.Name() == blocklistFile || !container && !slices.Contains(exts, ext) {
+			continue
+		}
+		if err := readDatabase(filepath.Join(dbDir, e.Name()), container, func(name string, r io.Reader) error {
+			if ext := filepath.Ext(name); slices.Contains(exts, ext) {
+				return f(ext, r)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("%s: %w", e.Name(), err)
+		}
+	}
+	return nil
 }
 
-// eachLine calls f with the colon-separated fields of each line that has any.
-func eachLine(path string, f func(fields []string)) error {
+// containerHeader is the size of the header of a .cvd or .cld, before its tar.
+const containerHeader = 512
+
+// readDatabase calls f with a loose database file, or with each file inside a container: a header followed by a tar,
+// gzipped in a .cvd and, if freshclam is set to compress it, in a .cld. freshclam has verified it.
+func readDatabase(path string, container bool, f func(name string, r io.Reader) error) error {
 	file, err := os.Open(path) //nolint:gosec // a database file
 	if err != nil {
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	lines := bufio.NewScanner(file)
+	if !container {
+		return f(path, file)
+	}
+	if _, err := io.CopyN(io.Discard, file, containerHeader); err != nil {
+		return fmt.Errorf("the header: %w", err)
+	}
+	buffered := bufio.NewReader(file)
+	var content io.Reader = buffered
+	if magic, err := buffered.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
+		if content, err = gzip.NewReader(buffered); err != nil {
+			return err
+		}
+	}
+	for t := tar.NewReader(content); ; {
+		h, err := t.Next()
+		switch {
+		case errors.Is(err, io.EOF):
+			return nil
+		case err != nil:
+			return err
+		}
+		if err := f(h.Name, t); err != nil {
+			return err
+		}
+	}
+}
+
+// eachLine calls f with the colon-separated fields of each line that has any.
+func eachLine(r io.Reader, f func(fields []string)) error {
+	lines := bufio.NewScanner(r)
 	for lines.Scan() {
 		if line := strings.TrimSpace(lines.Text()); line != "" && line[0] != '#' {
 			f(strings.Split(line, ":"))
 		}
 	}
-	if err := lines.Err(); err != nil && !errors.Is(err, fs.ErrClosed) {
-		return fmt.Errorf("reading %s: %w", filepath.Base(path), err)
-	}
-	return nil
+	return lines.Err()
 }

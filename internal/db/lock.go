@@ -8,6 +8,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// LockConfig is the advisory lock that every change to the application configuration is made under, so that two
+// changes cannot pass the rules separately and break one together.
+const LockConfig int64 = 0x636869746f6e0002
+
 // TryLock takes the session-level advisory lock key on a connection of its own, if no other pod holds it.
 // ok is false if another pod holds it. release unlocks and returns the connection.
 func TryLock(ctx context.Context, pool *pgxpool.Pool, key int64) (release func(), ok bool, err error) {

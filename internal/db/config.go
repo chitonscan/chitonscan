@@ -22,7 +22,20 @@ func NewConfigSource(pool *pgxpool.Pool) ConfigSource { return ConfigSource{pool
 // Load reads what role may read, in one REPEATABLE READ READ ONLY transaction, so everything comes from one moment.
 func (s ConfigSource) Load(ctx context.Context, role config.Role) (config.Raw, error) {
 	var raw config.Raw
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
+		raw, err = ReadConfig(ctx, tx, role)
+		return err
+	})
+	if err != nil {
+		return config.Raw{}, fmt.Errorf("db: loading the configuration: %w", err)
+	}
+	return raw, nil
+}
+
+// ReadConfig reads what role may read, in the caller's transaction.
+func ReadConfig(ctx context.Context, tx pgx.Tx, role config.Role) (config.Raw, error) {
+	var raw config.Raw
+	err := func() error {
 		var settings []byte
 		if err := tx.QueryRow(ctx, "SELECT coalesce(jsonb_object_agg(key, value), '{}') FROM settings").Scan(&settings); err != nil {
 			return fmt.Errorf("settings: %w", err)
@@ -63,11 +76,8 @@ func (s ConfigSource) Load(ctx context.Context, role config.Role) (config.Raw, e
 			}
 		}
 		return nil
-	})
-	if err != nil {
-		return config.Raw{}, fmt.Errorf("db: loading the configuration: %w", err)
-	}
-	return raw, nil
+	}()
+	return raw, err
 }
 
 // ConfigNotifier reports chitond_config notifications; it meets config.Notifier. It keeps one connection of its own,

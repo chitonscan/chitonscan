@@ -1,0 +1,135 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/crypt"
+	"github.com/chitonscan/chitonscan/internal/engine"
+	"github.com/chitonscan/chitonscan/internal/frontdoor"
+	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/inspect"
+	"github.com/chitonscan/chitonscan/internal/obs"
+	"github.com/chitonscan/chitonscan/internal/pipeline"
+	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/store"
+	"github.com/chitonscan/chitonscan/internal/worker"
+)
+
+// shared is what every role has, for building its parts.
+type shared struct {
+	dep    *config.Deployment
+	log    *slog.Logger
+	pool   *pgxpool.Pool
+	valkey *redis.Client
+	config *config.Reloader
+	server *obs.Server
+}
+
+// probeTimeout bounds what a readiness probe asks of a dependency.
+const probeTimeout = 2 * time.Second
+
+// ingressRole is the /v1 API.
+func ingressRole(s shared) (role, error) {
+	st, err := store.New(s.dep)
+	if err != nil {
+		return role{}, err
+	}
+	front := frontdoor.New(frontdoor.Deps{
+		Auth: identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: crypt.New(s.dep.Encryption.KeyFile),
+			Role: config.RoleIngress, Config: s.config.Current, Log: s.log}),
+		Queue:      queue.NewClient(s.valkey),
+		Records:    records.New(s.pool),
+		Store:      st,
+		Config:     s.config.Current,
+		UploadsMax: s.dep.Ingress.UploadsMax,
+		Log:        s.log,
+	})
+	return role{
+		parts: []part{func(ctx context.Context) error {
+			return front.Run(ctx, config.Listen, s.dep.TLS.CertFile, s.dep.TLS.KeyFile)
+		}},
+		ready: func(context.Context) error { return front.Ready() },
+	}, nil
+}
+
+// workerRole is the task servers and what they use. configDir holds what clamd-config wrote.
+func workerRole(s shared, configDir string) (role, error) {
+	values, err := workerValues(configDir)
+	if err != nil {
+		return role{}, err
+	}
+	if err := s.config.Pin(values); err != nil {
+		return role{}, err
+	}
+	st, err := store.New(s.dep)
+	if err != nil {
+		return role{}, err
+	}
+	settings := func() config.Settings { return s.config.Current().Settings }
+
+	eng := engine.New(config.ClamdSocket, s.dep.Worker.Slots*s.dep.Worker.ParallelChunks,
+		config.ClamdMaxScanTime+30*time.Second)
+	inspector := inspect.NewClient(config.InspectorSocket, config.InspectTimeout)
+	hashes := worker.NewHashSets(config.ClamdDBDir, func() bool { return settings().ScanPUA })
+	signatures := worker.NewSignatures(eng)
+	signatures.Loads(hashes.Load, s.log)
+
+	w := worker.New(worker.Deps{
+		Queue: queue.NewClient(s.valkey), Store: st, Records: records.New(s.pool),
+		Pipeline:  pipeline.New(inspector, eng, hashes, settings),
+		Inspector: inspector, Engine: eng, Signatures: signatures, Config: s.config.Current, Log: s.log,
+	})
+	// A stopping worker waits for its running tasks, which the pod's grace covers.
+	tasks := queue.NewServer(s.valkey, w.Handlers(), s.dep.Worker.Slots, config.CallbackConcurrency, config.TaskTimeout,
+		s.log)
+
+	s.server.AddStatus("worker", func() any {
+		return map[string]any{"slots": s.dep.Worker.Slots, "signatureVersion": signatures.Version().Signature}
+	})
+	var lifecycle atomic.Pointer[string] // the warning about the working bucket's rules, if any
+	s.server.AddStatus("bucketLifecycle", func() any {
+		if warning := lifecycle.Load(); warning != nil {
+			return map[string]string{"warning": *warning}
+		}
+		return map[string]string{}
+	})
+
+	return role{
+		parts: []part{
+			tasks.Run,
+			func(ctx context.Context) error {
+				c := settings()
+				err := st.CheckLifecycle(ctx, time.Duration(c.ScanMaxWait)+time.Duration(c.ScanTimeout))
+				if err == nil {
+					obs.BucketLifecycleOK.Set(1)
+				} else if ctx.Err() == nil {
+					obs.BucketLifecycleOK.Set(0)
+					warning := err.Error()
+					lifecycle.Store(&warning)
+					s.log.Warn("the working bucket's lifecycle rules", "err", err)
+				}
+				return nil
+			},
+		},
+		rest: []part{signatures.Run},
+		ready: func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+			defer cancel()
+			if err := s.valkey.Ping(ctx).Err(); err != nil {
+				return err
+			}
+			if err := inspector.Ping(ctx); err != nil {
+				return err
+			}
+			return signatures.Ready() // clamd's latest answer, and the first hash set
+		},
+	}, nil
+}

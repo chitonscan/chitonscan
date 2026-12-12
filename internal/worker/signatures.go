@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -26,10 +27,18 @@ type Signatures struct {
 	every time.Duration
 	now   func() time.Time
 
+	// Set by Loads.
+	load func(context.Context) error
+	log  *slog.Logger
+
 	mu      sync.Mutex
 	version engine.Version
 	err     error
+	loaded  *engine.Version // the version load last succeeded for
 }
+
+// errNotLoaded is the state until the first hash sets have been read.
+var errNotLoaded = errors.New("the engine's hash sets are not loaded")
 
 // errNotChecked is the state before the first VERSION.
 var errNotChecked = errors.New("clamd: not asked for its version yet")
@@ -37,6 +46,12 @@ var errNotChecked = errors.New("clamd: not asked for its version yet")
 // NewSignatures returns a watch that has not asked clamd yet, and so is not ready.
 func NewSignatures(clamd Versioner) *Signatures {
 	return &Signatures{clamd: clamd, every: watchEvery, now: time.Now, err: errNotChecked}
+}
+
+// Loads makes the watch call load when clamd first answers and each time its answer changes. A load that fails is
+// tried again at the next turn, and the watch is not ready until one has succeeded. Call it before Run.
+func (s *Signatures) Loads(load func(context.Context) error, log *slog.Logger) {
+	s.load, s.log = load, log
 }
 
 // Run asks clamd at once and then every 60 s, until ctx ends.
@@ -64,21 +79,39 @@ func (s *Signatures) check(ctx context.Context) {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err != nil {
 		s.err = fmt.Errorf("clamd: %w", err)
+		s.mu.Unlock()
 		return
 	}
 	s.version, s.err = v, nil
+	stale := s.load != nil && (s.loaded == nil || *s.loaded != v)
+	s.mu.Unlock()
 	if !v.BuiltAt.IsZero() {
 		obs.SignatureAge.Set(s.now().Sub(v.BuiltAt).Seconds())
 	}
+	if !stale {
+		return
+	}
+	// Outside the lock, and not under cctx: reading the databases takes seconds.
+	if err := s.load(ctx); err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("loading the engine's hash sets", "err", err)
+		}
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loaded = &v
 }
 
-// Ready is nil once clamd's latest VERSION was answered.
+// Ready is nil once clamd's latest VERSION was answered and, when the watch loads hash sets, one load has succeeded.
 func (s *Signatures) Ready() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.err == nil && s.load != nil && s.loaded == nil {
+		return errNotLoaded
+	}
 	return s.err
 }
 
