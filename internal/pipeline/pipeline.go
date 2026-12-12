@@ -58,11 +58,11 @@ type Artefact struct {
 
 // The rejection reasons the pipeline gives.
 const (
-	ReasonExecutableTooLarge  = "executable_too_large"
-	ReasonUnsupportedFormat   = "unsupported_format"
-	ReasonEngineLimit         = "engine_limit"
-	ReasonEncryptedNoPassword = "encrypted_no_password"
-	ReasonUnopenable          = "unopenable"
+	ReasonExecutableTooLarge  = queue.ReasonExecutableTooLarge
+	ReasonUnsupportedFormat   = queue.ReasonUnsupportedFormat
+	ReasonEngineLimit         = queue.ReasonEngineLimit
+	ReasonEncryptedNoPassword = queue.ReasonEncryptedNoPassword
+	ReasonUnopenable          = queue.ReasonUnopenable
 )
 
 // The kinds of finding, and their severities.

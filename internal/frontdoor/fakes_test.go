@@ -1,0 +1,348 @@
+package frontdoor
+
+import (
+	"context"
+	"crypto/md5"  //nolint:gosec // as the store's hashes
+	"crypto/sha1" //nolint:gosec // as the store's hashes
+	"crypto/sha256"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/store"
+)
+
+// fake is every dependency of the server, keeping what it was told, so that a test can see what is left behind.
+type fake struct {
+	mu sync.Mutex
+
+	principals map[string]identity.Principal // by bearer token, or by session cookie
+	fail       map[string]error              // by method name
+
+	jobs      map[string]*queue.Job
+	passwords map[string]string
+	tasks     []queue.Task
+	rows      map[string]*records.Scan
+	objects   map[string][]byte
+	waiters   map[string][]chan struct{}
+
+	// onEnqueue plays the worker: it runs when a prepare task is queued.
+	onEnqueue func(f *fake, id string)
+	// onPut runs when the store has read the whole body, before it answers.
+	onPut func(f *fake, id string)
+}
+
+func newFake() *fake {
+	return &fake{
+		principals: map[string]identity.Principal{
+			"alice":   {Kind: identity.KindPersonal, UserID: "u-alice", TokenID: "t-alice", Name: "ident-alice"},
+			"bob":     {Kind: identity.KindPersonal, UserID: "u-bob", TokenID: "t-bob", Name: "ident-bob"},
+			"team":    {Kind: identity.KindGroup, GroupID: "g-team", TokenID: "t-team", Name: "ident-team"},
+			"session": {Kind: identity.KindSession, UserID: "u-alice", Name: "alice"},
+			"change":  {Kind: identity.KindSession, UserID: "u-alice", Name: "alice", PasswordChange: true},
+			"mfa":     {Kind: identity.KindSession, UserID: "u-alice", Name: "alice", MFAPending: true},
+		},
+		fail: map[string]error{}, jobs: map[string]*queue.Job{}, passwords: map[string]string{},
+		rows: map[string]*records.Scan{}, objects: map[string][]byte{}, waiters: map[string][]chan struct{}{},
+	}
+}
+
+func (f *fake) failure(name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fail[name]
+}
+
+func (f *fake) Authenticate(r *http.Request) (identity.Principal, error) {
+	if err := f.failure("Authenticate"); err != nil {
+		return identity.Principal{}, err
+	}
+	name := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if c, err := r.Cookie(identity.CookieName); name == "" && err == nil {
+		name = c.Value
+	}
+	p, ok := f.principals[name]
+	if !ok {
+		return p, identity.ErrInvalidCredentials
+	}
+	return p, nil
+}
+
+func (f *fake) CanSubmit(_ context.Context, p identity.Principal, group string) (identity.Owner, error) {
+	if err := f.failure("CanSubmit"); err != nil {
+		return identity.Owner{}, err
+	}
+	if p.Kind == identity.KindGroup {
+		return identity.Owner{Group: p.GroupID}, nil
+	}
+	if group != "" {
+		return identity.Owner{ID: p.UserID, Group: "g-" + group}, nil
+	}
+	return identity.Owner{ID: p.UserID}, nil
+}
+
+// CanView lets a user see their own scans and those of the group g-team, which alice and the group's token are in.
+func (f *fake) CanView(_ context.Context, p identity.Principal, s identity.ScanRef) error {
+	if err := f.failure("CanView"); err != nil {
+		return err
+	}
+	if s.UserID != "" && s.UserID == p.UserID || s.GroupID == "g-team" && (p.UserID == "u-alice" || p.GroupID == "g-team") {
+		return nil
+	}
+	return identity.ErrPermissionInsufficient
+}
+
+func (f *fake) IsSubmitter(p identity.Principal, s identity.ScanRef) bool {
+	if p.Kind == identity.KindGroup {
+		return s.UserID == "" && s.GroupID == p.GroupID
+	}
+	return s.UserID != "" && s.UserID == p.UserID
+}
+
+func (f *fake) Reserve(_ context.Context, r queue.Reservation) error {
+	if err := f.failure("Reserve"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j := r.Record
+	j.Phase, j.Owner = queue.PhaseReserved, r.Owner
+	f.jobs[r.ScanID] = &j
+	return nil
+}
+
+func (f *fake) Release(ctx context.Context, id string) error {
+	if err := f.failure("Release"); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j := f.jobs[id]
+	switch {
+	case j == nil:
+		return queue.ErrNotFound
+	case j.Outcome != "":
+		return queue.ErrAlreadyDecided
+	case j.Phase != queue.PhaseReserved:
+		return queue.ErrPhase
+	}
+	delete(f.jobs, id)
+	delete(f.passwords, id)
+	return nil
+}
+
+func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) error {
+	if err := f.failure("SetPhase"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j := f.jobs[id]
+	switch {
+	case j == nil:
+		return queue.ErrNotFound
+	case j.Outcome != "":
+		return queue.ErrAlreadyDecided
+	case j.Phase != ch.From:
+		return queue.ErrPhase
+	}
+	j.Phase, j.Stage, j.Task = ch.To, ch.Set.Stage, ch.Set.Task
+	j.SHA256, j.SHA1, j.MD5, j.Size = ch.SHA256, ch.SHA1, ch.MD5, ch.Size
+	return nil
+}
+
+func (f *fake) Decide(_ context.Context, id, outcome, reason string) error {
+	if err := f.failure("Decide"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j := f.jobs[id]
+	switch {
+	case j == nil:
+		return queue.ErrNotFound
+	case j.Outcome != "":
+		return queue.ErrAlreadyDecided
+	}
+	j.Outcome, j.Reason = outcome, reason
+	return nil
+}
+
+func (f *fake) Enqueue(_ context.Context, t queue.Task) error {
+	if err := f.failure("Enqueue"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.tasks = append(f.tasks, t)
+	work := f.onEnqueue
+	f.mu.Unlock()
+	if work != nil && t.Kind == queue.KindPrepare {
+		work(f, t.ScanID)
+	}
+	return nil
+}
+
+func (f *fake) StorePassword(_ context.Context, id, password string) error {
+	if err := f.failure("StorePassword"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.passwords[id] = password
+	return nil
+}
+
+func (f *fake) Job(_ context.Context, id string) (*queue.Job, error) {
+	if err := f.failure("Job"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if j := f.jobs[id]; j != nil {
+		c := *j
+		return &c, nil
+	}
+	return nil, nil
+}
+
+type fakeWaiter struct{ c chan struct{} }
+
+func (w fakeWaiter) Wait(ctx context.Context) error {
+	select {
+	case <-w.c:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (w fakeWaiter) Close() error { return nil }
+
+func (f *fake) Subscribe(_ context.Context, id string) (queue.Waiter, error) {
+	if err := f.failure("Subscribe"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := make(chan struct{}, 1)
+	f.waiters[id] = append(f.waiters[id], c)
+	return fakeWaiter{c}, nil
+}
+
+// complete finishes a scan as a worker would: its row, and then word to those already listening.
+func (f *fake) complete(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row := f.rows[id]
+	outcome, mode, coverage, now := queue.OutcomeInfected, "whole", "full", time.Now()
+	row.State, row.Outcome, row.Mode, row.Coverage, row.CompletedAt = stateCompleted, &outcome, &mode, &coverage, &now
+	row.Findings = []records.Finding{{Signature: "Eicar-Signature", Kind: "malware", Severity: "critical"}}
+	for _, c := range f.waiters[id] {
+		c <- struct{}{}
+	}
+}
+
+func (f *fake) Insert(_ context.Context, s *records.Scan) error {
+	if err := f.failure("Insert"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := *s
+	f.rows[s.ID] = &c
+	return nil
+}
+
+func (f *fake) Delete(_ context.Context, id string) error {
+	if err := f.failure("Delete"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.rows, id)
+	return nil
+}
+
+func (f *fake) update(method, id string, change func(*records.Scan)) error {
+	if err := f.failure(method); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row := f.rows[id]
+	if row == nil {
+		return records.ErrNotFound
+	}
+	change(row)
+	return nil
+}
+
+func (f *fake) SetResume(_ context.Context, id, url string) error {
+	return f.update("SetResume", id, func(s *records.Scan) { s.Resume = &url })
+}
+
+func (f *fake) Get(_ context.Context, id string) (*records.Scan, error) {
+	if err := f.failure("Get"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row := f.rows[id]
+	if row == nil {
+		return nil, records.ErrNotFound
+	}
+	c := *row
+	c.Findings = slices.Clone(row.Findings)
+	return &c, nil
+}
+
+func (f *fake) Put(ctx context.Context, key string, r io.Reader, max int64) (store.Hashes, error) {
+	b, err := io.ReadAll(io.LimitReader(r, max+1))
+	switch {
+	case err != nil:
+		return store.Hashes{}, err
+	case int64(len(b)) > max:
+		return store.Hashes{}, store.ErrTooLarge
+	case ctx.Err() != nil:
+		return store.Hashes{}, ctx.Err()
+	}
+	if err := f.failure("Put"); err != nil {
+		return store.Hashes{}, err
+	}
+	id := strings.Split(key, "/")[1]
+	f.mu.Lock()
+	f.objects[key] = b
+	done := f.onPut
+	f.mu.Unlock()
+	if done != nil {
+		done(f, id)
+	}
+	s256, s1, m := sha256.Sum256(b), sha1.Sum(b), md5.Sum(b) //nolint:gosec // as the store's hashes
+	return store.Hashes{SHA256: s256[:], SHA1: s1[:], MD5: m[:], Size: int64(len(b))}, nil
+}
+
+func (f *fake) DeleteScan(_ context.Context, id string, _ bool) error {
+	if err := f.failure("DeleteScan"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.objects, "artefacts/"+id+"/original")
+	return nil
+}
+
+// left is what the fake still holds: reservations, rows, objects and passwords.
+func (f *fake) left() [4]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return [4]int{len(f.jobs), len(f.rows), len(f.objects), len(f.passwords)}
+}

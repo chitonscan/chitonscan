@@ -42,6 +42,10 @@ var libraries = map[string][]string{
 	"golang.org/x/crypto":                 {"internal/identity"},
 	"golang.org/x/net/bpf":                {"internal/inspect"},
 	"golang.org/x/sys/unix":               {"internal/inspect"},
+	"github.com/google/uuid":              {"internal/frontdoor"},
+	// The API contract is checked with it in tests, and nothing but tests imports it.
+	"github.com/getkin/kin-openapi":         {},
+	"github.com/santhosh-tekuri/jsonschema": {},
 }
 
 // imports maps each package directory (relative to the repository) to what its non-test files import.

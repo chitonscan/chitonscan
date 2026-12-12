@@ -17,4 +17,12 @@ const (
 	TaskCheck = 100 * time.Millisecond
 	// MaxAttempts is the retries after which a task other than callback is given up.
 	MaxAttempts = 5
+	// UploadTimeout is the longest an upload may take.
+	UploadTimeout = 30 * time.Minute
+	// RetryAfter is the retry hint on a refusal.
+	RetryAfter = 30 * time.Second
+	// StopDelay is how long a stopping ingress stays listening, not ready.
+	StopDelay = 5 * time.Second
+	// DrainTimeout is how long a stopping ingress then gives the requests that are not uploads.
+	DrainTimeout = 10 * time.Second
 )

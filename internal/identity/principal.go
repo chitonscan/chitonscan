@@ -32,6 +32,8 @@ type Principal struct {
 	IsAccountAdmin bool   // session only; as IsAdmin
 	PasswordChange bool   // session must change its password first
 	MFAPending     bool   // session has not completed its second factor (or must enrol one)
+	// Name is recorded as a scan's submitter: a session's username, a token's identifier.
+	Name string
 }
 
 // Owner is the owner of a scan about to be admitted and the group it is assigned to. ID is the owning user, empty
@@ -67,16 +69,16 @@ func (s *Service) authToken(ctx context.Context, value string) (Principal, error
 		return Principal{}, ErrInvalidCredentials
 	}
 	now := s.now()
-	var id, kind string
+	var id, kind, ident string
 	var owner, group, perm *string
 	var disabled, noGrant bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT t.id, t.kind, t.owner_id, t.group_id, t.permission,
+		SELECT t.id, t.kind, t.ident, t.owner_id, t.group_id, t.permission,
 		       u.disabled_at IS NOT NULL,
 		       u.oidc_issuer IS NOT NULL AND NOT EXISTS (SELECT 1 FROM oidc_grants g WHERE g.user_id = u.id)
 		FROM api_tokens t LEFT JOIN users u ON u.id = t.owner_id
 		WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND t.expires_at > $2`, hash[:], now).
-		Scan(&id, &kind, &owner, &group, &perm, &disabled, &noGrant)
+		Scan(&id, &kind, &ident, &owner, &group, &perm, &disabled, &noGrant)
 	switch {
 	case pgNoRows(err):
 		return Principal{}, ErrInvalidCredentials
@@ -90,7 +92,7 @@ func (s *Service) authToken(ctx context.Context, value string) (Principal, error
 		WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < $3)`, id, now, now.Add(-time.Minute)); err != nil {
 		s.log.Debug("identity: last_used_at not written", "error", err)
 	}
-	p := Principal{TokenID: id}
+	p := Principal{TokenID: id, Name: ident}
 	if kind == "group" && group != nil && perm != nil {
 		p.Kind, p.GroupID, p.TokenLevel = KindGroup, *group, *perm
 	} else if owner != nil {
@@ -104,11 +106,11 @@ func (s *Service) authToken(ctx context.Context, value string) (Principal, error
 func (s *Service) authSession(ctx context.Context, cookie string) (Principal, error) {
 	now := s.now()
 	idHash := hashOf([]byte(cookie))
-	var userID string
+	var userID, username string
 	var lastSeen time.Time
 	var mfaDone, passwordChange, isAdmin, isAccountAdmin bool
-	query := `SELECT s.user_id, s.last_seen, s.mfa_done, u.password_change_required`
-	dest := []any{&userID, &lastSeen, &mfaDone, &passwordChange}
+	query := `SELECT s.user_id, u.username, s.last_seen, s.mfa_done, u.password_change_required`
+	dest := []any{&userID, &username, &lastSeen, &mfaDone, &passwordChange}
 	if s.role == config.RoleWeb {
 		query += `, u.is_admin, u.is_account_admin`
 		dest = append(dest, &isAdmin, &isAccountAdmin)
@@ -129,7 +131,7 @@ func (s *Service) authSession(ctx context.Context, cookie string) (Principal, er
 		s.log.Debug("identity: last_seen not written", "error", err)
 	}
 	return Principal{Kind: KindSession, UserID: userID, IsAdmin: isAdmin, IsAccountAdmin: isAccountAdmin,
-		PasswordChange: passwordChange, MFAPending: !mfaDone}, nil
+		PasswordChange: passwordChange, MFAPending: !mfaDone, Name: username}, nil
 }
 
 // rankOf is the rank of a permission level by name, 0 if there is none.

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chitonscan.io/schemas/callback.schema.json",
+  "title": "Callback",
+  "description": "The callback body is added with callbacks. Until then this file holds only the finding definition, which the scan result uses.",
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signature",
+        "kind",
+        "severity",
+        "location"
+      ],
+      "properties": {
+        "signature": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "malware",
+            "pua",
+            "policy"
+          ]
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "medium"
+          ]
+        },
+        "location": {
+          "description": "The path inside the artefact through nested archives, outermost first; empty for the artefact itself.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
