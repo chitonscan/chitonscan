@@ -3,6 +3,7 @@
 package queue
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,14 +31,15 @@ import (
 var nextDB atomic.Int32
 
 // testValkey is a client of CHITOND_TEST_VALKEY (the compose stack's Valkey, password "valkey"), on a database of
-// its own, emptied before and after the test. The test is skipped when the variable is not set.
+// its own, emptied before and after the test. The test is skipped when the variable is not set. Databases 1 to 14 are
+// this package's: 0 is frontdoor's and 15 worker's, whose tests run task servers at the same time.
 func testValkey(t *testing.T) *redis.Client {
 	t.Helper()
 	addr := os.Getenv("CHITOND_TEST_VALKEY")
 	if addr == "" {
 		t.Skip("CHITOND_TEST_VALKEY is not set")
 	}
-	db := 1 + int(nextDB.Add(1))%15
+	db := 1 + int(nextDB.Add(1))%14
 	c := newValkey(&redis.Options{Addr: addr, Password: "valkey", DB: db})
 	if err := c.FlushDB(t.Context()).Err(); err != nil {
 		t.Fatal(err)
@@ -288,8 +291,49 @@ func TestSetPhase(t *testing.T) {
 		t.Error("leaving the wait stores pw: and the new task")
 	}
 
+	// No move: an active scan's fields are written, and only an active scan's.
+	err = c.SetPhase(ctx, "s1", PhaseChange{From: PhaseActive, To: PhaseActive,
+		Set: Job{Stage: StageScan, Task: KindScan, Format: "zip", Deadline: 42}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := mustJob(t, c, "s1"); j.Phase != PhaseActive || j.Stage != StageScan || j.Task != KindScan ||
+		j.Format != "zip" || j.Deadline != 42 {
+		t.Errorf("no move: %+v", j)
+	}
+	pw, err := c.Password(ctx, "s1")
+	if err != nil || string(pw) != "secret" {
+		t.Errorf("password: %v", err)
+	}
+	// However it is logged, the password is not in the line.
+	var line bytes.Buffer
+	l := slog.New(slog.NewJSONHandler(&line, nil))
+	l.Info("m", "password", pw)
+	l.Info(fmt.Sprintf("password %v %s", pw, pw))
+	l.Info("m", "job", struct{ Password obs.Secret }{pw})
+	if strings.Contains(line.String(), "secret") {
+		t.Errorf("the password is in a log line: %s", line.String())
+	}
+	if pw, err := c.Password(ctx, "none"); err != nil || pw != "" {
+		t.Errorf("no password: %q, %v", pw, err)
+	}
+	reserve(t, c, "s2", "o")
+	if err := c.SetPhase(ctx, "s2", PhaseChange{From: PhaseActive, To: PhaseActive, Set: Job{Stage: StageScan}}); !errors.Is(err, ErrPhase) {
+		t.Errorf("no move on a reserved scan: %v", err)
+	}
+	if err := c.SetPhase(ctx, "none", PhaseChange{From: PhaseActive, To: PhaseActive, Set: Job{Stage: StageScan}}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no move on no record: %v", err)
+	}
+	if n := rdb.Exists(ctx, jobKey("none")).Val(); n != 0 {
+		t.Error("no move created a record")
+	}
+
 	if err := c.Decide(ctx, "s1", OutcomeFailed, "cancelled"); err != nil {
 		t.Fatal(err)
+	}
+	err = c.SetPhase(ctx, "s1", PhaseChange{From: PhaseActive, To: PhaseActive, Set: Job{Stage: StageFinish}})
+	if !errors.Is(err, ErrAlreadyDecided) || mustJob(t, c, "s1").Stage != StageScan {
+		t.Errorf("no move on a decided scan: %v", err)
 	}
 	err = c.SetPhase(ctx, "s1", PhaseChange{From: PhaseActive, To: PhaseAwaitingPassword})
 	if !errors.Is(err, ErrAlreadyDecided) {

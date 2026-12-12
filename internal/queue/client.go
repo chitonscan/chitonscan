@@ -14,6 +14,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/obs"
 )
 
 // Client is admission, deciding, part results, completing and queuing; used by ingress, web and workers.
@@ -92,7 +93,8 @@ func (c *Client) Decide(ctx context.Context, scanID, outcome, reason string) err
 	return err
 }
 
-// PhaseChange is a move of the phase: reserved to active, or between active and awaiting_password.
+// PhaseChange is a move of the phase: reserved to active, or between active and awaiting_password; or no move, active
+// to active, which writes the fields of an active, undecided scan (its stage and task, its deadline, its format).
 type PhaseChange struct {
 	From, To string
 	// The upload's hashes and size, written whenever the record exists, move or no move.
@@ -109,7 +111,7 @@ type PhaseChange struct {
 func (c *Client) SetPhase(ctx context.Context, scanID string, ch PhaseChange) error {
 	switch [2]string{ch.From, ch.To} {
 	case [2]string{PhaseReserved, PhaseActive}, [2]string{PhaseActive, PhaseAwaitingPassword},
-		[2]string{PhaseAwaitingPassword, PhaseActive}:
+		[2]string{PhaseAwaitingPassword, PhaseActive}, [2]string{PhaseActive, PhaseActive}:
 	default:
 		return fmt.Errorf("queue: no move from %q to %q", ch.From, ch.To)
 	}
@@ -126,6 +128,19 @@ func (c *Client) StorePassword(ctx context.Context, scanID, password string) err
 		return fmt.Errorf("queue: store password: %w", err)
 	}
 	return nil
+}
+
+// Password is the archive password kept for a scan, "" when none was given. It is an obs.Secret, so that it is never
+// logged.
+func (c *Client) Password(ctx context.Context, scanID string) (obs.Secret, error) {
+	p, err := c.rdb.Get(ctx, pwKey(scanID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("queue: password: %w", err)
+	}
+	return obs.Secret(p), nil
 }
 
 // Part is one part of a chunked or walked scan.

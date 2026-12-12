@@ -1,0 +1,378 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/engine"
+	"github.com/chitonscan/chitonscan/internal/obs"
+	"github.com/chitonscan/chitonscan/internal/pipeline"
+	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/records"
+)
+
+// down is an error each dependency's own check reads as unreachable.
+var down = &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+
+// fake is every dependency of the worker but the pipeline, keeping what it was told.
+type fake struct {
+	mu sync.Mutex
+
+	fail  map[string]error // by method name
+	calls []string         // the calls that changed something, in order
+
+	jobs      map[string]*queue.Job
+	parts     map[string]map[string]queue.PartResult
+	passwords map[string]string
+	tasks     []string // kind:scan
+	rows      map[string]records.Completion
+	running   map[string]bool
+	received  time.Time
+	objects   map[string][]byte
+}
+
+func newFake() *fake {
+	return &fake{fail: map[string]error{}, jobs: map[string]*queue.Job{}, parts: map[string]map[string]queue.PartResult{},
+		passwords: map[string]string{}, rows: map[string]records.Completion{}, running: map[string]bool{},
+		received: time.Now().Add(-time.Minute), objects: map[string][]byte{}}
+}
+
+func (f *fake) failure(name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fail[name]
+}
+
+func (f *fake) record(call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
+}
+
+func (f *fake) job(id string) queue.Job {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return *f.jobs[id]
+}
+
+// active adds an active job record at stage prepare, with its artefact stored.
+func (f *fake) active(id string, body []byte) *queue.Job {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j := &queue.Job{ID: id, Phase: queue.PhaseActive, Stage: queue.StagePrepare, Task: queue.KindPrepare, Via: "api",
+		SHA256: "ab", Size: int64(len(body)), QueuedUntil: time.Now().Add(time.Hour).Unix()}
+	f.jobs[id] = j
+	f.objects[originalKey(id)] = body
+	cp := *j
+	return &cp
+}
+
+// Queue.
+
+func (f *fake) Decide(_ context.Context, id, outcome, reason string) error {
+	if err := f.failure("Decide"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j := f.jobs[id]
+	if j.Outcome != "" || j.Phase == queue.PhaseDone {
+		return queue.ErrAlreadyDecided
+	}
+	j.Outcome, j.Reason = outcome, reason
+	f.calls = append(f.calls, "Decide "+outcome+" "+reason)
+	return nil
+}
+
+func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) error {
+	if err := f.failure("SetPhase"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j := f.jobs[id]
+	if j.Outcome != "" || j.Phase == queue.PhaseDone {
+		return queue.ErrAlreadyDecided
+	}
+	if ch.From != queue.PhaseActive || ch.To != queue.PhaseActive || j.Phase != ch.From {
+		return queue.ErrPhase
+	}
+	s := ch.Set
+	if s.Stage != "" {
+		j.Stage = s.Stage
+	}
+	if s.Task != "" {
+		j.Task = s.Task
+	}
+	if s.Format != "" {
+		j.Format = s.Format
+	}
+	if s.Deadline != 0 {
+		j.Deadline = s.Deadline
+	}
+	f.calls = append(f.calls, fmt.Sprintf("SetPhase %+v", s))
+	return nil
+}
+
+func (f *fake) Enqueue(_ context.Context, t queue.Task) error {
+	if err := f.failure("Enqueue"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tasks = append(f.tasks, t.Kind+":"+t.ScanID)
+	return nil
+}
+
+func (f *fake) queued(kind, id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.tasks {
+		if t == kind+":"+id {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fake) Password(_ context.Context, id string) (obs.Secret, error) {
+	if err := f.failure("Password"); err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return obs.Secret(f.passwords[id]), nil
+}
+
+// PartDone keeps the first result for a key and decides as partDone does for the keys M1 has: infected at once, and
+// otherwise at the end of the walk with no numbered parts.
+func (f *fake) PartDone(_ context.Context, id, key string, r queue.PartResult, end bool) error {
+	if err := f.failure("PartDone"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.parts[id] == nil {
+		f.parts[id] = map[string]queue.PartResult{}
+	}
+	if _, ok := f.parts[id][key]; !ok {
+		f.parts[id][key] = r
+	}
+	f.calls = append(f.calls, fmt.Sprintf("PartDone %s %v", key, end))
+	j := f.jobs[id]
+	if j.Outcome != "" {
+		return nil
+	}
+	var infected, rejected, pua bool
+	reason := ""
+	for _, k := range []string{keyPrepare, keyWhole, keyWalk} {
+		p, ok := f.parts[id][k]
+		if !ok {
+			continue
+		}
+		infected, pua = infected || p.Infected, pua || p.PUA
+		if p.Rejected && !rejected {
+			rejected, reason = true, p.Reason
+		}
+	}
+	switch {
+	case infected:
+		j.Outcome = queue.OutcomeInfected
+	case !end:
+		return nil
+	case rejected:
+		j.Outcome, j.Reason = queue.OutcomeRejected, reason
+	case pua:
+		j.Outcome = queue.OutcomePUA
+	default:
+		j.Outcome = queue.OutcomeClean
+	}
+	f.tasks = append(f.tasks, queue.KindFinish+":"+id)
+	return nil
+}
+
+func (f *fake) PartResults(_ context.Context, id string) (map[string]queue.PartResult, error) {
+	if err := f.failure("PartResults"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]queue.PartResult{}
+	for k, v := range f.parts[id] {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (f *fake) Finished(_ context.Context, id string) error {
+	if err := f.failure("Finished"); err != nil {
+		return err
+	}
+	f.record("Finished")
+	return nil
+}
+
+func (f *fake) Complete(_ context.Context, id string) error {
+	if err := f.failure("Complete"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jobs[id].Phase = queue.PhaseDone
+	f.calls = append(f.calls, "Complete")
+	return nil
+}
+
+// Store.
+
+func (f *fake) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	if err := f.failure("Get"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return io.NopCloser(bytes.NewReader(f.objects[key])), nil
+}
+
+func (f *fake) GetRange(_ context.Context, key string, off, n int64) (io.ReadCloser, error) {
+	if err := f.failure("GetRange"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return io.NopCloser(bytes.NewReader(f.objects[key][off : off+n])), nil
+}
+
+func (f *fake) DeleteScan(_ context.Context, id string, _ bool) error {
+	if err := f.failure("DeleteScan"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k := range f.objects {
+		if strings.HasPrefix(k, "artefacts/"+id+"/") {
+			delete(f.objects, k)
+		}
+	}
+	f.calls = append(f.calls, "DeleteScan")
+	return nil
+}
+
+// Records.
+
+func (f *fake) SetRunning(_ context.Context, id string) error {
+	if err := f.failure("SetRunning"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.running[id] = true
+	f.calls = append(f.calls, "SetRunning")
+	return nil
+}
+
+// RecordsComplete is records' Complete; the fake's Complete is the queue's.
+type recordsOf struct{ *fake }
+
+func (r recordsOf) Complete(_ context.Context, id string, c records.Completion) (time.Time, error) {
+	if err := r.failure("RecordsComplete"); err != nil {
+		return time.Time{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.rows[id]; ok {
+		return time.Time{}, nil
+	}
+	r.rows[id] = c
+	r.calls = append(r.calls, "RecordsComplete")
+	return r.received, nil
+}
+
+func (r recordsOf) SetRunning(ctx context.Context, id string) error {
+	return r.fake.SetRunning(ctx, id)
+}
+
+// pinger answers PING with err.
+type pinger struct{ err error }
+
+func (p *pinger) Ping(context.Context) error { return p.err }
+
+// versioner answers VERSION.
+type versioner struct {
+	v   engine.Version
+	err error
+}
+
+func (v *versioner) Version(context.Context) (engine.Version, error) { return v.v, v.err }
+
+// fakePipeline gives the answers a test sets.
+type fakePipeline struct {
+	prepared pipeline.Prepared
+	result   *pipeline.PartResult
+	err      error
+	got      pipeline.Artefact
+	real     *pipeline.Pipeline // for Result
+}
+
+func (p *fakePipeline) Prepare(ctx context.Context, a pipeline.Artefact) (pipeline.Prepared, error) {
+	p.got = a
+	if p.err != nil {
+		return pipeline.Prepared{}, p.err
+	}
+	// Read the artefact, as the real one does, so that a failing store is met.
+	body, err := a.Reader.Open(ctx)
+	if err != nil {
+		return pipeline.Prepared{}, fmt.Errorf("pipeline: opening the artefact: %w", err)
+	}
+	defer func() { _ = body.Close() }()
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		return pipeline.Prepared{}, fmt.Errorf("pipeline: reading: %w", err)
+	}
+	return p.prepared, nil
+}
+
+func (p *fakePipeline) Scan(_ context.Context, a pipeline.Artefact, _ func(queue.Part) error) (*pipeline.PartResult, error) {
+	p.got = a
+	return p.result, p.err
+}
+
+func (p *fakePipeline) Part(context.Context, pipeline.Artefact, queue.Part) (pipeline.PartResult, error) {
+	return pipeline.PartResult{}, errors.New("no parts")
+}
+
+func (p *fakePipeline) Result(ctx context.Context, job *queue.Job, parts map[string]queue.PartResult) (pipeline.Result, error) {
+	return p.real.Result(ctx, job, parts)
+}
+
+// env is a worker on fakes, with clamd ready.
+type env struct {
+	f         *fake
+	p         *fakePipeline
+	inspector *pinger
+	clamd     *pinger
+	w         *Worker
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	f := newFake()
+	e := &env{f: f, p: &fakePipeline{real: pipeline.New(nil, nil, nil, config.Defaults)}, inspector: &pinger{},
+		clamd: &pinger{}}
+	sig := NewSignatures(&versioner{v: engine.Version{Engine: "1.5.5", Signature: "daily-1"}})
+	sig.check(t.Context())
+	snap := &config.Snapshot{Settings: config.Defaults()}
+	e.w = New(Deps{Queue: f, Store: f, Records: recordsOf{f}, Pipeline: e.p, Inspector: e.inspector, Engine: e.clamd,
+		Signatures: sig, Config: func() *config.Snapshot { return snap }})
+	e.w.retryDelay = time.Millisecond
+	return e
+}

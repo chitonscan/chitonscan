@@ -1,0 +1,207 @@
+//go:build integration
+
+package worker
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/db/dbtest"
+	"github.com/chitonscan/chitonscan/internal/engine"
+	"github.com/chitonscan/chitonscan/internal/inspect"
+	"github.com/chitonscan/chitonscan/internal/pipeline"
+	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/store"
+)
+
+// eicar is the standard test string; the compose stack's test signature is its MD5.
+const eicar = `X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*`
+
+// valkeyDB is this package's Valkey database: its task server must take only its own tasks (see queue's testValkey).
+const valkeyDB = 15
+
+// testStore is a Store on a bucket of its own at CHITOND_TEST_S3, removed after the test.
+func testStore(t *testing.T) *store.Store {
+	t.Helper()
+	addr := os.Getenv("CHITOND_TEST_S3")
+	if addr == "" {
+		t.Skip("CHITOND_TEST_S3 is not set")
+	}
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	bucket := "worker-" + hex.EncodeToString(b)
+	target, err := config.ParseS3URL(addr + "/" + bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds := filepath.Join(t.TempDir(), "s3.json")
+	if err := os.WriteFile(creds, []byte(`{"accessKey":"chitonscan","secretKey":"chitonscan-test-secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dep := &config.Deployment{S3Target: target}
+	dep.S3.CredentialsFile = creds
+	s, err := store.New(dep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := s3.New(s3.Options{BaseEndpoint: aws.String(addr), Region: "us-east-1", UsePathStyle: true,
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{AccessKeyID: "chitonscan", SecretAccessKey: "chitonscan-test-secret"}, nil
+		})})
+	if _, err := c.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: &bucket}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx := context.Background()
+		out, err := c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket})
+		if err == nil {
+			for _, o := range out.Contents {
+				_, _ = c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bucket, Key: o.Key})
+			}
+		}
+		_, _ = c.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &bucket})
+	})
+	return s
+}
+
+// textInspector names every artefact text; the real inspector runs in its own container.
+type textInspector struct{}
+
+func (textInspector) Detect(context.Context, inspect.DetectInput) (inspect.Detection, error) {
+	return inspect.Detection{Type: "text", Magic: "text"}, nil
+}
+func (textInspector) Versions() map[string]string { return map[string]string{} }
+func (textInspector) Ping(context.Context) error  { return nil }
+
+// noHashes matches nothing.
+type noHashes struct{}
+
+func (noHashes) Engine(int64, pipeline.Hashes) (string, bool, bool) { return "", false, false }
+func (noHashes) Blocklist(int64, string) (string, bool)             { return "", false }
+
+// Uploads, stored and queued as ingress does, end with their result in the row, through the real queue, store,
+// records and clamd.
+func TestUploadsToTheirResult(t *testing.T) {
+	addr, socket := os.Getenv("CHITOND_TEST_VALKEY"), os.Getenv("CHITOND_TEST_CLAMD")
+	if addr == "" || socket == "" {
+		t.Skip("CHITOND_TEST_VALKEY or CHITOND_TEST_CLAMD is not set")
+	}
+	database := dbtest.Migrated(t)
+	objects := testStore(t)
+	vk := redis.NewClient(&redis.Options{Addr: addr, Password: "valkey", DB: valkeyDB})
+	if err := vk.FlushDB(t.Context()).Err(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = vk.FlushDB(context.Background()).Err()
+		_ = vk.Close()
+	})
+	log := slog.New(slog.NewTextHandler(t.Output(), nil))
+	snap := &config.Snapshot{Settings: config.Defaults()}
+	settings := func() config.Settings { return snap.Settings }
+
+	qc := queue.NewClient(vk)
+	eng := engine.New(socket, 2, 150*time.Second)
+	sig := NewSignatures(eng)
+	sig.check(t.Context())
+	if err := sig.Ready(); err != nil {
+		t.Fatal(err)
+	}
+	rows := records.New(dbtest.Open(t, "chitond_worker", database))
+	w := New(Deps{Queue: qc, Store: objects, Records: rows,
+		Pipeline:  pipeline.New(textInspector{}, eng, noHashes{}, settings),
+		Inspector: textInspector{}, Engine: eng, Signatures: sig,
+		Config: func() *config.Snapshot { return snap }, Log: log})
+	srv := queue.NewServer(vk, w.Handlers(), 2, 1, time.Second, log)
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := make(chan error, 1)
+	go func() { stopped <- srv.Run(ctx) }()
+	t.Cleanup(func() {
+		stop()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	})
+
+	ingress := records.New(dbtest.Open(t, "chitond_ingress", database))
+	upload := func(body string) string {
+		t.Helper()
+		ctx := t.Context()
+		id := uuid.NewString()
+		if err := ingress.Insert(ctx, &records.Scan{ID: id, Via: "api", Submitter: "test", ReceivedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		err := qc.Reserve(ctx, queue.Reservation{ScanID: id, Owner: "o", QueueLimit: 100, OwnerShare: 100,
+			Record: queue.Job{Via: "api", Submitter: "test", QueuedUntil: time.Now().Add(time.Hour).Unix()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := objects.Put(ctx, originalKey(id), bytes.NewReader([]byte(body)), 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = qc.SetPhase(ctx, id, queue.PhaseChange{From: queue.PhaseReserved, To: queue.PhaseActive,
+			SHA256: hex.EncodeToString(h.SHA256), SHA1: hex.EncodeToString(h.SHA1), MD5: hex.EncodeToString(h.MD5),
+			Size: h.Size, Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := qc.Enqueue(ctx, queue.Task{Kind: queue.KindPrepare, ScanID: id}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	infected, clean := upload(eicar), upload("an ordinary file\n")
+
+	for id, want := range map[string]string{infected: queue.OutcomeInfected, clean: queue.OutcomeClean} {
+		var row *records.Scan
+		deadline := time.Now().Add(60 * time.Second)
+		for {
+			var err error
+			if row, err = rows.Get(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			// The row is completed first, and the job record last.
+			job, err := qc.Job(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.State == "completed" && job != nil && job.Phase == queue.PhaseDone {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: not completed, state %s", want, row.State)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if row.Outcome == nil || *row.Outcome != want || row.Mode == nil || *row.Mode != pipeline.ModeWhole ||
+			row.DetectedType == nil || *row.DetectedType != "text" || row.SHA256 == nil || row.Size == nil {
+			t.Errorf("%s: row %+v", want, row)
+		}
+		if found := len(row.Findings) > 0; found != (want == queue.OutcomeInfected) {
+			t.Errorf("%s: findings %+v", want, row.Findings)
+		}
+		if _, err := objects.Get(t.Context(), originalKey(id)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s: the artefact is deleted: %v", want, err)
+		}
+		job, err := qc.Job(t.Context(), id)
+		if err != nil || job == nil || job.Phase != queue.PhaseDone || job.Format != "text" || job.Deadline == 0 {
+			t.Errorf("%s: job %+v, %v", want, job, err)
+		}
+	}
+}

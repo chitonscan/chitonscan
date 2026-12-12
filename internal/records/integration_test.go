@@ -147,7 +147,7 @@ func TestLifecycle(t *testing.T) {
 	}
 
 	until := now().Add(24 * time.Hour)
-	err = e.worker.Complete(ctx, sc.ID, Completion{
+	received, err := e.worker.Complete(ctx, sc.ID, Completion{
 		Outcome: "infected", Detail: "found in an archive", Mode: "archive", Coverage: "full",
 		SignatureVersion: "daily-27480", DetectedType: "zip", Size: ptr(int64(48213377)), SHA256: strings.Repeat("ab", 32),
 		Caution: true, CautionReasons: []string{"mismatch"},
@@ -159,6 +159,9 @@ func TestLifecycle(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !received.Equal(sc.ReceivedAt) {
+		t.Errorf("Complete returned received_at %v, want %v", received, sc.ReceivedAt)
 	}
 	got, err = e.ingress.Get(ctx, sc.ID)
 	if err != nil {
@@ -204,7 +207,7 @@ func TestCompleteWithoutCallback(t *testing.T) {
 	sc := admitted(nil, nil, now())
 	must(t, e.ingress.Insert(ctx, sc))
 	must(t, e.ingress.SetResume(ctx, sc.ID, "")) // the empty marker: a scan with no callback
-	must(t, e.worker.Complete(ctx, sc.ID, Completion{Outcome: "clean", Mode: "whole"}))
+	must(t, errOf(e.worker.Complete(ctx, sc.ID, Completion{Outcome: "clean", Mode: "whole"})))
 	got, _ := e.worker.Get(ctx, sc.ID)
 	if got.State != "completed" || got.Resume != nil || str(got.CallbackState) != "none" || got.CallbackUntil != nil {
 		t.Errorf("resume %s, callback_state %s, until %v, want NULL, none, NULL", str(got.Resume), str(got.CallbackState), got.CallbackUntil)
@@ -230,7 +233,7 @@ func TestSizeAndHashAreIndependent(t *testing.T) {
 	} {
 		sc := admitted(nil, nil, now())
 		must(t, e.ingress.Insert(ctx, sc))
-		must(t, e.worker.Complete(ctx, sc.ID, Completion{Outcome: "rejected", Reason: "type", Size: tc.size, SHA256: tc.sha}))
+		must(t, errOf(e.worker.Complete(ctx, sc.ID, Completion{Outcome: "rejected", Reason: "type", Size: tc.size, SHA256: tc.sha})))
 		got, _ := e.worker.Get(ctx, sc.ID)
 		sz := "<nil>"
 		if got.Size != nil {
@@ -256,9 +259,9 @@ func TestRepeats(t *testing.T) {
 		{"SetResume", func() error { return e.ingress.SetResume(ctx, sc.ID, "https://example.test/cb") }},
 		{"SetRunning", func() error { return e.worker.SetRunning(ctx, sc.ID) }},
 		{"Complete", func() error {
-			return e.worker.Complete(ctx, sc.ID, Completion{Outcome: "infected", Findings: []Finding{
+			return errOf(e.worker.Complete(ctx, sc.ID, Completion{Outcome: "infected", Findings: []Finding{
 				{Signature: "A", Kind: "malware", Severity: "critical"}, {Signature: "B", Kind: "pua", Severity: "medium"}},
-				CallbackPending: true, CallbackUntil: &until})
+				CallbackPending: true, CallbackUntil: &until}))
 		}},
 		{"SetPlacement", func() error {
 			return e.worker.SetPlacement(ctx, sc.ID, Placement{State: "held", Reason: "infected", HeldUntil: &until})
@@ -284,7 +287,9 @@ func TestRepeats(t *testing.T) {
 
 	// A step that comes after the row has moved on changes nothing.
 	must(t, e.worker.SetRunning(ctx, sc.ID))
-	must(t, e.worker.Complete(ctx, sc.ID, Completion{Outcome: "clean"}))
+	if again, err := e.worker.Complete(ctx, sc.ID, Completion{Outcome: "clean"}); err != nil || !again.IsZero() {
+		t.Errorf("Complete of a completed row: %v, %v; want the zero time, so it is not counted twice", again, err)
+	}
 	must(t, e.ingress.SetResume(ctx, sc.ID, "https://elsewhere.test"))
 	if after, _ := e.worker.Get(ctx, sc.ID); !reflect.DeepEqual(got, after) {
 		t.Errorf("steps after completion changed the row:\n before %+v\n after  %+v", got, after)
@@ -305,7 +310,7 @@ func TestMissingRow(t *testing.T) {
 	for name, err := range map[string]error{
 		"SetResume":    e.ingress.SetResume(ctx, id, "x"),
 		"SetRunning":   e.worker.SetRunning(ctx, id),
-		"Complete":     e.worker.Complete(ctx, id, Completion{Outcome: "clean"}),
+		"Complete":     errOf(e.worker.Complete(ctx, id, Completion{Outcome: "clean"})),
 		"SetPlacement": e.worker.SetPlacement(ctx, id, Placement{State: "done"}),
 		"SetCallback":  e.worker.SetCallback(ctx, id, "delivered", nil),
 		"Event":        e.worker.Event(ctx, id, "x", nil),
@@ -359,7 +364,7 @@ func TestGrants(t *testing.T) {
 	must(t, e.worker.Event(ctx, sc.ID, "x", nil))
 	_, err = e.worker.Unfinished(ctx, now().Add(time.Hour))
 	must(t, err)
-	must(t, e.worker.Complete(ctx, sc.ID, Completion{Outcome: "clean"}))
+	must(t, errOf(e.worker.Complete(ctx, sc.ID, Completion{Outcome: "clean"})))
 	_, err = e.worker.Retain(ctx, now().Add(-time.Hour))
 	must(t, err)
 	// The web role reads findings and events of scans and may update the row; ingress and web may not complete.
@@ -367,10 +372,10 @@ func TestGrants(t *testing.T) {
 	must(t, e.ingress.Insert(ctx, other))
 	for name, err := range map[string]error{
 		"ingress SetRunning": e.ingress.SetRunning(ctx, other.ID),
-		"ingress Complete":   e.ingress.Complete(ctx, other.ID, Completion{Outcome: "clean"}),
+		"ingress Complete":   errOf(e.ingress.Complete(ctx, other.ID, Completion{Outcome: "clean"})),
 		"ingress Event":      e.ingress.Event(ctx, other.ID, "x", nil),
 		"web Insert":         e.web.Insert(ctx, admitted(nil, nil, now())),
-		"web Complete":       e.web.Complete(ctx, other.ID, Completion{Outcome: "clean"}),
+		"web Complete":       errOf(e.web.Complete(ctx, other.ID, Completion{Outcome: "clean"})),
 	} {
 		var pg *pgconn.PgError
 		if !errors.As(err, &pg) || pg.Code != "42501" {
@@ -390,7 +395,7 @@ func TestList(t *testing.T) {
 		sc := admitted(user, group, base.Add(time.Duration(i)*time.Second))
 		must(t, e.ingress.Insert(ctx, sc))
 		if outcome != "" {
-			must(t, e.worker.Complete(ctx, sc.ID, Completion{Outcome: outcome}))
+			must(t, errOf(e.worker.Complete(ctx, sc.ID, Completion{Outcome: outcome})))
 		}
 		return sc
 	}
@@ -495,7 +500,7 @@ func TestUnfinished(t *testing.T) {
 		must(t, e.ingress.Insert(ctx, s))
 	}
 	must(t, e.worker.SetRunning(ctx, running.ID))
-	must(t, e.worker.Complete(ctx, done.ID, Completion{Outcome: "clean"}))
+	must(t, errOf(e.worker.Complete(ctx, done.ID, Completion{Outcome: "clean"})))
 	got, err := e.worker.Unfinished(ctx, now().Add(-time.Minute))
 	must(t, err)
 	if len(got) != 2 || got[0].ID != received.ID || got[1].ID != running.ID || got[0].Findings != nil {
@@ -580,7 +585,7 @@ func TestUnavailable(t *testing.T) {
 	defer pool.Close()
 	s := New(pool)
 	for name, err := range map[string]error{
-		"Complete":   s.Complete(t.Context(), newID(), Completion{Outcome: "clean"}),
+		"Complete":   errOf(s.Complete(t.Context(), newID(), Completion{Outcome: "clean"})),
 		"SetRunning": s.SetRunning(t.Context(), newID()),
 		"Event":      s.Event(t.Context(), newID(), "x", nil),
 		"Insert":     s.Insert(t.Context(), admitted(nil, nil, now())),
@@ -593,6 +598,9 @@ func TestUnavailable(t *testing.T) {
 		t.Errorf("Get with the database down: %v", err)
 	}
 }
+
+// errOf is the error of Complete, for the tests that do not need the time it returns.
+func errOf(_ time.Time, err error) error { return err }
 
 func must(t *testing.T, err error) {
 	t.Helper()

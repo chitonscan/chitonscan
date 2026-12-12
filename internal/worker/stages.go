@@ -1,0 +1,229 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/chitonscan/chitonscan/internal/obs"
+	"github.com/chitonscan/chitonscan/internal/pipeline"
+	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/records"
+)
+
+// The keys under which partDone keeps what a step found that is not a numbered part.
+const (
+	keyPrepare = "prepare"
+	keyWhole   = "whole"
+	keyWalk    = "walk"
+)
+
+// Prepare runs the checks before the scan. A prepare taken after queuedUntil, before its work started, ends the scan
+// queue_timeout. The first take sets the deadline. A decision ends with finish queued; otherwise the scan moves to
+// stage scan, its row to running, and scan is queued.
+func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
+	now := w.now()
+	if job.Deadline == 0 {
+		if job.QueuedUntil > 0 && now.Unix() > job.QueuedUntil {
+			return w.decide(ctx, job.ID, queue.OutcomeFailed, queue.ReasonQueueTimeout)
+		}
+		deadline := now.Add(time.Duration(w.Config().Settings.ScanTimeout)).Unix()
+		if done, err := w.set(ctx, job.ID, queue.Job{Deadline: deadline}); done || err != nil {
+			return err
+		}
+	}
+
+	a, err := w.artefact(ctx, job, false)
+	if err != nil {
+		return err
+	}
+	prepared, err := w.Pipeline.Prepare(ctx, a)
+	if err != nil {
+		return w.fromPipeline(ctx, err, w.Inspector)
+	}
+	countHashMatches(prepared.Found)
+	found, err := prepared.Found.Queue()
+	if err != nil {
+		return err
+	}
+	// partDone decides an infected scan itself, and queues finish.
+	if err := w.Queue.PartDone(ctx, job.ID, keyPrepare, found, false); err != nil {
+		return w.fromQueue(ctx, err)
+	}
+	if prepared.Decided {
+		if prepared.Found.Infected {
+			return nil
+		}
+		return w.decide(ctx, job.ID, queue.OutcomeRejected, prepared.Found.Reason)
+	}
+
+	if done, err := w.set(ctx, job.ID, queue.Job{Stage: queue.StageScan, Task: queue.KindScan, Format: prepared.Type}); done || err != nil {
+		return err
+	}
+	if err := w.Records.SetRunning(ctx, job.ID); err != nil {
+		return w.fromDB(ctx, err)
+	}
+	return w.enqueue(ctx, queue.Task{Kind: queue.KindScan, ScanID: job.ID})
+}
+
+// Scan scans the artefact. A whole scan's result is its single part, which decides the scan; a chunked or walked scan
+// emits its parts through emit, and ends with the end of the walk.
+func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part) error) error {
+	if err := w.Signatures.Ready(); err != nil {
+		return w.notYet(ctx, err)
+	}
+	a, err := w.artefact(ctx, job, true)
+	if err != nil {
+		return err
+	}
+	r, err := w.Pipeline.Scan(ctx, a, emit)
+	if err != nil {
+		return w.fromPipeline(ctx, err, clamd{w})
+	}
+	if r != nil {
+		q, err := r.Queue()
+		if err != nil {
+			return err
+		}
+		return w.fromQueue(ctx, w.Queue.PartDone(ctx, job.ID, keyWhole, q, true))
+	}
+	if err := w.Queue.PartDone(ctx, job.ID, keyWalk, queue.PartResult{}, true); err != nil {
+		return w.fromQueue(ctx, err)
+	}
+	_, err = w.set(ctx, job.ID, queue.Job{Stage: queue.StageParts})
+	return err
+}
+
+// Part scans one part; the queue keeps its result.
+func (w *Worker) Part(ctx context.Context, job *queue.Job, p queue.Part) (queue.PartResult, error) {
+	if err := w.Signatures.Ready(); err != nil {
+		return queue.PartResult{}, w.notYet(ctx, err)
+	}
+	a, err := w.artefact(ctx, job, true)
+	if err != nil {
+		return queue.PartResult{}, err
+	}
+	r, err := w.Pipeline.Part(ctx, a, p)
+	if err != nil {
+		return queue.PartResult{}, w.fromPipeline(ctx, err, clamd{w})
+	}
+	return r.Queue()
+}
+
+// Finish builds the decided scan's result from what partDone kept, writes it to the scan's row, announces it, deletes
+// the artefact and completes the job record, last.
+func (w *Worker) Finish(ctx context.Context, job *queue.Job) error {
+	parts, err := w.Queue.PartResults(ctx, job.ID)
+	if err != nil {
+		return w.fromQueue(ctx, err)
+	}
+	res, err := w.Pipeline.Result(ctx, job, parts)
+	if err != nil {
+		return err
+	}
+	findings := make([]records.Finding, len(res.Findings))
+	for i, f := range res.Findings {
+		findings[i] = records.Finding{Signature: f.Signature, Kind: f.Kind, Severity: f.Severity, Location: f.Location}
+	}
+	c := records.Completion{
+		Outcome: res.Outcome, Reason: res.Reason, Detail: res.Detail, Mode: res.Mode, Coverage: res.Coverage,
+		SignatureVersion: res.SignatureVersion, DetectedType: res.DetectedType, Caution: res.Caution,
+		CautionReasons: res.CautionReasons, Findings: findings,
+	}
+	setArtefact(&c, job)
+	return w.complete(ctx, job, c)
+}
+
+// FinishGaveUp completes a scan whose finish was given up, with the outcome already decided, or failed with
+// finish_failed if there is none, in a minimal result without findings.
+func (w *Worker) FinishGaveUp(ctx context.Context, job *queue.Job) error {
+	if job.Outcome == "" {
+		job.Outcome, job.Reason = queue.OutcomeFailed, queue.ReasonFinishFailed
+		err := w.Queue.Decide(ctx, job.ID, job.Outcome, job.Reason)
+		if errors.Is(err, queue.ErrAlreadyDecided) {
+			return err // decided meanwhile: the next attempt completes it with that outcome
+		}
+		if err != nil {
+			return w.fromQueue(ctx, err)
+		}
+	}
+	c := records.Completion{Outcome: job.Outcome, Reason: job.Reason, DetectedType: job.Format}
+	setArtefact(&c, job)
+	return w.complete(ctx, job, c)
+}
+
+// setArtefact sets what is known of the artefact: its size and hash once it was stored.
+func setArtefact(c *records.Completion, job *queue.Job) {
+	if job.SHA256 != "" {
+		size := job.Size
+		c.Size, c.SHA256 = &size, job.SHA256
+	}
+}
+
+// complete is finish's work after the result: the row, then fin:, then the artefact, then the job record. Each step is
+// safe to repeat. Without a storage location there is nothing to place, and M1 has no callbacks.
+func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Completion) error {
+	received, err := w.Records.Complete(ctx, job.ID, c)
+	if err != nil {
+		return w.fromDB(ctx, err)
+	}
+	if !received.IsZero() { // the row was completed now, not by an earlier attempt
+		countCompleted(job.Via, c, w.now().Sub(received))
+	}
+	if err := w.Queue.Finished(ctx, job.ID); err != nil {
+		return w.fromQueue(ctx, err)
+	}
+	if err := w.Store.DeleteScan(ctx, job.ID, false); err != nil {
+		return w.fromStore(ctx, err)
+	}
+	return w.fromQueue(ctx, w.Queue.Complete(ctx, job.ID))
+}
+
+// decide decides the scan and queues finish; a scan already decided only has finish made sure of.
+func (w *Worker) decide(ctx context.Context, scanID, outcome, reason string) error {
+	if err := w.Queue.Decide(ctx, scanID, outcome, reason); err != nil && !errors.Is(err, queue.ErrAlreadyDecided) {
+		return w.fromQueue(ctx, err)
+	}
+	return w.enqueue(ctx, queue.Task{Kind: queue.KindFinish, ScanID: scanID})
+}
+
+// set writes fields of an active, undecided scan's record. done is true when the scan was decided meanwhile, and
+// finish has been made sure of.
+func (w *Worker) set(ctx context.Context, scanID string, fields queue.Job) (done bool, err error) {
+	err = w.Queue.SetPhase(ctx, scanID, queue.PhaseChange{From: queue.PhaseActive, To: queue.PhaseActive, Set: fields})
+	if errors.Is(err, queue.ErrAlreadyDecided) {
+		return true, w.enqueue(ctx, queue.Task{Kind: queue.KindFinish, ScanID: scanID})
+	}
+	if err != nil {
+		return false, w.fromQueue(ctx, err)
+	}
+	return false, nil
+}
+
+func (w *Worker) enqueue(ctx context.Context, t queue.Task) error {
+	return w.fromQueue(ctx, w.Queue.Enqueue(ctx, t))
+}
+
+// countHashMatches counts the whole-file hash matches the checks found, by source.
+func countHashMatches(r pipeline.PartResult) {
+	for _, f := range r.Detail.Findings {
+		switch {
+		case f.Kind == pipeline.KindPolicy:
+		case strings.HasPrefix(f.Signature, "Blocklist."):
+			obs.HashMatches.WithLabelValues("blocklist").Inc()
+		default:
+			obs.HashMatches.WithLabelValues("engine").Inc()
+		}
+	}
+}
+
+// countCompleted counts a completed scan.
+func countCompleted(via string, c records.Completion, took time.Duration) {
+	obs.ScansCompleted.WithLabelValues(via, c.Outcome).Inc()
+	obs.ScanOutcomes.WithLabelValues(c.Outcome, c.Reason).Inc()
+	obs.ScanDuration.WithLabelValues(via, c.Mode).Observe(took.Seconds())
+	for _, r := range c.CautionReasons {
+		obs.CautionFlags.WithLabelValues(r).Inc()
+	}
+}

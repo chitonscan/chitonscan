@@ -2,6 +2,8 @@ package queue
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"testing"
@@ -96,5 +98,35 @@ func TestHookUnreachable(t *testing.T) {
 	_ = c.Ping(ctx).Err()
 	if v := testutil.ToFloat64(up); v != 1 {
 		t.Errorf("dependency_up after a cancelled call = %v, want unchanged 1", v)
+	}
+}
+
+func TestUnavailable(t *testing.T) {
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close()
+	c := newValkey(&redis.Options{Addr: addr, MaxRetries: -1})
+	defer func() { _ = c.Close() }()
+	refused := c.Ping(t.Context()).Err()
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"refused", fmt.Errorf("queue: read job: %w", refused), true},
+		{"pool timeout", fmt.Errorf("queue: read job: %w", redis.ErrPoolTimeout), true},
+		{"answered", redis.Nil, false},
+		{"script", ErrAlreadyDecided, false},
+		{"cancelled", context.Canceled, false},
+		{"other", errors.New("x"), false},
+		{"nil", nil, false},
+	} {
+		if got := Unavailable(tc.err); got != tc.want {
+			t.Errorf("%s (%v): %v, want %v", tc.name, tc.err, got, tc.want)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/redis/go-redis/v9"
 
@@ -95,4 +96,18 @@ func (observeHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.Pro
 		obs.Observe("valkey", err)
 		return err
 	}
+}
+
+// Unavailable reports an error that means Valkey could not be reached: a network-level failure, or no connection free
+// in the pool within its timeout. A handler that gets one from a queue call waits, then returns ErrNotYet. An error
+// Valkey answered, and the caller's own cancellation, are not.
+func Unavailable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var op *net.OpError
+	var dns *net.DNSError
+	var ne net.Error
+	return errors.Is(err, redis.ErrPoolTimeout) || errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &op) ||
+		errors.As(err, &dns) || errors.As(err, &ne) && ne.Timeout()
 }

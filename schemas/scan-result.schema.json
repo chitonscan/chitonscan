@@ -82,6 +82,7 @@
         "engine_limit",
         "fetch_failed",
         "part_failed",
+        "finish_failed",
         "timeout",
         "queue_timeout",
         "expired",
