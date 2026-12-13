@@ -29,8 +29,8 @@ const (
 	Listen = ":8080"
 	// InspectTimeout is how long an inspector call making no progress may take.
 	InspectTimeout = 5 * time.Minute
-	// ClamdMaxScanTime is clamd's MaxScanTime, written into its configuration.
-	ClamdMaxScanTime = 2 * time.Minute
+	// ClamdReplyMargin is how much longer than scan.engine_timeout, clamd's MaxScanTime, the worker waits for a reply.
+	ClamdReplyMargin = 30 * time.Second
 )
 
 // The sockets and directories of a worker pod.

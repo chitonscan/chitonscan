@@ -18,7 +18,7 @@ var table = []struct{ key, value string }{
 	{"scan.max_total_bytes", `"4G"`},
 	{"scan.embedded_max_bytes", `"128M"`},
 	{"scan.max_file_bytes", `"2047M"`},
-	{"scan.chunk_size", `"1G"`}, {"scan.chunk_overlap", `"16M"`},
+	{"scan.chunk_size", `"1G"`}, {"scan.chunk_overlap", `"16M"`}, {"scan.engine_timeout", `"5m"`},
 	{"scan.pua", `false`}, {"scan.pua_categories", `null`},
 	{"scan.exec_max_bytes", `"2G"`}, {"scan.exec_policy", `"allow"`},
 	{"scan.timeout", `"2h"`}, {"scan.password_wait", `"15m"`},

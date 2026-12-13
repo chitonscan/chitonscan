@@ -69,14 +69,17 @@ func workerRole(s shared, configDir string) (role, error) {
 	if err := s.config.Pin(values); err != nil {
 		return role{}, err
 	}
+	ceiling, err := engineCeiling(values)
+	if err != nil {
+		return role{}, err
+	}
 	st, err := store.New(s.dep)
 	if err != nil {
 		return role{}, err
 	}
 	settings := func() config.Settings { return s.config.Current().Settings }
 
-	eng := engine.New(config.ClamdSocket, s.dep.Worker.Slots,
-		config.ClamdMaxScanTime+30*time.Second)
+	eng := engine.New(config.ClamdSocket, s.dep.Worker.Slots, ceiling)
 	inspector := inspect.NewClient(config.InspectorSocket, config.InspectTimeout)
 	hashes := worker.NewHashSets(config.ClamdDBDir, func() bool { return settings().ScanPUA })
 	signatures := worker.NewSignatures(eng)
