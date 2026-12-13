@@ -222,10 +222,19 @@ func TestModelProcessIsReplacedAfterAFailure(t *testing.T) {
 
 func TestSearchFailures(t *testing.T) {
 	i := fakes(t, time.Minute)
-	for _, what := range []string{"crash", "nolog", "link"} {
+	for what, says := range map[string]string{
+		"crash":   "exit status 3",
+		"silent":  "left no result",
+		"bracket": "the search's result: invalid character",
+		"cut":     "the search's result: unexpected end of JSON input",
+		"link":    "not a regular file",
+		"unread":  "read 0 of the artefact's 6 bytes",
+		"short":   "read 4 of the artefact's 5 bytes",
+		"nosize":  "holds no analysis",
+	} {
 		t.Run(what, func(t *testing.T) {
-			if _, err := detect(t.Context(), i, what); err == nil {
-				t.Error("no error")
+			if _, err := detect(t.Context(), i, what); err == nil || !strings.Contains(err.Error(), says) {
+				t.Errorf("error %v, want one saying %q", err, says)
 			}
 			scratchEmpty(t, i.work)
 		})

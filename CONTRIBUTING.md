@@ -24,7 +24,7 @@ docker compose -f deploy/compose/compose.yaml down -v
 The environment variables the integration tests read are listed in `.github/workflows/ci.yml`. A test whose service is
 not configured is skipped.
 
-The inspector's tool tests need binwalk and magika-pipe, so they run inside the inspector image, as its pod runs it:
+The inspector's tool tests need binwalk-pipe and magika-pipe, so they run inside the inspector image, as its pod runs it:
 
 ```sh
 docker build -t chitonscan-inspector deploy/inspector
