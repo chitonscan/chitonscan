@@ -30,10 +30,12 @@ type localUser struct {
 // SignInLocal checks a username and password and makes a session. The source address and the username are
 // throttled; an unknown name is checked against a fixed hash so that it takes as long as a wrong password.
 func (s *Service) SignInLocal(ctx context.Context, username, password, source string) (Session, error) {
-	if err := s.allowed(ctx, source); err != nil {
+	try := &attempt{s: s}
+	defer try.end(ctx)
+	if err := try.fromSource(ctx, source); err != nil {
 		return Session{}, err
 	}
-	delay, err := s.userDelay(ctx, username)
+	delay, err := try.forUser(ctx, username)
 	if err != nil {
 		return Session{}, err
 	}
@@ -56,7 +58,7 @@ func (s *Service) SignInLocal(ctx context.Context, username, password, source st
 		return Session{}, err
 	}
 	if !eligible || !match {
-		if err := s.failed(ctx, source, username); err != nil {
+		if err := try.fail(ctx, username); err != nil {
 			return Session{}, err
 		}
 		if err := s.wait(ctx, delay); err != nil {
@@ -76,7 +78,13 @@ func (s *Service) SignInLocal(ctx context.Context, username, password, source st
 	if err != nil {
 		return Session{}, err
 	}
-	return Session{Cookie: cookie, ExpiresAt: expires, MFAPending: pending, Enrol: enrol, PasswordChange: u.passwordChange}, nil
+	return Session{
+		Cookie:         cookie,
+		ExpiresAt:      expires,
+		MFAPending:     pending,
+		Enrol:          enrol,
+		PasswordChange: u.passwordChange,
+	}, nil
 }
 
 func (s *Service) newSession(ctx context.Context, userID string, mfaDone bool) (string, time.Time, error) {
@@ -105,7 +113,9 @@ func (s *Service) SignOut(ctx context.Context, cookie string) error {
 // VerifyMFA checks a six-digit code or a recovery code for the session's user and, if it is right, finishes the
 // session's second factor. A wrong code counts as a failed attempt for the source and the username.
 func (s *Service) VerifyMFA(ctx context.Context, cookie, code, source string) error {
-	if err := s.allowed(ctx, source); err != nil {
+	try := &attempt{s: s}
+	defer try.end(ctx)
+	if err := try.fromSource(ctx, source); err != nil {
 		return err
 	}
 	now := s.now()
@@ -125,7 +135,7 @@ func (s *Service) VerifyMFA(ctx context.Context, cookie, code, source string) er
 	case mfaDone:
 		return nil
 	}
-	delay, err := s.userDelay(ctx, username)
+	delay, err := try.forUser(ctx, username)
 	if err != nil {
 		return err
 	}
@@ -147,7 +157,7 @@ func (s *Service) VerifyMFA(ctx context.Context, cookie, code, source string) er
 		}
 	}
 	if !ok {
-		if err := s.failed(ctx, source, username); err != nil {
+		if err := try.fail(ctx, username); err != nil {
 			return err
 		}
 		if err := s.wait(ctx, delay); err != nil {
@@ -174,18 +184,30 @@ func (s *Service) useRecovery(ctx context.Context, userID, code string) (bool, e
 	return tag.RowsAffected() == 1, nil
 }
 
-// SetPassword changes a local user's password, given the old one. It clears password_change_required.
-func (s *Service) SetPassword(ctx context.Context, userID, old, newPassword string) error {
+// SetPassword changes a local user's password, given the old one. It clears password_change_required. The source
+// address and the username are throttled as at sign-in, so that a session does not allow the old password to be
+// guessed.
+func (s *Service) SetPassword(ctx context.Context, userID, old, newPassword, source string) error {
+	try := &attempt{s: s}
+	defer try.end(ctx)
+	if err := try.fromSource(ctx, source); err != nil {
+		return err
+	}
 	var username string
 	var hash *string
 	var disabled bool
-	err := s.pool.QueryRow(ctx, `SELECT username, password_hash, disabled_at IS NOT NULL FROM users WHERE id = $1`, userID).
+	err := s.pool.QueryRow(ctx, `SELECT username, password_hash, disabled_at IS NOT NULL
+		FROM users WHERE id = $1`, userID).
 		Scan(&username, &hash, &disabled)
 	switch {
 	case pgNoRows(err):
 		return ErrInvalidCredentials
 	case err != nil:
 		return unavailable(err)
+	}
+	delay, err := try.forUser(ctx, username)
+	if err != nil {
+		return err
 	}
 	stored := dummy()
 	if hash != nil && !disabled {
@@ -196,10 +218,16 @@ func (s *Service) SetPassword(ctx context.Context, userID, old, newPassword stri
 		return err
 	}
 	if !match || hash == nil || disabled {
-		if err := s.failed(ctx, "", username); err != nil {
+		if err := try.fail(ctx, username); err != nil {
+			return err
+		}
+		if err := s.wait(ctx, delay); err != nil {
 			return err
 		}
 		return ErrInvalidCredentials
+	}
+	if err := s.wait(ctx, delay); err != nil {
+		return err
 	}
 	if err := checkPassword(newPassword); err != nil {
 		return err
@@ -274,7 +302,7 @@ func (s *Service) ConfirmTOTP(ctx context.Context, userID, cookie, code string) 
 		}
 	}
 	if !matched {
-		if err := s.failed(ctx, "", username); err != nil {
+		if err := s.failed(ctx, username); err != nil {
 			return nil, err
 		}
 		return nil, ErrInvalidCredentials

@@ -45,7 +45,13 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 
 // SetResume records the scan's callback URL, or the empty marker for a scan with none.
 func (s *Store) SetResume(ctx context.Context, id, callbackURL string) error {
-	return s.update(ctx, id, "SetResume", "UPDATE scans SET resume = $2 WHERE id = $1 AND state <> 'completed'", callbackURL)
+	return s.update(
+		ctx,
+		id,
+		"SetResume",
+		"UPDATE scans SET resume = $2 WHERE id = $1 AND state <> 'completed'",
+		callbackURL,
+	)
 }
 
 // SetRunning moves a received scan to running.

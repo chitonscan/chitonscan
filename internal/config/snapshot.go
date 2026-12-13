@@ -163,7 +163,10 @@ func rules(s *Snapshot, dep *Deployment) []Violation {
 	}
 	st := s.Settings
 	if dep.OIDC.Issuer == "" && !st.AuthLocalAccounts {
-		add("sign_in_available", "oidc.issuer is not set in the deployment and auth.local_accounts is off: no one can sign in")
+		add(
+			"sign_in_available",
+			"oidc.issuer is not set in the deployment and auth.local_accounts is off: no one can sign in",
+		)
 	}
 	if st.AuthSessionIdle > st.AuthSessionTTL {
 		add("session_idle", "auth.session_idle is longer than auth.session_ttl")
@@ -178,7 +181,10 @@ func rules(s *Snapshot, dep *Deployment) []Violation {
 		add("sync_max", "api.sync_max is larger than scan.max_total_bytes")
 	}
 	if st.ScanChunkOverlap >= st.ScanChunkSize || st.ScanChunkSize > st.ScanMaxFileBytes-st.ScanChunkOverlap {
-		add("chunking", "scan.chunk_overlap must be less than scan.chunk_size, and the two together at most scan.max_file_bytes")
+		add(
+			"chunking",
+			"scan.chunk_overlap must be less than scan.chunk_size, and the two together at most scan.max_file_bytes",
+		)
 	}
 	if !slices.Contains([]string{ExecAllow, ExecFlag, ExecReject}, st.ScanExecPolicy) {
 		add("exec_policy", "scan.exec_policy must be allow, flag or reject")
@@ -224,7 +230,13 @@ func rules(s *Snapshot, dep *Deployment) []Violation {
 		if op := loc.OutcomePaths; op != nil {
 			for _, p := range []struct{ field, path string }{{"clean", op.Clean}, {"pua", op.PUA}, {"infected", op.Infected}} {
 				if !validPath(p.path) {
-					add("location_type", "storage location %s: outcome_paths.%s must be a relative path with no empty or .. segment, no control characters, at most 255 characters a segment and 1024 in all", name, p.field)
+					add(
+						"location_type",
+						"storage location %s: outcome_paths.%s must be a relative path with no empty or .. segment, "+
+							"no control characters, at most 255 characters a segment and 1024 in all",
+						name,
+						p.field,
+					)
 				}
 			}
 		}
@@ -234,7 +246,12 @@ func rules(s *Snapshot, dep *Deployment) []Violation {
 					continue
 				}
 				if t, ok := s.Locations[target.name]; !ok || !t.Deliver {
-					add("location_targets", "storage location %s: %s names a location that does not exist or does not have deliver", name, target.field)
+					add(
+						"location_targets",
+						"storage location %s: %s names a location that does not exist or does not have deliver",
+						name,
+						target.field,
+					)
 				}
 			}
 		}

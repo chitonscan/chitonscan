@@ -61,7 +61,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "inspect" {
 		return inspectCommand(args[1:], stdin, stdout, stderr)
 	}
-	e := env{role: config.Role(os.Getenv("CHITOND_ROLE")), path: os.Getenv("CHITOND_CONFIG"), stdout: stdout, stderr: stderr}
+	e := env{
+		role:   config.Role(os.Getenv("CHITOND_ROLE")),
+		path:   os.Getenv("CHITOND_CONFIG"),
+		stdout: stdout,
+		stderr: stderr,
+	}
 	if e.path == "" {
 		e.path = defaultConfig
 	}
@@ -97,7 +102,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 // parse reads a command's flags, which may come before or after its arguments, and checks that it was given want
-// arguments, which it returns. synopsis is the command as its usage line shows it. A mistake is flag.ErrHelp, with the usage printed.
+// arguments, which it returns. synopsis is the command as its usage line shows it. A mistake is flag.ErrHelp, with the
+// usage printed.
 func (e env) parse(fs *flag.FlagSet, args []string, synopsis string, want int) ([]string, error) {
 	fs.SetOutput(e.stderr)
 	fs.Usage = func() {

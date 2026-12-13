@@ -709,6 +709,223 @@ func TestThrottling(t *testing.T) {
 	}
 }
 
+// Requests that arrive together cannot all pass the check: a source still gets only its five.
+func TestThrottlingConcurrent(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	name := uniq("alice")
+	e.user(t, name)
+
+	together := func(n int, f func() error) []error {
+		t.Helper()
+		start := make(chan struct{})
+		errs := make([]error, n)
+		var wg sync.WaitGroup
+		for i := range n {
+			wg.Go(func() {
+				<-start
+				errs[i] = f()
+			})
+		}
+		close(start)
+		wg.Wait()
+		return errs
+	}
+	count := func(errs []error, want error) (n int) {
+		for _, err := range errs {
+			if errors.Is(err, want) {
+				n++
+			}
+		}
+		return n
+	}
+	stored := func(key string) string {
+		t.Helper()
+		v, err := e.vk.Get(ctx, key).Result()
+		if errors.Is(err, redis.Nil) {
+			return ""
+		}
+		must(t, err)
+		return v
+	}
+
+	src := uniq("src")
+	before := hashed.Load()
+	errs := together(40, func() error {
+		_, err := e.web.SignInLocal(ctx, uniq("who"), "wrong password", src)
+		return err
+	})
+	if got, refused := count(errs, ErrInvalidCredentials), count(errs, ErrThrottled); got != sourceLimit || refused != 35 {
+		t.Errorf("%d attempts evaluated and %d refused, want %d and 35: %v", got, refused, sourceLimit, errs)
+	}
+	if n := hashed.Load() - before; n != sourceLimit {
+		t.Errorf("%d passwords hashed", n)
+	}
+	// What was refused is not counted.
+	if got := stored(srcKey(src)); got != "5" {
+		t.Errorf("source count %q", got)
+	}
+
+	// Attempts on one name each see those before them, so each is delayed longer.
+	e.slept()
+	ghost := uniq("ghost")
+	together(8, func() error {
+		_, err := e.web.SignInLocal(ctx, ghost, "wrong password", uniq("src"))
+		return err
+	})
+	got := e.slept()
+	slices.Sort(got)
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
+		30 * time.Second, 30 * time.Second}
+	if !slices.Equal(got, want) {
+		t.Errorf("delays %v, want %v", got, want)
+	}
+
+	// An attempt that does not fail is taken back, so a source may sign in as often as it likes.
+	src = uniq("src")
+	for range 2 * sourceLimit {
+		if _, err := e.web.SignInLocal(ctx, name, goodPassword, src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s, u := stored(srcKey(src)), stored(userKey(name)); s != "0" || u != "0" {
+		t.Errorf("counts after good sign-ins: source %q, user %q", s, u)
+	}
+	if ttl := e.vk.TTL(ctx, srcKey(src)).Val(); ttl <= 0 || ttl > window {
+		t.Errorf("source count expires in %v", ttl)
+	}
+	// A count that has expired meanwhile is not made anew.
+	gone := srcKey(uniq("src"))
+	must(t, takeBack.Run(ctx, e.vk, []string{gone}).Err())
+	if n := e.vk.Exists(ctx, gone).Val(); n != 0 {
+		t.Error("taking back made a count")
+	}
+
+	// One that could not be judged is taken back too.
+	pool, err := pgxpool.New(ctx, "postgres://chitond_web:x@127.0.0.1:1/none?sslmode=disable&connect_timeout=2")
+	must(t, err)
+	defer pool.Close()
+	down := New(Deps{Pool: pool, Valkey: e.vk, Crypt: e.crypt, Role: config.RoleWeb,
+		Config: func() *config.Snapshot { return e.snap }})
+	src = uniq("src")
+	if _, err := down.SignInLocal(ctx, name, goodPassword, src); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	if got := stored(srcKey(src)); got != "0" {
+		t.Errorf("source count with the database down %q", got)
+	}
+
+	// Codes are limited in the same way, for a user with a second factor.
+	secret, err := e.crypt.Encrypt(make([]byte, 20))
+	must(t, err)
+	e.sql(t, fmt.Sprintf("UPDATE users SET totp_secret = '\\x%x' WHERE username = '%s'", secret, name))
+	s, err := e.web.SignInLocal(ctx, name, goodPassword, uniq("src"))
+	must(t, err)
+	src = uniq("src")
+	errs = together(40, func() error { return e.web.VerifyMFA(ctx, s.Cookie, "not a code", src) })
+	if got, refused := count(errs, ErrInvalidCredentials), count(errs, ErrThrottled); got != sourceLimit || refused != 35 {
+		t.Errorf("codes: %d evaluated and %d refused: %v", got, refused, errs)
+	}
+}
+
+// Guessing the old password with a held session is limited as signing in is.
+func TestThrottlingSetPassword(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	name := uniq("alice")
+	id := e.user(t, name)
+	const next = "a brand new password"
+
+	src := uniq("src")
+	before := hashed.Load()
+	errs := make([]error, 40)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { errs[i] = e.web.SetPassword(ctx, id, "wrong old password", next, src) })
+	}
+	wg.Wait()
+	evaluated := 0
+	for _, err := range errs {
+		switch {
+		case errors.Is(err, ErrInvalidCredentials):
+			evaluated++
+		case !errors.Is(err, ErrThrottled):
+			t.Fatal(err)
+		}
+	}
+	if n := hashed.Load() - before; evaluated != sourceLimit || n != sourceLimit {
+		t.Errorf("%d attempts evaluated and %d passwords hashed, want %d", evaluated, n, sourceLimit)
+	}
+	// Each was delayed by those before it.
+	got := e.slept()
+	slices.Sort(got)
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
+	if !slices.Equal(got, want) {
+		t.Errorf("delays %v, want %v", got, want)
+	}
+	// The source is refused even with the right password; elsewhere it works, after the delay, and is not counted.
+	if err := e.web.SetPassword(ctx, id, goodPassword, next, src); !errors.Is(err, ErrThrottled) {
+		t.Errorf("after five wrong: %v", err)
+	}
+	elsewhere := uniq("src")
+	must(t, e.web.SetPassword(ctx, id, goodPassword, next, elsewhere))
+	if got := e.slept(); !slices.Equal(got, []time.Duration{16 * time.Second}) {
+		t.Errorf("delay of the right password: %v", got)
+	}
+	for key, n := range map[string]string{srcKey(elsewhere): "0", userKey(name): "5"} {
+		if v := e.vk.Get(ctx, key).Val(); v != n {
+			t.Errorf("%s holds %q, want %s", key, v, n)
+		}
+	}
+}
+
+// A source's count lasts from its first failure, and a username's from its last.
+func TestThrottlingExpiry(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	name := uniq("alice")
+	e.user(t, name)
+	src := uniq("src")
+	soon := func() {
+		t.Helper()
+		must(t, e.vk.Expire(ctx, srcKey(src), time.Minute).Err())
+		must(t, e.vk.Expire(ctx, userKey(name), time.Minute).Err())
+	}
+	wrong := func() {
+		t.Helper()
+		if _, err := e.web.SignInLocal(ctx, name, "wrong password", src); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatal(err)
+		}
+	}
+	ttl := func(key string) time.Duration { return e.vk.TTL(ctx, key).Val() }
+
+	wrong()
+	soon()
+	// A sign-in that does not fail extends neither.
+	if _, err := e.web.SignInLocal(ctx, name, goodPassword, src); err != nil {
+		t.Fatal(err)
+	}
+	if s, u := ttl(srcKey(src)), ttl(userKey(name)); s > time.Minute || u > time.Minute {
+		t.Errorf("after a good sign-in: source %v, user %v", s, u)
+	}
+	wrong()
+	if s, u := ttl(srcKey(src)), ttl(userKey(name)); s > time.Minute || u <= window-time.Minute {
+		t.Errorf("after another failure: source %v, user %v", s, u)
+	}
+	// Where a code is confirmed nothing is checked first, and its failure extends the count too.
+	soon()
+	must(t, e.web.failed(ctx, name))
+	if u := ttl(userKey(name)); u <= window-time.Minute {
+		t.Errorf("after a failure counted alone: %v", u)
+	}
+	// A count that expired while the attempt was judged still records the failure.
+	gone := uniq("gone")
+	must(t, e.web.lastFailure(ctx, gone))
+	if v, u := e.vk.Get(ctx, userKey(gone)).Val(), ttl(userKey(gone)); v != "1" || u <= window-time.Minute {
+		t.Errorf("made anew as %q expiring in %v", v, u)
+	}
+}
+
 // code is the TOTP code of a Base32 seed at a time.
 func code(t *testing.T, secret string, at time.Time) string {
 	t.Helper()
@@ -736,13 +953,13 @@ func TestDefaultAdministratorAndSecondFactor(t *testing.T) {
 	}
 
 	// The password first.
-	if err := e.web.SetPassword(ctx, p.UserID, "wrong old password", "a brand new password"); !errors.Is(err, ErrInvalidCredentials) {
+	if err := e.web.SetPassword(ctx, p.UserID, "wrong old password", "a brand new password", uniq("src")); !errors.Is(err, ErrInvalidCredentials) {
 		t.Errorf("wrong old password: %v", err)
 	}
-	if err := e.web.SetPassword(ctx, p.UserID, "initial-admin-password", "short"); !errors.Is(err, ErrPasswordTooShort) {
+	if err := e.web.SetPassword(ctx, p.UserID, "initial-admin-password", "short", uniq("src")); !errors.Is(err, ErrPasswordTooShort) {
 		t.Errorf("short new password: %v", err)
 	}
-	must(t, e.web.SetPassword(ctx, p.UserID, "initial-admin-password", "a brand new password"))
+	must(t, e.web.SetPassword(ctx, p.UserID, "initial-admin-password", "a brand new password", uniq("src")))
 	if p, _ = e.web.Authenticate(cookie(s.Cookie)); p.PasswordChange {
 		t.Error("password_change_required not cleared")
 	}

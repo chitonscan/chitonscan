@@ -22,10 +22,15 @@ func NewConfigSource(pool *pgxpool.Pool) ConfigSource { return ConfigSource{pool
 // Load reads what role may read, in one REPEATABLE READ READ ONLY transaction, so everything comes from one moment.
 func (s ConfigSource) Load(ctx context.Context, role config.Role) (config.Raw, error) {
 	var raw config.Raw
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
-		raw, err = ReadConfig(ctx, tx, role)
-		return err
-	})
+	err := pgx.BeginTxFunc(
+		ctx,
+		s.pool,
+		pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		func(tx pgx.Tx) (err error) {
+			raw, err = ReadConfig(ctx, tx, role)
+			return err
+		},
+	)
 	if err != nil {
 		return config.Raw{}, fmt.Errorf("db: loading the configuration: %w", err)
 	}
@@ -37,7 +42,8 @@ func ReadConfig(ctx context.Context, tx pgx.Tx, role config.Role) (config.Raw, e
 	var raw config.Raw
 	err := func() error {
 		var settings []byte
-		if err := tx.QueryRow(ctx, "SELECT coalesce(jsonb_object_agg(key, value), '{}') FROM settings").Scan(&settings); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT coalesce(jsonb_object_agg(key, value), '{}') FROM settings").
+			Scan(&settings); err != nil {
 			return fmt.Errorf("settings: %w", err)
 		}
 		raw.Settings = json.RawMessage(settings)
@@ -66,7 +72,10 @@ func ReadConfig(ctx context.Context, tx pgx.Tx, role config.Role) (config.Raw, e
 			}
 		}
 		if role == config.RoleWeb {
-			rows, err := tx.Query(ctx, "SELECT claim_value, group_id::text, permission FROM oidc_group_map ORDER BY claim_value, group_id")
+			rows, err := tx.Query(
+				ctx,
+				"SELECT claim_value, group_id::text, permission FROM oidc_group_map ORDER BY claim_value, group_id",
+			)
 			if err != nil {
 				return fmt.Errorf("oidc_group_map: %w", err)
 			}

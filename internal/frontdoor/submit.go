@@ -78,7 +78,8 @@ func parse(r *http.Request, p identity.Principal) (upload, error) {
 }
 
 func validName(name string) bool {
-	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxName && !strings.ContainsFunc(name, unicode.IsControl)
+	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxName &&
+		!strings.ContainsFunc(name, unicode.IsControl)
 }
 
 // submit admits an upload, stores it, queues it and answers.
@@ -116,8 +117,14 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, p identity.Princ
 
 // receiveOne takes one of the pod's upload places, admits the scan and stores its body. On any failure the scan is
 // given up.
-func (s *Server) receiveOne(w http.ResponseWriter, r *http.Request, p identity.Principal, owner identity.Owner, u upload,
-	settings config.Settings) (*records.Scan, store.Hashes, error) {
+func (s *Server) receiveOne(
+	w http.ResponseWriter,
+	r *http.Request,
+	p identity.Principal,
+	owner identity.Owner,
+	u upload,
+	settings config.Settings,
+) (*records.Scan, store.Hashes, error) {
 	select {
 	case s.uploads <- struct{}{}:
 		defer func() { <-s.uploads }()
@@ -219,7 +226,10 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, row *records.Sc
 	defer cancel()
 	// A read that is waiting for the client does not see the context.
 	control := http.NewResponseController(w)
-	if err := control.SetReadDeadline(time.Now().Add(s.uploadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := control.SetReadDeadline(
+		time.Now().Add(s.uploadTimeout),
+	); err != nil &&
+		!errors.Is(err, http.ErrNotSupported) {
 		return store.Hashes{}, false, fmt.Errorf("frontdoor: the upload's deadline: %w", err)
 	}
 	defer func() { _ = control.SetReadDeadline(time.Time{}) }()
@@ -245,7 +255,10 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, row *records.Sc
 			return store.Hashes{}, false, failed(err)
 		}
 		if !validName(part.FileName()) {
-			return store.Hashes{}, false, refuseWith(codeSchema, "the file name is at most 255 characters, with no control character")
+			return store.Hashes{}, false, refuseWith(
+				codeSchema,
+				"the file name is at most 255 characters, with no control character",
+			)
 		}
 		// The name parameter, already on the row, is kept in place of the file's.
 		if row.FileName == nil {
@@ -383,19 +396,20 @@ func (s *Server) finishSubmit(w http.ResponseWriter, r *http.Request, u upload, 
 	obs.ScansRequested.WithLabelValues(row.Via).Inc()
 	if decided {
 		s.enqueue(ctx, queue.Task{Kind: queue.KindFinish, ScanID: row.ID})
-		s.answer(w, ctx, row, false)
+		s.answer(ctx, w, row, false)
 		return nil
 	}
 
 	// Subscribing comes before queuing, so that the scan's end cannot be missed.
 	var waiter queue.Waiter
 	if !u.async && hashes.Size <= int64(settings.APISyncMax) {
-		w, err := s.Queue.Subscribe(ctx, row.ID)
+		waiter, err = s.Queue.Subscribe(ctx, row.ID)
 		if err != nil {
 			s.Log.Warn("frontdoor: not waiting for the result", "scan", row.ID, "error", err)
+			waiter = nil
 		} else {
-			defer func() { _ = w.Close() }()
-			waiter = w
+			// The argument is taken now: waiter may be set to nil below.
+			defer func(w queue.Waiter) { _ = w.Close() }(waiter)
 		}
 	}
 	if err := s.Queue.Enqueue(ctx, queue.Task{Kind: queue.KindPrepare, ScanID: row.ID}); err != nil {
@@ -403,7 +417,7 @@ func (s *Server) finishSubmit(w http.ResponseWriter, r *http.Request, u upload, 
 		waiter = nil
 	}
 	if waiter == nil {
-		s.answer(w, ctx, row, false)
+		s.answer(ctx, w, row, false)
 		return nil
 	}
 
@@ -425,7 +439,7 @@ func (s *Server) finishSubmit(w http.ResponseWriter, r *http.Request, u upload, 
 	// ctx has run since before the wait, which may be longer than it.
 	after, end := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
 	defer end()
-	if !s.answer(w, after, row, true) {
+	if !s.answer(after, w, row, true) {
 		obs.AdmissionDeferred.WithLabelValues(reason).Inc()
 	}
 	return nil
@@ -433,7 +447,7 @@ func (s *Server) finishSubmit(w http.ResponseWriter, r *http.Request, u upload, 
 
 // answer gives the scan: 200 once it has completed, if the request may wait for that, and otherwise 202 with where to
 // ask again. It reports whether the answer was the result.
-func (s *Server) answer(w http.ResponseWriter, ctx context.Context, row *records.Scan, waited bool) bool {
+func (s *Server) answer(ctx context.Context, w http.ResponseWriter, row *records.Scan, waited bool) bool {
 	got, err := s.Records.Get(ctx, row.ID)
 	if err != nil {
 		// The scan is accepted whatever happens here.

@@ -165,7 +165,20 @@ func (c *Client) PartDone(ctx context.Context, scanID, key string, r PartResult,
 		return fmt.Errorf("queue: part result: %w", err)
 	}
 	keys := []string{jobKey(scanID), partKey(scanID), partDoneKey(scanID)}
-	status, err := run(ctx, c.rdb, partDoneScript, keys, key, r.Infected, r.PUA, r.Rejected, r.Failed, r.Reason, b, endOfWalk)
+	status, err := run(
+		ctx,
+		c.rdb,
+		partDoneScript,
+		keys,
+		key,
+		r.Infected,
+		r.PUA,
+		r.Rejected,
+		r.Failed,
+		r.Reason,
+		b,
+		endOfWalk,
+	)
 	if err != nil || status != statusDecided {
 		return err
 	}

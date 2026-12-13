@@ -171,20 +171,24 @@ func List(ctx context.Context, db Querier, q Query) ([]Row, error) {
 	var r Row
 	var ip *netip.Addr
 	var out []Row
-	if _, err := pgx.ForEachRow(rows, []any{&r.ID, &r.At, &r.ActorID, &r.ActorName, &r.Action, &r.Target, &r.Detail, &ip}, func() error {
-		row := r // copy what the next scan may overwrite in place
-		if r.ActorID != nil {
-			id := *r.ActorID
-			row.ActorID = &id
-		}
-		row.Detail = append(json.RawMessage(nil), r.Detail...)
-		row.SourceIP = netip.Addr{}
-		if ip != nil {
-			row.SourceIP = *ip
-		}
-		out = append(out, row)
-		return nil
-	}); err != nil {
+	if _, err := pgx.ForEachRow(
+		rows,
+		[]any{&r.ID, &r.At, &r.ActorID, &r.ActorName, &r.Action, &r.Target, &r.Detail, &ip},
+		func() error {
+			row := r // copy what the next scan may overwrite in place
+			if r.ActorID != nil {
+				id := *r.ActorID
+				row.ActorID = &id
+			}
+			row.Detail = append(json.RawMessage(nil), r.Detail...)
+			row.SourceIP = netip.Addr{}
+			if ip != nil {
+				row.SourceIP = *ip
+			}
+			out = append(out, row)
+			return nil
+		},
+	); err != nil {
 		return nil, fmt.Errorf("audit: listing: %w", err)
 	}
 	return out, nil

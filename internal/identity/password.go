@@ -115,7 +115,8 @@ func (s *Service) verifyPassword(ctx context.Context, password, stored string) (
 		_, err := s.derive(ctx, password, make([]byte, argonSalt), argonMemory, argonTime, argonThreads, argonKey)
 		return false, err
 	}
-	key, err := s.derive(ctx, password, p.salt, p.memory, p.iterations, p.threads, uint32(len(p.key))) //nolint:gosec // the length of a decoded string
+	length := uint32(len(p.key)) //nolint:gosec // the length of a decoded string
+	key, err := s.derive(ctx, password, p.salt, p.memory, p.iterations, p.threads, length)
 	if err != nil {
 		return false, err
 	}

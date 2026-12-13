@@ -31,7 +31,8 @@ func Open(ctx context.Context, urlFile string) (*pgxpool.Pool, error) {
 		if err != nil {
 			return err
 		}
-		cc.Host, cc.Port, cc.User, cc.Password, cc.Database = fresh.Host, fresh.Port, fresh.User, fresh.Password, fresh.Database
+		cc.Host, cc.Port, cc.Database = fresh.Host, fresh.Port, fresh.Database
+		cc.User, cc.Password = fresh.User, fresh.Password
 		return nil
 	}
 	cfg.ConnConfig.Tracer = observe{}

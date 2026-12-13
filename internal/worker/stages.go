@@ -63,7 +63,12 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 		return w.decide(ctx, job.ID, queue.OutcomeRejected, prepared.Found.Reason)
 	}
 
-	if done, err := w.set(ctx, job.ID, queue.Job{Stage: queue.StageScan, Task: queue.KindScan, Format: prepared.Type}); done || err != nil {
+	if done, err := w.set(
+		ctx,
+		job.ID,
+		queue.Job{Stage: queue.StageScan, Task: queue.KindScan, Format: prepared.Type},
+	); done ||
+		err != nil {
 		return err
 	}
 	if err := w.Records.SetRunning(ctx, job.ID); err != nil {
@@ -104,7 +109,8 @@ func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part)
 }
 
 // split sets how the artefact is cut into chunks, if it is: as the job record has it, or else as the settings give,
-// recorded before anything is cut, so that a retry cuts the same bytes. done is true when the scan was decided meanwhile.
+// recorded before anything is cut, so that a retry cuts the same bytes. done is true when the scan was decided
+// meanwhile.
 func (w *Worker) split(ctx context.Context, job *queue.Job, a *pipeline.Artefact) (done bool, err error) {
 	if job.Split != "" {
 		if err := json.Unmarshal([]byte(job.Split), &a.Split); err != nil {

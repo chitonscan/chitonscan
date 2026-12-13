@@ -28,7 +28,8 @@ func New(path string) *Crypt { return &Crypt{path: path} }
 
 const nonceSize = 12
 
-// Encrypt seals plain with the highest key version, as the ASCII bytes of v<version>:<base64(nonce ‖ ciphertext ‖ tag)>.
+// Encrypt seals plain with the highest key version, as the ASCII bytes of
+// v<version>:<base64(nonce ‖ ciphertext ‖ tag)>.
 func (c *Crypt) Encrypt(plain []byte) ([]byte, error) {
 	keys, highest, err := c.keys()
 	if err != nil {

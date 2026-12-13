@@ -223,7 +223,10 @@ func parseDeployment(b []byte, role Role) (*Deployment, error) {
 		v4 := ipv4Part(p)
 		for _, never := range slices.Concat(alwaysDenied, d.ClusterNets) {
 			if p.Overlaps(never) || v4.IsValid() && v4.Overlaps(never) {
-				return nil, errors.New("config: the deployment file: rule net_allow_ranges: net.allow holds a range that overlaps loopback, link-local or net.cluster_ranges")
+				return nil, errors.New(
+					"config: the deployment file: rule net_allow_ranges: " +
+						"net.allow holds a range that overlaps loopback, link-local or net.cluster_ranges",
+				)
 			}
 		}
 	}

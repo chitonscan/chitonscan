@@ -32,7 +32,14 @@ type Server struct {
 
 // NewServer returns the health server for role, with the certificate and key in certFile and keyFile.
 func NewServer(role, certFile, keyFile string, log *slog.Logger) *Server {
-	return &Server{role: role, certFile: certFile, keyFile: keyFile, log: log, addr: ":9090", status: map[string]func() any{}}
+	return &Server{
+		role:     role,
+		certFile: certFile,
+		keyFile:  keyFile,
+		log:      log,
+		addr:     ":9090",
+		status:   map[string]func() any{},
+	}
 }
 
 // SetReady sets the function /readyz asks; a nil error means ready. Until it is set, /readyz answers 503.
