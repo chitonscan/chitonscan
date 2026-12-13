@@ -17,6 +17,7 @@ type Settings struct {
 	ScanMaxFileBytes       Size     `json:"scan.max_file_bytes"`
 	ScanChunkSize          Size     `json:"scan.chunk_size"`
 	ScanChunkOverlap       Size     `json:"scan.chunk_overlap"`
+	ScanEngineTimeout      Duration `json:"scan.engine_timeout"`
 	ScanPUA                bool     `json:"scan.pua"`
 	ScanPUACategories      []string `json:"scan.pua_categories"` // empty: all
 	ScanExecMaxBytes       Size     `json:"scan.exec_max_bytes"`
@@ -64,6 +65,7 @@ func Defaults() Settings {
 		ScanMaxFileBytes:     2047 * mib,
 		ScanChunkSize:        1 * gib,
 		ScanChunkOverlap:     16 * mib,
+		ScanEngineTimeout:    Duration(5 * time.Minute),
 		ScanExecMaxBytes:     2 * gib,
 		ScanExecPolicy:       ExecAllow,
 		ScanTimeout:          Duration(2 * time.Hour),
@@ -97,5 +99,5 @@ const (
 )
 
 // RestartSettings are the settings that take effect only when a pod restarts.
-var RestartSettings = []string{"scan.max_file_bytes", "scan.chunk_size", "scan.chunk_overlap",
+var RestartSettings = []string{"scan.max_file_bytes", "scan.chunk_size", "scan.chunk_overlap", "scan.engine_timeout",
 	"scan.pua", "scan.pua_categories", "archive.depth", "archive.entries"}

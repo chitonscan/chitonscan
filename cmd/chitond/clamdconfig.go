@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/db"
@@ -97,8 +98,18 @@ func clamdConf(dep *config.Deployment, s config.Settings) ([]byte, error) {
 	set("AlertEncryptedArchive", "yes")
 	set("SelfCheck", 600)
 	set("MaxThreads", dep.Worker.Slots)
-	set("MaxScanTime", config.ClamdMaxScanTime.Milliseconds())
+	set("MaxScanTime", time.Duration(s.ScanEngineTimeout).Milliseconds())
 	return []byte(b.String()), nil
+}
+
+// engineCeiling is how long the worker waits for one reply of clamd's: the scan.engine_timeout in values, which its
+// clamd was configured with, and the margin.
+func engineCeiling(values []byte) (time.Duration, error) {
+	var s config.Settings
+	if err := json.Unmarshal(values, &s); err != nil {
+		return 0, fmt.Errorf("%s: %w", valuesName, err)
+	}
+	return time.Duration(s.ScanEngineTimeout) + config.ClamdReplyMargin, nil
 }
 
 // workerValues reads the values.json beside clamd's configuration in dir.

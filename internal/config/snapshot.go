@@ -186,6 +186,14 @@ func rules(s *Snapshot, dep *Deployment) []Violation {
 			"scan.chunk_overlap must be less than scan.chunk_size, and the two together at most scan.max_file_bytes",
 		)
 	}
+	// Below a second is refused, since clamd reads 0 as no limit.
+	if time.Duration(st.ScanEngineTimeout) < time.Second ||
+		time.Duration(st.ScanEngineTimeout) >= time.Duration(st.ScanTimeout)-ClamdReplyMargin {
+		add(
+			"engine_timeout",
+			"scan.engine_timeout must be at least 1s, and with 30s more it must be less than scan.timeout",
+		)
+	}
 	if !slices.Contains([]string{ExecAllow, ExecFlag, ExecReject}, st.ScanExecPolicy) {
 		add("exec_policy", "scan.exec_policy must be allow, flag or reject")
 	}
