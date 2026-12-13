@@ -87,7 +87,7 @@ func fakeMagika() {
 	}
 }
 
-// fakeBinwalk is run as binwalk is: --quiet --log FILE /dev/stdin.
+// fakeBinwalk is run as binwalk-pipe is: with no arguments, its answer on standard output.
 func fakeBinwalk() {
 	if len(os.Args) == 2 {
 		if os.Args[1] == "sleep" {
@@ -96,7 +96,6 @@ func fakeBinwalk() {
 		fmt.Println("binwalk fake")
 		return
 	}
-	result := os.Args[3]
 	start := make([]byte, 16)
 	n, _ := io.ReadFull(os.Stdin, start)
 	what := string(start[:n])
@@ -115,16 +114,30 @@ func fakeBinwalk() {
 	}
 	mark("../searched", what) // the whole input came
 	size := int64(n) + rest
+	answer := func(read int64) {
+		fmt.Printf(`{"size":%d,"file_map":[{"offset":1,"size":%d,"name":"zip"}]}`+"\n", read, size-1)
+	}
 	switch {
 	case strings.HasPrefix(what, "crash"):
 		os.Exit(3)
-	case strings.HasPrefix(what, "nolog"):
-		return
+	case strings.HasPrefix(what, "silent"): // exits 0 and writes nothing
+	case strings.HasPrefix(what, "bracket"): // exits 0 and closes a list it never opened, as binwalk's program can
+		fmt.Println("\n]")
+	case strings.HasPrefix(what, "cut"): // the right size, in an answer that stops part way
+		fmt.Printf(`{"size":%d,"file_map":[`, size)
+	case strings.HasPrefix(what, "unread"): // nothing found, in nothing read
+		fmt.Println(`{"size":0,"file_map":[]}`)
+	case strings.HasPrefix(what, "nosize"):
+		fmt.Println(`{"file_map":[]}`)
+	case strings.HasPrefix(what, "short"):
+		answer(size - 1)
 	case strings.HasPrefix(what, "link"):
-		_ = os.Symlink("/etc/hostname", result)
-		return
+		answer(size)
+		_ = os.Remove("result.json")
+		_ = os.Symlink("/etc/hostname", "result.json")
+	default:
+		answer(size)
 	}
-	mark(result, fmt.Sprintf(`[{"Analysis":{"file_map":[{"offset":1,"size":%d,"name":"zip"}]}}]`, size-1))
 }
 
 // probe is a confined test program: it tries what a tool may not do and prints how each attempt ended.

@@ -16,7 +16,7 @@ import (
 // The tools in the inspector's image, and how often a supervisor that is not ready asks them again.
 const (
 	magikaPath   = "/usr/local/bin/magika-pipe"
-	binwalkPath  = "/usr/local/bin/binwalk"
+	binwalkPath  = "/usr/local/bin/binwalk-pipe"
 	inspectRetry = 10 * time.Second
 )
 

@@ -31,7 +31,7 @@ scans with the real `chitonscan`. It uses its own project but the same ports, so
 go test -tags exit -timeout 30m -run Exit -v ./cmd/chitond
 ```
 
-The inspector's tool tests need binwalk and magika-pipe, so they run inside the inspector image, as its pod runs it:
+The inspector's tool tests need binwalk-pipe and magika-pipe, so they run inside the inspector image, as its pod runs it:
 
 ```sh
 docker build -t chitonscan-inspector -f deploy/inspector/Dockerfile .
