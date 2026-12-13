@@ -30,7 +30,7 @@ net:
 oidc: {issuer: "https://idp.example", client_id: chitonscan, client_secret_file: /s/oidc, groups_claim: groups}
 admin: {password_file: /s/admin}
 archive: {rar_command: /opt/unrar}
-worker: {slots: 4, parallel_chunks: 2}
+worker: {slots: 4}
 ingress: {uploads_max: 8}
 log: {level: debug}
 `
@@ -73,7 +73,6 @@ func TestDeploymentDecoding(t *testing.T) {
 		"admin.password_file":     {d.Admin.PasswordFile, "/s/admin"},
 		"archive.rar_command":     {d.Archive.RARCommand, "/opt/unrar"},
 		"worker.slots":            {d.Worker.Slots, 4},
-		"worker.parallel_chunks":  {d.Worker.ParallelChunks, 2},
 		"ingress.uploads_max":     {d.Ingress.UploadsMax, 8},
 		"log.level":               {d.Log.Level, "debug"},
 		"s3.url":                  {d.S3Target, S3URL{TLS: true, Host: "s3.example", Port: 9000, Bucket: "work", Prefix: "scans", Region: "eu-west-2", Addressing: "virtual", CA: "/s/s3-ca"}},
@@ -94,7 +93,7 @@ func TestDeploymentDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Valkey.TLS != nil || d.Worker.Slots != 2 || d.Worker.ParallelChunks != 1 || d.Ingress.UploadsMax != 32 ||
+	if d.Valkey.TLS != nil || d.Worker.Slots != 2 || d.Ingress.UploadsMax != 32 ||
 		d.Log.Level != "info" || !slices.Equal(d.Net.EgressPorts, []int{80, 443, 8080, 8081, 8082, 8443}) {
 		t.Errorf("defaults not filled: %+v", d)
 	}

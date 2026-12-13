@@ -177,8 +177,8 @@ func rules(s *Snapshot, dep *Deployment) []Violation {
 	if st.APISyncMax > st.ScanMaxTotalBytes {
 		add("sync_max", "api.sync_max is larger than scan.max_total_bytes")
 	}
-	if st.ScanChunkOverlap >= st.ScanChunkSize || st.ScanChunkSize > st.ScanMaxFileBytes {
-		add("chunking", "scan.chunk_overlap must be less than scan.chunk_size, which must be at most scan.max_file_bytes")
+	if st.ScanChunkOverlap >= st.ScanChunkSize || st.ScanChunkSize > st.ScanMaxFileBytes-st.ScanChunkOverlap {
+		add("chunking", "scan.chunk_overlap must be less than scan.chunk_size, and the two together at most scan.max_file_bytes")
 	}
 	if !slices.Contains([]string{ExecAllow, ExecFlag, ExecReject}, st.ScanExecPolicy) {
 		add("exec_policy", "scan.exec_policy must be allow, flag or reject")

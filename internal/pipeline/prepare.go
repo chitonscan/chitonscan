@@ -50,8 +50,13 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 
 	reason, text := route(d.Type, size, int64(s.ScanMaxFileBytes))
 
+	chunked := reason == "" && size > int64(s.ScanMaxFileBytes)
+	if chunked && (d.Type == "" || slices.Contains(d.Reasons, inspect.ReasonTypeDisagreement)) {
+		found.Detail.Caution = append(slices.Clone(d.Reasons), ReasonChunkedUnidentified)
+	}
+
 	// clamd checks the hashes of what it is given whole; for anything else they are checked here.
-	if reason != "" {
+	if reason != "" || chunked {
 		if signature, pua, ok := p.hashes.Engine(size, a.Hashes); ok {
 			if pua {
 				found.add(signature, KindPUA)
@@ -86,13 +91,15 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	return out, nil
 }
 
-// route says why an artefact of this type and size cannot be scanned; "" when it can be, whole.
+// route says why an artefact of this type and size cannot be scanned; "" when it can be, whole or in chunks.
 func route(typ string, size, maxFile int64) (reason, text string) {
 	switch {
 	case slices.Contains(unscannable, typ):
 		return ReasonUnsupportedFormat, typ
-	case size > maxFile:
-		return ReasonEngineLimit, "above scan.max_file_bytes, which needs chunked scanning"
+	case size > maxFile && isOneOf(typ, unchunkable):
+		return ReasonEngineLimit, "above scan.max_file_bytes, and cannot be scanned in chunks"
+	case size > maxFile && !chunkable(typ):
+		return ReasonEngineLimit, "above scan.max_file_bytes, which needs walking it"
 	}
 	return "", ""
 }

@@ -79,7 +79,7 @@ services:
     user: root
     entrypoint: ["sh", "-c"]
     command:
-      - cp /signatures/test.hdb /db/ && chown -R 65532:65532 /db /conf /clamd /inspector && chmod 755 /db /conf /clamd /inspector
+      - cp /signatures/test.hdb /signatures/test.ndb /db/ && chown -R 65532:65532 /db /conf /clamd /inspector && chmod 755 /db /conf /clamd /inspector
     volumes:
       - ./clamd/signatures:/signatures:ro
       - clamd-db:/db

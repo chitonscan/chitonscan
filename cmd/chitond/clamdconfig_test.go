@@ -14,9 +14,9 @@ import (
 // written from.
 func TestClamdFiles(t *testing.T) {
 	dep := &config.Deployment{}
-	dep.Worker.Slots, dep.Worker.ParallelChunks = 3, 2
+	dep.Worker.Slots = 6
 	s := config.Defaults()
-	s.ScanMaxFileBytes, s.ScanChunkSize, s.ScanChunkOverlap = 100<<20, 99<<20, 2<<20
+	s.ScanMaxFileBytes, s.ScanChunkSize, s.ScanChunkOverlap = 100<<20, 98<<20, 2<<20
 	s.ArchiveDepth, s.ArchiveEntries = 7, 500
 	s.ScanPUA, s.ScanPUACategories = true, []string{"Win", "Doc"}
 
@@ -35,7 +35,7 @@ func TestClamdFiles(t *testing.T) {
 DatabaseDirectory /var/lib/clamav
 MaxFileSize 104857600
 MaxScanSize 104857600
-StreamMaxLength 105906176
+StreamMaxLength 104857600
 MaxRecursion 7
 MaxFiles 500
 DetectPUA yes

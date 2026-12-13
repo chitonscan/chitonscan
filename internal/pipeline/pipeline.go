@@ -1,7 +1,7 @@
 // Package pipeline holds every decision about content: the pre-scan checks, the scan, what clamd's replies mean and
 // the result. The worker only calls it. See docs/lld/pipeline.md in chitonscan-design.
 //
-// Chunked and walked scans are not built yet. What would need them is rejected, never reported clean.
+// Walked scans are not built yet. What would need one is rejected, never reported clean.
 package pipeline
 
 import (
@@ -50,7 +50,9 @@ type Artefact struct {
 	Reader Reader
 	Hashes Hashes
 	// Type is the one Prepare agreed, as the job record keeps it; Prepare does not read it.
-	Type        string
+	Type string
+	// Split is the job record's, for an artefact scanned in chunks; nil for one scanned whole.
+	Split       *Split
 	HasPassword bool // an archive password was given with the request
 	// SignatureVersion is the worker's clamd's, recorded with what is found.
 	SignatureVersion string
@@ -91,6 +93,8 @@ type Detail struct {
 	Text             string    `json:"detail,omitempty"` // the free text beside a rejection's reason
 	EmbeddedSkipped  bool      `json:"embeddedSkipped,omitempty"`
 	SignatureVersion string    `json:"signatureVersion,omitempty"`
+	// Discarded are clamd's replies that were set aside, for the timeline.
+	Discarded []string `json:"discarded,omitempty"`
 }
 
 // PartResult is what one step decides: the checks before the scan, or one part of it.
