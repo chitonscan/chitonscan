@@ -80,7 +80,7 @@ func clamdConf(dep *config.Deployment, s config.Settings) ([]byte, error) {
 	set("LocalSocket", config.ClamdSocket)
 	set("DatabaseDirectory", config.ClamdDBDir)
 	set("MaxFileSize", int64(s.ScanMaxFileBytes))
-	set("MaxScanSize", int64(s.ScanMaxFileBytes))
+	set("MaxScanSize", int64(config.ClamdMaxScanSize))
 	set("StreamMaxLength", int64(s.ScanMaxFileBytes))
 	set("MaxRecursion", s.ArchiveDepth)
 	set("MaxFiles", s.ArchiveEntries)

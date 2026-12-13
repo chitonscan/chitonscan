@@ -36,7 +36,7 @@ func TestClamdFiles(t *testing.T) {
 	want := `LocalSocket /run/clamd/clamd.sock
 DatabaseDirectory /var/lib/clamav
 MaxFileSize 104857600
-MaxScanSize 104857600
+MaxScanSize 4293918720
 StreamMaxLength 104857600
 MaxRecursion 7
 MaxFiles 500

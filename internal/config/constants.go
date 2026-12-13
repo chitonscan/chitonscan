@@ -29,6 +29,10 @@ const (
 	Listen = ":8080"
 	// InspectTimeout is how long an inspector call making no progress may take.
 	InspectTimeout = 5 * time.Minute
+	// ClamdMaxScanSize is clamd's MaxScanSize: the most it scans for one file or chunk, counting what it unpacks and
+	// what it scans again from the start of an archive found inside. It is not the file limit: a program with an archive
+	// appended needs several times its own size.
+	ClamdMaxScanSize = 4095 << 20
 	// ClamdReplyMargin is how much longer than scan.engine_timeout, clamd's MaxScanTime, the worker waits for a reply.
 	ClamdReplyMargin = 30 * time.Second
 )
