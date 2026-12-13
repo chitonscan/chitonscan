@@ -2,7 +2,9 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -18,6 +20,9 @@ const (
 	keyWhole   = "whole"
 	keyWalk    = "walk"
 )
+
+// eventReplyDiscarded is the timeline entry for a reply of clamd's that was set aside.
+const eventReplyDiscarded = "reply_discarded"
 
 // Prepare runs the checks before the scan. A prepare taken after queuedUntil, before its work started, ends the scan
 // queue_timeout. The first take sets the deadline. A decision ends with finish queued; otherwise the scan moves to
@@ -77,6 +82,9 @@ func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part)
 	if err != nil {
 		return err
 	}
+	if done, err := w.split(ctx, job, &a); done || err != nil {
+		return err
+	}
 	r, err := w.Pipeline.Scan(ctx, a, emit)
 	if err != nil {
 		return w.fromPipeline(ctx, err, clamd{w})
@@ -95,6 +103,25 @@ func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part)
 	return err
 }
 
+// split sets how the artefact is cut into chunks, if it is: as the job record has it, or else as the settings give,
+// recorded before anything is cut, so that a retry cuts the same bytes. done is true when the scan was decided meanwhile.
+func (w *Worker) split(ctx context.Context, job *queue.Job, a *pipeline.Artefact) (done bool, err error) {
+	if job.Split != "" {
+		if err := json.Unmarshal([]byte(job.Split), &a.Split); err != nil {
+			return false, fmt.Errorf("worker: the job record's split: %w", err)
+		}
+		return false, nil
+	}
+	if a.Split = w.Pipeline.Split(*a); a.Split == nil {
+		return false, nil
+	}
+	b, err := json.Marshal(a.Split)
+	if err != nil {
+		return false, fmt.Errorf("worker: split: %w", err)
+	}
+	return w.set(ctx, job.ID, queue.Job{Split: string(b)})
+}
+
 // Part scans one part; the queue keeps its result.
 func (w *Worker) Part(ctx context.Context, job *queue.Job, p queue.Part) (queue.PartResult, error) {
 	if err := w.Signatures.Ready(); err != nil {
@@ -107,6 +134,12 @@ func (w *Worker) Part(ctx context.Context, job *queue.Job, p queue.Part) (queue.
 	r, err := w.Pipeline.Part(ctx, a, p)
 	if err != nil {
 		return queue.PartResult{}, w.fromPipeline(ctx, err, clamd{w})
+	}
+	for _, reply := range r.Detail.Discarded {
+		detail := map[string]any{"signature": reply, "part": p.N}
+		if err := w.Records.Event(ctx, job.ID, eventReplyDiscarded, detail); err != nil {
+			return queue.PartResult{}, w.fromDB(ctx, err)
+		}
 	}
 	return r.Queue()
 }

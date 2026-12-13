@@ -75,7 +75,7 @@ func workerRole(s shared, configDir string) (role, error) {
 	}
 	settings := func() config.Settings { return s.config.Current().Settings }
 
-	eng := engine.New(config.ClamdSocket, s.dep.Worker.Slots*s.dep.Worker.ParallelChunks,
+	eng := engine.New(config.ClamdSocket, s.dep.Worker.Slots,
 		config.ClamdMaxScanTime+30*time.Second)
 	inspector := inspect.NewClient(config.InspectorSocket, config.InspectTimeout)
 	hashes := worker.NewHashSets(config.ClamdDBDir, func() bool { return settings().ScanPUA })

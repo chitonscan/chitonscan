@@ -61,7 +61,7 @@ func isContainer(typ string) bool {
 	return typ == "" || slices.ContainsFunc(containers, func(c string) bool { return inspect.IsA(typ, c) })
 }
 
-// whole decides a scan of an artefact of type typ that clamd was given in one piece. No type can be walked yet.
+// whole decides what clamd's reply means for an artefact of type typ, or a chunk of one. No type can be walked yet.
 func whole(reply engine.Reply, typ string, hasPassword bool) PartResult {
 	var r PartResult
 	switch classify(reply) {
@@ -88,9 +88,12 @@ func whole(reply engine.Reply, typ string, hasPassword bool) PartResult {
 	return r
 }
 
-// Scan gives the artefact to clamd and says what its reply means: the single part result of a whole scan. emit is for
-// the parts of chunked and walked scans, which are not built yet.
-func (p *Pipeline) Scan(ctx context.Context, a Artefact, _ func(queue.Part) error) (*PartResult, error) {
+// Scan gives the artefact to clamd and says what its reply means: the single part result of a whole scan. An artefact
+// with a split is not scanned here: its chunks are emitted, and there is no result. Walked scans are not built yet.
+func (p *Pipeline) Scan(ctx context.Context, a Artefact, emit func(queue.Part) error) (*PartResult, error) {
+	if a.Split != nil {
+		return nil, emitChunks(a, emit)
+	}
 	body, err := a.Reader.Open(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: opening the artefact: %w", err)
@@ -108,12 +111,4 @@ func (p *Pipeline) Scan(ctx context.Context, a Artefact, _ func(queue.Part) erro
 	}
 	r.Detail.SignatureVersion = a.SignatureVersion
 	return &r, nil
-}
-
-// errNoParts is Part's error until chunked and walked scans are built: nothing emits a part before then.
-var errNoParts = errors.New("pipeline: parts come with chunked and walked scans")
-
-// Part scans one part of a chunked or walked scan. Nothing makes parts yet.
-func (p *Pipeline) Part(_ context.Context, _ Artefact, _ queue.Part) (PartResult, error) {
-	return PartResult{}, errNoParts
 }

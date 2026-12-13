@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,6 +29,9 @@ import (
 	"github.com/chitonscan/chitonscan/internal/records"
 	"github.com/chitonscan/chitonscan/internal/store"
 )
+
+// boundary is the compose stack's test pattern.
+const boundary = "CHITONSCAN-TEST-BOUNDARY-PATTERN"
 
 // eicar is the standard test string; the compose stack's test signature is its MD5.
 const eicar = `X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*`
@@ -113,6 +117,8 @@ func TestUploadsToTheirResult(t *testing.T) {
 	})
 	log := slog.New(slog.NewTextHandler(t.Output(), nil))
 	snap := &config.Snapshot{Settings: config.Defaults()}
+	// Small enough for a test to be scanned in chunks.
+	snap.Settings.ScanMaxFileBytes, snap.Settings.ScanChunkSize, snap.Settings.ScanChunkOverlap = 100<<10, 40<<10, 4<<10
 	settings := func() config.Settings { return snap.Settings }
 
 	qc := queue.NewClient(vk)
@@ -167,8 +173,19 @@ func TestUploadsToTheirResult(t *testing.T) {
 		return id
 	}
 	infected, clean := upload(eicar), upload("an ordinary file\n")
+	// Above the limit: the pattern starts before the second chunk and ends past the first, so only the overlap of the
+	// two, and the second chunk itself, hold it whole.
+	large := bytes.Repeat([]byte("ordinary text\n"), 12<<10)
+	cleanLarge := upload(string(large))
+	copy(large[44<<10-len(boundary)/2:], boundary)
+	infectedLarge := upload(string(large))
 
-	for id, want := range map[string]string{infected: queue.OutcomeInfected, clean: queue.OutcomeClean} {
+	for id, want := range map[string]string{infected: queue.OutcomeInfected, clean: queue.OutcomeClean,
+		infectedLarge: queue.OutcomeInfected, cleanLarge: queue.OutcomeClean} {
+		mode, coverage := pipeline.ModeWhole, pipeline.CoverageFull
+		if id == infectedLarge || id == cleanLarge {
+			mode, coverage = pipeline.ModeChunked, pipeline.CoverageChunked
+		}
 		var row *records.Scan
 		deadline := time.Now().Add(60 * time.Second)
 		for {
@@ -189,12 +206,17 @@ func TestUploadsToTheirResult(t *testing.T) {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
-		if row.Outcome == nil || *row.Outcome != want || row.Mode == nil || *row.Mode != pipeline.ModeWhole ||
+		if row.Outcome == nil || *row.Outcome != want || row.Mode == nil || *row.Mode != mode ||
+			row.Coverage == nil || *row.Coverage != coverage ||
 			row.DetectedType == nil || *row.DetectedType != "text" || row.SHA256 == nil || row.Size == nil {
 			t.Errorf("%s: row %+v", want, row)
 		}
 		if found := len(row.Findings) > 0; found != (want == queue.OutcomeInfected) {
 			t.Errorf("%s: findings %+v", want, row.Findings)
+		}
+		if id == infectedLarge && (len(row.Findings) != 1 ||
+			!slices.Equal(row.Findings[0].Location, []string{"bytes=40960-86015"})) {
+			t.Errorf("found across the boundary: %+v", row.Findings)
 		}
 		if _, err := objects.Get(t.Context(), originalKey(id)); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("%s: the artefact is deleted: %v", want, err)

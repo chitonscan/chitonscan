@@ -80,7 +80,7 @@ func clamdConf(dep *config.Deployment, s config.Settings) ([]byte, error) {
 	set("DatabaseDirectory", config.ClamdDBDir)
 	set("MaxFileSize", int64(s.ScanMaxFileBytes))
 	set("MaxScanSize", int64(s.ScanMaxFileBytes))
-	set("StreamMaxLength", max(int64(s.ScanMaxFileBytes), int64(s.ScanChunkSize)+int64(s.ScanChunkOverlap)))
+	set("StreamMaxLength", int64(s.ScanMaxFileBytes))
 	set("MaxRecursion", s.ArchiveDepth)
 	set("MaxFiles", s.ArchiveEntries)
 	set("DetectPUA", yesNo[s.ScanPUA])
@@ -96,7 +96,7 @@ func clamdConf(dep *config.Deployment, s config.Settings) ([]byte, error) {
 	set("AlertExceedsMax", "yes")
 	set("AlertEncryptedArchive", "yes")
 	set("SelfCheck", 600)
-	set("MaxThreads", dep.Worker.Slots*dep.Worker.ParallelChunks)
+	set("MaxThreads", dep.Worker.Slots)
 	set("MaxScanTime", config.ClamdMaxScanTime.Milliseconds())
 	return []byte(b.String()), nil
 }

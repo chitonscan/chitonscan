@@ -239,10 +239,50 @@ func TestScanWalkEnds(t *testing.T) {
 func TestPart(t *testing.T) {
 	e := newEnv(t)
 	job := e.f.active("s", []byte("x"))
-	w := New(e.w.Deps)
-	w.Pipeline = pipeline.New(nil, nil, nil, config.Defaults)
-	if _, err := w.Part(t.Context(), job, queue.Part{N: 0}); err == nil || errors.Is(err, queue.ErrNotYet) {
-		t.Errorf("no parts before 2.1: %v", err)
+	e.p.part = pipeline.PartResult{Detail: pipeline.Detail{Discarded: []string{"Heuristics.Broken.X"}}}
+	got, err := e.w.Part(t.Context(), job, queue.Part{N: 3})
+	if err != nil || !strings.Contains(string(got.Detail), "Heuristics.Broken.X") {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	// What was set aside is in the timeline.
+	if got := fmt.Sprint(e.f.calls); got != "[Event s reply_discarded map[part:3 signature:Heuristics.Broken.X]]" {
+		t.Errorf("calls %s", got)
+	}
+	e.f.fail["Event"] = down
+	e.w.retryDelay = 0
+	if _, err := e.w.Part(t.Context(), job, queue.Part{N: 3}); err == nil {
+		t.Error("a part whose timeline entry was not written")
+	}
+}
+
+// The split is recorded before anything is cut, and a retry uses the record's, not the settings'.
+func TestScanSplit(t *testing.T) {
+	e := newEnv(t)
+	job := e.f.active("s", []byte("x"))
+	e.f.jobs["s"].Stage = queue.StageScan
+	e.p.split = &pipeline.Split{Stride: 40, Overlap: 8}
+	if err := e.w.Scan(t.Context(), job, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.f.job("s").Split; got != `{"stride":40,"overlap":8}` || !strings.HasPrefix(e.f.calls[0], "SetPhase") {
+		t.Errorf("split %q, calls %v", got, e.f.calls)
+	}
+	if e.p.got.Split == nil || *e.p.got.Split != (pipeline.Split{Stride: 40, Overlap: 8}) {
+		t.Errorf("artefact's split %+v", e.p.got.Split)
+	}
+
+	again := e.f.job("s")
+	e.p.split = &pipeline.Split{Stride: 99}
+	if err := e.w.Scan(t.Context(), &again, nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.p.got.Split == nil || *e.p.got.Split != (pipeline.Split{Stride: 40, Overlap: 8}) {
+		t.Errorf("a retry's split %+v", e.p.got.Split)
+	}
+
+	again.Split = "{"
+	if err := e.w.Scan(t.Context(), &again, nil); err == nil {
+		t.Error("a split that cannot be read")
 	}
 }
 

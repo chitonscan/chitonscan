@@ -117,24 +117,64 @@ func signatures(r PartResult) []string {
 	return out
 }
 
-// Until chunked and walked scans are built, what needs them is rejected. The work packages that build them (2.1 for
-// chunks, 2.2 and 2.3 for walks) are expected to change this test.
+// Until walked scans are built, what needs one is rejected. The work packages that build them (2.2 and 2.3) are
+// expected to change this test.
 func TestRejectedUntilItCanBeScanned(t *testing.T) {
 	max := int64(config.Defaults().ScanMaxFileBytes)
 	for _, typ := range []string{"zstd", "deb", "rpm", "rar", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"} {
-		got := prepare(t, typ, 100, &fakeHashes{}, nil)
-		if !got.Decided || got.Found.Reason != ReasonUnsupportedFormat || got.Found.Detail.Text != typ {
-			t.Errorf("%s: %+v", typ, got.Found)
+		for _, size := range []int64{100, max + 1} {
+			got := prepare(t, typ, size, &fakeHashes{}, nil)
+			if !got.Decided || got.Found.Reason != ReasonUnsupportedFormat || got.Found.Detail.Text != typ {
+				t.Errorf("%s of %d bytes: %+v", typ, size, got.Found)
+			}
 		}
 	}
-	for _, typ := range []string{"zip", "sevenzip", "tar", "gzip", "bzip2", "xz", "docx", "pdf", "pe", "dmg", "text", ""} {
+	// At the limit everything else is scanned whole.
+	walked := []string{"zip", "docx", "apk", "sevenzip", "tar", "gzip", "bzip2", "xz"}
+	unchunkable := []string{"cab", "cpio", "xar", "dmg", "squashfs", "lzma", "zlib"}
+	chunked := []string{"pdf", "pe", "elf", "doc", "outlook", "eml", "png", "text", ""}
+	for _, typ := range slices.Concat(walked, unchunkable, chunked) {
 		if got := prepare(t, typ, max, &fakeHashes{}, nil); got.Decided {
 			t.Errorf("%q at the limit: rejected %s", typ, got.Found.Reason)
 		}
-		got := prepare(t, typ, max+1, &fakeHashes{}, nil)
-		if !got.Decided || !got.Found.Rejected || got.Found.Reason != ReasonEngineLimit ||
-			!strings.Contains(got.Found.Detail.Text, "chunked") {
-			t.Errorf("%q above the limit: %+v", typ, got.Found)
+	}
+	// Above it, what has to be walked and what nothing walks are rejected, and the rest is chunked.
+	for text, types := range map[string][]string{"needs walking": walked, "cannot be scanned in chunks": unchunkable} {
+		for _, typ := range types {
+			got := prepare(t, typ, max+1, &fakeHashes{}, nil)
+			if !got.Decided || !got.Found.Rejected || got.Found.Reason != ReasonEngineLimit ||
+				!strings.Contains(got.Found.Detail.Text, text) {
+				t.Errorf("%q above the limit: %+v", typ, got.Found)
+			}
+		}
+	}
+	for _, typ := range chunked {
+		if got := prepare(t, typ, max+1, &fakeHashes{}, nil); got.Decided {
+			t.Errorf("%q above the limit: rejected %s", typ, got.Found.Reason)
+		}
+	}
+}
+
+// A file scanned in chunks whose type no method names, or on which they disagree, is flagged.
+func TestPrepareChunkedUnidentified(t *testing.T) {
+	max := int64(config.Defaults().ScanMaxFileBytes)
+	for _, c := range []struct {
+		typ     string
+		reasons []string
+		size    int64
+		want    []string
+	}{
+		{"", []string{inspect.ReasonTypeUnknown}, max + 1, []string{"type_unknown", "chunked_unidentified"}},
+		{"pe", []string{inspect.ReasonTypeDisagreement}, max + 1, []string{"type_disagreement", "chunked_unidentified"}},
+		{"pe", []string{inspect.ReasonPolyglot}, max + 1, []string{"polyglot"}},
+		{"pe", nil, max + 1, nil},
+		{"", []string{inspect.ReasonTypeUnknown}, max, []string{"type_unknown"}},
+	} {
+		i := &fakeInspector{d: inspect.Detection{Type: c.typ, Reasons: c.reasons}}
+		p := pipelineWith(i, &fakeEngine{}, &fakeHashes{}, nil)
+		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: []byte("content"), size: c.size}})
+		if err != nil || !slices.Equal(got.Found.Detail.Caution, c.want) {
+			t.Errorf("%q %v of %d bytes: %v, %v; want %v", c.typ, c.reasons, c.size, got.Found.Detail.Caution, err, c.want)
 		}
 	}
 }
@@ -148,7 +188,7 @@ func TestPrepareHashes(t *testing.T) {
 	}
 	// What it is not given is checked here, and a match is Infected rather than rejected.
 	for _, size := range []int64{100, max + 1} {
-		typ := "text"
+		typ := "text" // chunked, when above the limit
 		if size == 100 {
 			typ = "zstd"
 		}

@@ -3,7 +3,6 @@ package worker
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -119,6 +118,9 @@ func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) erro
 	}
 	if s.Deadline != 0 {
 		j.Deadline = s.Deadline
+	}
+	if s.Split != "" {
+		j.Split = s.Split
 	}
 	f.calls = append(f.calls, fmt.Sprintf("SetPhase %+v", s))
 	return nil
@@ -319,6 +321,8 @@ func (v *versioner) Version(context.Context) (engine.Version, error) { return v.
 type fakePipeline struct {
 	prepared pipeline.Prepared
 	result   *pipeline.PartResult
+	split    *pipeline.Split
+	part     pipeline.PartResult
 	err      error
 	got      pipeline.Artefact
 	real     *pipeline.Pipeline // for Result
@@ -341,13 +345,15 @@ func (p *fakePipeline) Prepare(ctx context.Context, a pipeline.Artefact) (pipeli
 	return p.prepared, nil
 }
 
+func (p *fakePipeline) Split(pipeline.Artefact) *pipeline.Split { return p.split }
+
 func (p *fakePipeline) Scan(_ context.Context, a pipeline.Artefact, _ func(queue.Part) error) (*pipeline.PartResult, error) {
 	p.got = a
 	return p.result, p.err
 }
 
 func (p *fakePipeline) Part(context.Context, pipeline.Artefact, queue.Part) (pipeline.PartResult, error) {
-	return pipeline.PartResult{}, errors.New("no parts")
+	return p.part, p.err
 }
 
 func (p *fakePipeline) Result(ctx context.Context, job *queue.Job, parts map[string]queue.PartResult) (pipeline.Result, error) {
@@ -375,4 +381,12 @@ func newEnv(t *testing.T) *env {
 		Signatures: sig, Config: func() *config.Snapshot { return snap }})
 	e.w.retryDelay = time.Millisecond
 	return e
+}
+
+func (f *fake) Event(_ context.Context, id, event string, detail any) error {
+	if err := f.failure("Event"); err != nil {
+		return err
+	}
+	f.record(fmt.Sprintf("Event %s %s %v", id, event, detail))
+	return nil
 }

@@ -27,6 +27,7 @@ import (
 // Pipeline is pipeline.
 type Pipeline interface {
 	Prepare(ctx context.Context, in pipeline.Artefact) (pipeline.Prepared, error)
+	Split(in pipeline.Artefact) *pipeline.Split
 	Scan(ctx context.Context, in pipeline.Artefact, emit func(queue.Part) error) (*pipeline.PartResult, error)
 	Part(ctx context.Context, in pipeline.Artefact, p queue.Part) (pipeline.PartResult, error)
 	Result(ctx context.Context, job *queue.Job, results map[string]queue.PartResult) (pipeline.Result, error)
@@ -54,6 +55,7 @@ type Store interface {
 // Records is records.
 type Records interface {
 	SetRunning(ctx context.Context, scanID string) error
+	Event(ctx context.Context, scanID, event string, detail any) error
 	Complete(ctx context.Context, scanID string, c records.Completion) (receivedAt time.Time, err error)
 }
 

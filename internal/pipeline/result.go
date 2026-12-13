@@ -1,24 +1,31 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
 
-// What a result covers, when no part was chunked.
+// What a result covers.
 const (
-	CoverageFull            = "full"
-	CoverageEmbeddedSkipped = "embedded_skipped"
+	CoverageFull                   = "full"
+	CoverageChunked                = "chunked"
+	CoverageEmbeddedSkipped        = "embedded_skipped"
+	CoverageChunkedEmbeddedSkipped = "chunked_embedded_skipped"
 )
 
-// ModeWhole is a result from a scan of the artefact in one piece.
-const ModeWhole = "whole"
+// How an artefact was scanned: in one piece, or in chunks.
+const (
+	ModeWhole   = "whole"
+	ModeChunked = "chunked"
+)
 
 // wholeKey is the key a whole scan's result is kept under.
 const wholeKey = "whole"
@@ -43,11 +50,12 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 		return Result{}, errors.New("pipeline: the scan is not decided")
 	}
 	out := Result{
-		Outcome: job.Outcome, Reason: job.Reason, Coverage: CoverageFull, DetectedType: job.Format,
+		Outcome: job.Outcome, Reason: job.Reason, DetectedType: job.Format,
 		Size: job.Size, SHA256: job.SHA256,
 	}
-	// The keys in order, so that the same parts give the same result.
-	for _, key := range slices.Sorted(maps.Keys(parts)) {
+	var chunked, embeddedSkipped bool
+	// The keys in order, the numbered parts by their number, so that the same parts give the same result.
+	for _, key := range slices.SortedFunc(maps.Keys(parts), byPart) {
 		part := parts[key]
 		var d Detail
 		if len(part.Detail) > 0 {
@@ -57,21 +65,42 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 		}
 		out.Findings = append(out.Findings, d.Findings...)
 		out.CautionReasons = append(out.CautionReasons, d.Caution...)
-		if d.EmbeddedSkipped {
-			out.Coverage = CoverageEmbeddedSkipped
-		}
+		embeddedSkipped = embeddedSkipped || d.EmbeddedSkipped
 		if d.SignatureVersion != "" {
 			out.SignatureVersion = d.SignatureVersion
 		}
 		if part.Rejected && part.Reason == job.Reason && out.Detail == "" {
 			out.Detail = d.Text
 		}
-		if key == wholeKey {
+		switch _, err := strconv.Atoi(key); {
+		case err == nil:
+			chunked, out.Mode = true, ModeChunked
+		case key == wholeKey:
 			out.Mode = ModeWhole
 		}
+	}
+	switch {
+	case chunked && embeddedSkipped:
+		out.Coverage = CoverageChunkedEmbeddedSkipped
+	case chunked:
+		out.Coverage = CoverageChunked
+	case embeddedSkipped:
+		out.Coverage = CoverageEmbeddedSkipped
+	default:
+		out.Coverage = CoverageFull
 	}
 	slices.Sort(out.CautionReasons)
 	out.CautionReasons = slices.Compact(out.CautionReasons)
 	out.Caution = len(out.CautionReasons) > 0
 	return out, nil
+}
+
+// byPart orders part keys: numbers by their value, and anything else as text.
+func byPart(a, b string) int {
+	m, errA := strconv.Atoi(a)
+	n, errB := strconv.Atoi(b)
+	if errA == nil && errB == nil {
+		return cmp.Compare(m, n)
+	}
+	return cmp.Compare(a, b)
 }
