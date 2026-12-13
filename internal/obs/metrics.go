@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -75,12 +76,29 @@ var (
 // success, 0 on a network-level failure. It is unchanged when the dependency answered with an error (a not-found, a
 // constraint violation, a 4xx) and on context.Canceled, which is the caller's own cancellation.
 func Observe(dependency string, err error) {
-	switch {
-	case err == nil:
-		DependencyUp.WithLabelValues(dependency).Set(1)
-	case unreachable(err):
-		DependencyUp.WithLabelValues(dependency).Set(0)
+	up := err == nil
+	if !up && !unreachable(err) {
+		return
 	}
+	v := 0.0
+	if up {
+		v = 1
+	}
+	DependencyUp.WithLabelValues(dependency).Set(v)
+	dependencies.Store(dependency, up)
+}
+
+// dependencies is what Observe last said of each dependency, for /status.
+var dependencies sync.Map
+
+// dependencyStates reports, for each dependency this pod has called, whether the latest call reached it.
+func dependencyStates() map[string]bool {
+	m := map[string]bool{}
+	dependencies.Range(func(k, v any) bool {
+		m[k.(string)] = v.(bool) //nolint:forcetypeassert // Observe stores nothing else
+		return true
+	})
+	return m
 }
 
 // unreachable reports a network-level failure: a *net.OpError (refused, reset, unreachable, broken pipe), a

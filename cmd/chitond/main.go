@@ -1,8 +1,6 @@
 // Command chitond is the ChitonScan service. With no command it starts the role named by CHITOND_ROLE (ingress, worker
-// or web); its commands run with CHITOND_ROLE=migrate. Its configuration is the deployment file CHITOND_CONFIG.
-//
-// Each role so far starts only what every role has in common; the roles' own parts are added in work packages 1.11
-// (ingress and worker) and 4.3 (web).
+// or web); its commands each run as the role their page of the design names. Its configuration is the deployment file
+// CHITOND_CONFIG.
 package main
 
 import (
@@ -16,7 +14,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"golang.org/x/sync/errgroup"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/db"
@@ -27,123 +25,127 @@ import (
 const defaultConfig = "/etc/chitond/config.yaml"
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
+// env is what a command is run with.
+type env struct {
+	role           config.Role
+	path, pod      string
+	boot           *slog.Logger // until the deployment file gives log.level
+	stdout, stderr io.Writer
+}
+
+// commands are chitond's, by their words. Each parses its own arguments.
+var commands = map[string]func(ctx context.Context, e env, args []string) error{
+	"migrate":      migrate,
+	"config apply": configApply,
+	"config get":   configGet,
+	"rekey":        rekey,
+	"admin reset":  adminReset,
+	"clamd-config": clamdConfig,
+}
+
+const usage = `usage: chitond [command]
+  migrate
+  config apply FILE [--overwrite]
+  config get
+  rekey
+  admin reset
+  clamd-config
+  inspect
+`
+
 // run starts the role or runs the command in args, and returns the exit code.
-func run(args []string, stderr io.Writer) int {
-	role := config.Role(os.Getenv("CHITOND_ROLE"))
-	path := os.Getenv("CHITOND_CONFIG")
-	if path == "" {
-		path = defaultConfig
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "inspect" {
+		return inspectCommand(args[1:], stdin, stdout, stderr)
 	}
-	pod, _ := os.Hostname() // Kubernetes sets it to the pod's name
-	// Until the deployment file gives log.level.
-	boot := obs.NewLogger(string(role), pod, "info")
+	e := env{role: config.Role(os.Getenv("CHITOND_ROLE")), path: os.Getenv("CHITOND_CONFIG"), stdout: stdout, stderr: stderr}
+	if e.path == "" {
+		e.path = defaultConfig
+	}
+	e.pod, _ = os.Hostname() // Kubernetes sets it to the pod's name
+	e.boot = obs.NewLogger(string(e.role), e.pod, "info")
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
 	var err error
-	switch {
-	case len(args) == 0:
-		err = serve(ctx, role, path, pod, boot)
-	case args[0] == "migrate":
-		err = migrate(ctx, role, path, pod, boot, args[1:], stderr)
-	default:
-		_, _ = fmt.Fprintf(stderr, "usage: chitond [migrate]\nunknown command %q\n", args[0])
-		return 2
+	if len(args) == 0 {
+		err = serve(ctx, e)
+	} else {
+		name := args[0]
+		if len(args) > 1 && (name == "config" || name == "admin") {
+			name, args = name+" "+args[1], args[1:]
+		}
+		c, ok := commands[name]
+		if !ok {
+			_, _ = fmt.Fprintf(stderr, "unknown command %q\n%s", name, usage)
+			return 2
+		}
+		err = c(ctx, e, args[1:])
 	}
 	if errors.Is(err, flag.ErrHelp) {
 		return 2
 	}
 	if err != nil {
-		boot.Error("chitond stopped", "err", err)
+		e.boot.Error("chitond stopped", "err", err)
 		return 1
 	}
 	return 0
 }
 
-// serve starts a server role and runs it until ctx ends or one of its parts fails.
-func serve(ctx context.Context, role config.Role, path, pod string, boot *slog.Logger) error {
-	if role != config.RoleIngress && role != config.RoleWorker && role != config.RoleWeb {
-		return fmt.Errorf("CHITOND_ROLE is %q: chitond with no command starts ingress, worker or web", role)
+// parse reads a command's flags, which may come before or after its arguments, and checks that it was given want
+// arguments, which it returns. synopsis is the command as its usage line shows it. A mistake is flag.ErrHelp, with the usage printed.
+func (e env) parse(fs *flag.FlagSet, args []string, synopsis string, want int) ([]string, error) {
+	fs.SetOutput(e.stderr)
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(e.stderr, "usage: chitond "+synopsis)
+		fs.PrintDefaults()
 	}
-	dep, err := config.LoadDeployment(path, role, boot)
-	if err != nil {
-		return err
-	}
-	log := obs.NewLogger(string(role), pod, dep.Log.Level)
-
-	pool, err := db.Open(ctx, dep.Database.URLFile)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	if err := db.CheckVersion(ctx, pool); err != nil {
-		return err
-	}
-
-	notifier := db.NewConfigNotifier(dep.Database.URLFile, log)
-	defer notifier.Close()
-	reloader := config.NewReloader(role, dep, db.NewConfigSource(pool), notifier, log)
-
-	server := obs.NewServer(string(role), dep.TLS.CertFile, dep.TLS.KeyFile, log)
-	server.AddStatus("config", func() any { return reloader.Status() })
-	server.SetReady(func() error {
-		if reloader.Current() == nil {
-			return errors.New("no configuration yet")
+	var rest []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, flag.ErrHelp
 		}
-		return nil
-	})
-
-	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return server.Run(gctx) })
-	g.Go(func() error {
-		if err := reloader.Start(gctx); err != nil {
-			if ctx.Err() != nil {
-				return nil // stopped before the first snapshot
-			}
-			return err
+		if fs.NArg() == 0 {
+			break
 		}
-		log.Info("configuration loaded")
-		reloader.Run(gctx)
-		return nil
-	})
-	log.Info("started")
-	err = g.Wait()
-	log.Info("stopped")
-	return err
+		rest, args = append(rest, fs.Arg(0)), fs.Args()[1:]
+	}
+	if len(rest) != want {
+		fs.Usage()
+		return nil, flag.ErrHelp
+	}
+	return rest, nil
 }
 
-// migrate is chitond migrate: every migration not yet applied.
-func migrate(ctx context.Context, role config.Role, path, pod string, boot *slog.Logger, args []string, stderr io.Writer) error {
-	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { _, _ = fmt.Fprintln(stderr, "usage: chitond migrate") }
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() > 0 {
-		fs.Usage()
-		return flag.ErrHelp
-	}
-	if role != config.RoleMigrate {
-		return fmt.Errorf("CHITOND_ROLE is %q: chitond migrate runs with CHITOND_ROLE=migrate", role)
-	}
-	dep, err := config.LoadDeployment(path, role, boot)
+// open loads the deployment file for the role and opens the database. versioned also checks the schema's version,
+// which every command but migrate needs.
+func (e env) open(ctx context.Context, versioned bool) (*config.Deployment, *slog.Logger, *pgxpool.Pool, error) {
+	dep, err := config.LoadDeployment(e.path, e.role, e.boot)
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
-	log := obs.NewLogger(string(role), pod, dep.Log.Level)
+	log := obs.NewLogger(string(e.role), e.pod, dep.Log.Level)
 	pool, err := db.Open(ctx, dep.Database.URLFile)
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
-	defer pool.Close()
-	if err := db.Migrate(ctx, pool); err != nil {
-		return err
+	if versioned {
+		if err := db.CheckVersion(ctx, pool); err != nil {
+			pool.Close()
+			return nil, nil, nil, err
+		}
 	}
-	log.Info("migrated")
+	return dep, log, pool, nil
+}
+
+// as refuses a command run with any role but want.
+func (e env) as(want config.Role, name string) error {
+	if e.role != want {
+		return fmt.Errorf("CHITOND_ROLE is %q: chitond %s runs with CHITOND_ROLE=%s", e.role, name, want)
+	}
 	return nil
 }

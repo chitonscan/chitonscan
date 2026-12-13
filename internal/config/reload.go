@@ -48,6 +48,7 @@ type Reloader struct {
 	current  atomic.Pointer[Snapshot]
 	started  *Snapshot // the first snapshot: its restart settings are the ones in use
 	onChange []func(old, new *Snapshot)
+	pinned   map[string]json.RawMessage // set by Pin
 
 	mu     sync.Mutex
 	status Status
@@ -64,6 +65,78 @@ func (r *Reloader) OnChange(fn func(old, new *Snapshot)) {
 	r.onChange = append(r.onChange, fn)
 }
 
+// Pin makes every snapshot use these values of restart settings in place of the database's: a worker's, as the
+// configuration of the clamd beside it was written from them. values is a JSON object holding each of RestartSettings.
+// Call it before Start.
+func (r *Reloader) Pin(values []byte) error {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(values, &m); err != nil {
+		return fmt.Errorf("config: the pinned settings are not a JSON object: %w", err)
+	}
+	for _, key := range RestartSettings {
+		if _, ok := m[key]; !ok {
+			return fmt.Errorf("config: the pinned settings lack %s", key)
+		}
+	}
+	if len(m) != len(RestartSettings) {
+		return errors.New("config: the pinned settings hold a key that is not a restart setting")
+	}
+	s, err := decodeSettings(values)
+	if err != nil {
+		return err
+	}
+	// As Settings writes them, so that they compare with stored values.
+	all, err := settingsByKey(s)
+	if err != nil {
+		return err
+	}
+	r.pinned = map[string]json.RawMessage{}
+	for _, key := range RestartSettings {
+		r.pinned[key] = all[key]
+	}
+	return nil
+}
+
+// RestartValues is the JSON object of s's restart settings, as Pin reads it.
+func RestartValues(s Settings) ([]byte, error) {
+	all, err := settingsByKey(s)
+	if err != nil {
+		return nil, err
+	}
+	m := map[string]json.RawMessage{}
+	for _, key := range RestartSettings {
+		m[key] = all[key]
+	}
+	return json.Marshal(m)
+}
+
+// pin puts the pinned values into raw and returns the keys whose stored value differs.
+func (r *Reloader) pin(raw *Raw) ([]string, error) {
+	stored, err := decodeSettings(raw.Settings)
+	if err != nil {
+		return nil, err
+	}
+	have, err := settingsByKey(stored)
+	if err != nil {
+		return nil, err
+	}
+	merged := map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(raw.Settings)) > 0 {
+		if err := json.Unmarshal(raw.Settings, &merged); err != nil {
+			return nil, fmt.Errorf("config: the settings: %w", err)
+		}
+	}
+	var pending []string
+	for _, key := range RestartSettings {
+		merged[key] = r.pinned[key]
+		if !bytes.Equal(have[key], r.pinned[key]) {
+			pending = append(pending, key)
+		}
+	}
+	raw.Settings, err = json.Marshal(merged)
+	return pending, err
+}
+
 // Start loads the first snapshot that builds and keeps every rule, retrying every 5 s. It returns only when it has
 // one, or with ctx's error when ctx ends first. OnChange functions are not called for it.
 func (r *Reloader) Start(ctx context.Context) error {
@@ -72,7 +145,7 @@ func (r *Reloader) Start(ctx context.Context) error {
 		if err == nil {
 			r.started = s
 			r.current.Store(s)
-			r.setStatus(Status{LoadedAt: s.LoadedAt})
+			r.setStatus(Status{LoadedAt: s.LoadedAt, Pending: s.Pending})
 			return nil
 		}
 		r.log.Warn("the configuration cannot be used yet", "err", err)
@@ -148,6 +221,9 @@ func (r *Reloader) reload(ctx context.Context) {
 		r.setStatus(Status{LoadedAt: old.LoadedAt, Pending: old.Pending, Error: err.Error()})
 		return
 	}
+	if r.pinned != nil {
+		pending = next.Pending // load compared the stored values with the pinned ones
+	}
 	next.Pending = pending
 	r.current.Store(next)
 	r.setStatus(Status{LoadedAt: next.LoadedAt, Pending: pending})
@@ -181,6 +257,12 @@ func (r *Reloader) load(ctx context.Context) (*Snapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: loading: %w", err)
 	}
+	var pending []string
+	if r.pinned != nil {
+		if pending, err = r.pin(&raw); err != nil {
+			return nil, err
+		}
+	}
 	s, v, err := Build(raw, r.dep, r.log)
 	if err != nil {
 		return nil, err
@@ -188,7 +270,7 @@ func (r *Reloader) load(ctx context.Context) (*Snapshot, error) {
 	if len(v) > 0 {
 		return nil, &rulesError{violations: v}
 	}
-	s.LoadedAt = time.Now()
+	s.LoadedAt, s.Pending = time.Now(), pending
 	return s, nil
 }
 

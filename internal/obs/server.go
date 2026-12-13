@@ -115,7 +115,7 @@ func (s *Server) statusz(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	sections := maps.Clone(s.status)
 	s.mu.Unlock()
-	body := map[string]any{"role": s.role, "version": version()}
+	body := map[string]any{"role": s.role, "version": version(), "dependencies": dependencyStates()}
 	for name, fn := range sections {
 		body[name] = fn()
 	}

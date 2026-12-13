@@ -68,6 +68,25 @@ jobs:
         if: always()
         run: docker compose -f deploy/compose/compose.yaml down -v
 
+  # The service as it is deployed, from the compose stack's exit profile: M1's exit test, and M0's of the worker.
+  exit:
+    name: exit test (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Exit test
+        run: go test -tags exit -timeout 30m -run Exit -v -count=1 ./cmd/chitond
+
   inspector:
     name: inspector image (${{ matrix.arch }})
     needs: test
@@ -84,7 +103,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build the inspector image
-        run: docker build -t chitonscan-inspector:ci deploy/inspector
+        run: docker build -t chitonscan-inspector:ci -f deploy/inspector/Dockerfile .
       - name: Build the tests
         run: CGO_ENABLED=0 go test -c -tags inspector -o inspect.test ./internal/inspect
       # As the pod runs it: the runtime's default seccomp profile, no capabilities and a read-only root.
@@ -111,7 +130,7 @@ jobs:
           go-version-file: go.mod
       - name: Build the test
         run: CGO_ENABLED=0 go test -c -tags clamavdb -o pipeline.test ./internal/pipeline
-      # Against the image's own databases, with its sigtool. The log gives the size of the set in memory.
+      # Against the image's own databases, compared with what its sigtool unpacks. The log gives the size of the set in memory.
       - name: Load the ClamAV image's databases
         run: >-
           docker run --rm --user clamav --read-only --cap-drop ALL --security-opt no-new-privileges

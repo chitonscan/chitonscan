@@ -1,0 +1,4 @@
+# What the images are built from is the source; nothing else is sent to the builder.
+.git
+deploy/compose
+*.test

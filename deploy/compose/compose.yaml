@@ -68,3 +68,118 @@ services:
     volumes:
       - ./dex/config.yaml:/etc/dex/config.yaml:ro
     ports: ["127.0.0.1:5556:5556"]
+
+  # The service run as it is deployed, for the M1 exit test (cmd/chitond/exit_test.go), which starts it. The worker's
+  # containers share the volumes its pod would. EXIT_DIR holds the files the test writes.
+  volumes:
+    # Stands in for the pod's volumes and for freshclam: gives the directories to the service's user and puts the test
+    # signature where the databases go.
+    profiles: [exit]
+    image: postgres:19
+    user: root
+    entrypoint: ["sh", "-c"]
+    command:
+      - cp /signatures/test.hdb /db/ && chown -R 65532:65532 /db /conf /clamd /inspector && chmod 755 /db /conf /clamd /inspector
+    volumes:
+      - ./clamd/signatures:/signatures:ro
+      - clamd-db:/db
+      - clamd-config:/conf
+      - clamd-run:/clamd
+      - inspector-run:/inspector
+
+  migrate:
+    profiles: [exit]
+    build: &chitond-build {context: ../.., dockerfile: deploy/chitond/Dockerfile}
+    image: chitonscan-exit/chitond
+    command: ["migrate"]
+    environment: {CHITOND_ROLE: migrate, CHITOND_CONFIG: /etc/chitond/migrate.yaml}
+    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro"]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  config-apply:
+    profiles: [exit]
+    image: chitonscan-exit/chitond
+    command: ["config", "apply", "/etc/chitond/apply.yaml"]
+    environment: {CHITOND_ROLE: migrate, CHITOND_CONFIG: /etc/chitond/migrate.yaml}
+    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  clamd-config:
+    profiles: [exit]
+    image: chitonscan-exit/chitond
+    command: ["clamd-config"]
+    environment: {CHITOND_ROLE: worker, CHITOND_CONFIG: /etc/chitond/worker.yaml}
+    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro", "clamd-config:/etc/clamd"]
+    depends_on:
+      config-apply: {condition: service_completed_successfully}
+      volumes: {condition: service_completed_successfully}
+
+  inspector:
+    profiles: [exit]
+    build: {context: ../.., dockerfile: deploy/inspector/Dockerfile}
+    image: chitonscan-exit/inspector
+    command: ["chitond", "inspect"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges"]
+    tmpfs: ["/work:uid=65532,gid=65532"]
+    volumes: ["inspector-run:/run/inspector"]
+    depends_on:
+      volumes: {condition: service_completed_successfully}
+
+  exit-clamd:
+    profiles: [exit]
+    image: clamav/clamav-debian:1.5
+    user: "65532:65532"
+    entrypoint: ["clamd", "--foreground", "--config-file=/etc/clamd/clamd.conf"]
+    network_mode: none
+    volumes: ["clamd-config:/etc/clamd:ro", "clamd-db:/var/lib/clamav", "clamd-run:/run/clamd"]
+    healthcheck:
+      test: ["CMD", "clamdscan", "--config-file=/etc/clamd/clamd.conf", "--ping", "1"]
+      interval: 3s
+      retries: 60
+    depends_on:
+      clamd-config: {condition: service_completed_successfully}
+
+  worker:
+    profiles: [exit]
+    image: chitonscan-exit/chitond
+    environment: {CHITOND_ROLE: worker, CHITOND_CONFIG: /etc/chitond/worker.yaml}
+    volumes:
+      - ${EXIT_DIR:-./run}:/etc/chitond:ro
+      - clamd-config:/etc/clamd:ro
+      - clamd-db:/var/lib/clamav:ro
+      - clamd-run:/run/clamd
+      - inspector-run:/run/inspector
+    ports: ["127.0.0.1:9092:9090"]
+    depends_on:
+      exit-clamd: {condition: service_healthy}
+      inspector: {condition: service_started}
+      valkey: {condition: service_healthy}
+
+  ingress:
+    profiles: [exit]
+    image: chitonscan-exit/chitond
+    environment: {CHITOND_ROLE: ingress, CHITOND_CONFIG: /etc/chitond/ingress.yaml}
+    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro"]
+    ports: ["127.0.0.1:8443:8080", "127.0.0.1:9091:9090"]
+    depends_on:
+      config-apply: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      seaweedfs: {condition: service_healthy}
+
+  admin-reset:
+    profiles: [exit-commands]
+    image: chitonscan-exit/chitond
+    command: ["admin", "reset"]
+    environment: {CHITOND_ROLE: web, CHITOND_CONFIG: /etc/chitond/web.yaml}
+    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro"]
+
+volumes:
+  clamd-db:
+  clamd-config:
+  clamd-run:
+  inspector-run:

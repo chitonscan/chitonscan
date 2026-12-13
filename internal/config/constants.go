@@ -25,4 +25,24 @@ const (
 	StopDelay = 5 * time.Second
 	// DrainTimeout is how long a stopping ingress then gives the requests that are not uploads.
 	DrainTimeout = 10 * time.Second
+	// Listen is the API or UI listener.
+	Listen = ":8080"
+	// InspectTimeout is how long an inspector call making no progress may take.
+	InspectTimeout = 5 * time.Minute
+	// ClamdMaxScanTime is clamd's MaxScanTime, written into its configuration.
+	ClamdMaxScanTime = 2 * time.Minute
+)
+
+// The sockets and directories of a worker pod.
+const (
+	// ClamdSocket is the engine.
+	ClamdSocket = "/run/clamd/clamd.sock"
+	// InspectorSocket is the inspector.
+	InspectorSocket = "/run/inspector/inspector.sock"
+	// ClamdConfigDir holds clamd.conf and the values it was written from, a volume the pod's containers share.
+	ClamdConfigDir = "/etc/clamd"
+	// ClamdDBDir holds the signature databases.
+	ClamdDBDir = "/var/lib/clamav"
+	// WorkDir is the inspector's scratch directory.
+	WorkDir = "/work"
 )
