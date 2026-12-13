@@ -91,8 +91,12 @@ func New(d Deps) *Server {
 		d.Log = slog.New(slog.DiscardHandler)
 	}
 	s := &Server{
-		Deps: d, uploads: make(chan struct{}, max(d.UploadsMax, 1)),
-		uploadTimeout: config.UploadTimeout, unreadTimeout: unreadTimeout, stopDelay: config.StopDelay, drainTimeout: config.DrainTimeout,
+		Deps:          d,
+		uploads:       make(chan struct{}, max(d.UploadsMax, 1)),
+		uploadTimeout: config.UploadTimeout,
+		unreadTimeout: unreadTimeout,
+		stopDelay:     config.StopDelay,
+		drainTimeout:  config.DrainTimeout,
 	}
 	s.stop, s.endWaits = context.WithCancel(context.Background())       //nolint:gosec // G118: serve calls it
 	s.drained, s.endRequests = context.WithCancel(context.Background()) //nolint:gosec // G118: serve calls it

@@ -237,7 +237,12 @@ func (r *Reloader) reload(ctx context.Context) {
 type rulesError struct{ violations []Violation }
 
 func (e *rulesError) Error() string {
-	return fmt.Sprintf("config: %d rule(s) broken, first %s: %s", len(e.violations), e.violations[0].Rule, e.violations[0].Message)
+	return fmt.Sprintf(
+		"config: %d rule(s) broken, first %s: %s",
+		len(e.violations),
+		e.violations[0].Rule,
+		e.violations[0].Message,
+	)
 }
 
 // failed adds err to st: the violations of a broken rule, or the error.

@@ -53,8 +53,13 @@ type storedValue struct {
 
 // batches calls fn for each batch of a column's non-NULL values, in key order.
 func batches(ctx context.Context, pool *pgxpool.Pool, table, key, column string, fn func([]storedValue) error) error {
-	q := fmt.Sprintf("SELECT %[2]s::text, %[3]s FROM %[1]s WHERE %[3]s IS NOT NULL AND %[2]s::text > $1 ORDER BY %[2]s::text LIMIT %[4]d",
-		table, key, column, rekeyBatch)
+	q := fmt.Sprintf(
+		"SELECT %[2]s::text, %[3]s FROM %[1]s WHERE %[3]s IS NOT NULL AND %[2]s::text > $1 ORDER BY %[2]s::text LIMIT %[4]d",
+		table,
+		key,
+		column,
+		rekeyBatch,
+	)
 	after := ""
 	for {
 		rows, err := pool.Query(ctx, q, after)

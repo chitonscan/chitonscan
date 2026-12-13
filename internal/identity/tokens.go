@@ -14,7 +14,11 @@ import (
 // CreatePersonalToken makes a personal token for the user, with its callback signing secret, and records
 // token.create in the same transaction. It returns both values, which are shown once. The expiry must be in the
 // future and at most auth.token_max_ttl away. The web role runs it: only web may write api_tokens.
-func (s *Service) CreatePersonalToken(ctx context.Context, userID, label string, expires time.Time) (value, secret string, err error) {
+func (s *Service) CreatePersonalToken(
+	ctx context.Context,
+	userID, label string,
+	expires time.Time,
+) (value, secret string, err error) {
 	label = strings.TrimSpace(label)
 	now := s.now()
 	if label == "" || len(label) > 200 {
@@ -37,7 +41,8 @@ func (s *Service) CreatePersonalToken(ctx context.Context, userID, label string,
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var username string
-		if err := tx.QueryRow(ctx, `SELECT username FROM users WHERE id = $1 AND disabled_at IS NULL`, userID).Scan(&username); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT username FROM users WHERE id = $1 AND disabled_at IS NULL`, userID).
+			Scan(&username); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO api_tokens (id, kind, ident, token_hash, label, owner_id, callback_secret,

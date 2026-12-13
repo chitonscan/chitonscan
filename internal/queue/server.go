@@ -64,7 +64,13 @@ type Server struct {
 
 // NewServer is the worker's task servers: slots scanning tasks and callbackConcurrency other tasks at once; grace is
 // how long running tasks have to finish once Run is stopping.
-func NewServer(rdb *redis.Client, h Handlers, slots, callbackConcurrency int, grace time.Duration, log *slog.Logger) *Server {
+func NewServer(
+	rdb *redis.Client,
+	h Handlers,
+	slots, callbackConcurrency int,
+	grace time.Duration,
+	log *slog.Logger,
+) *Server {
 	return &Server{c: NewClient(rdb), h: h, slots: slots, callbackConc: callbackConcurrency, grace: grace, log: log,
 		stopCheck: config.StopCheck, retryDelay: config.RetryDelay}
 }

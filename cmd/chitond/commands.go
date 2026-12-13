@@ -82,7 +82,9 @@ func configApply(ctx context.Context, e env, args []string) error {
 func apply(ctx context.Context, pool *pgxpool.Pool, dep *config.Deployment, keys *crypt.Crypt, file *config.ApplyFile,
 	overwrite bool, log *slog.Logger) (int, error) {
 	if len(file.Locations) > 0 && dep.S3.URL == "" {
-		return 0, errors.New("the file sets storage locations, which are checked against s3.url: the deployment file has none")
+		return 0, errors.New(
+			"the file sets storage locations, which are checked against s3.url: the deployment file has none",
+		)
 	}
 	// A setting that does not exist is a mistake in the file.
 	defaults, err := json.Marshal(config.Defaults())

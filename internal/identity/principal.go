@@ -45,9 +45,9 @@ type Owner struct{ ID, Group string }
 type ScanRef struct{ UserID, GroupID string }
 
 // Authenticate resolves the request's Bearer token, or failing that its session cookie. Every refusal is
-// ErrInvalidCredentials, so the body does not say why. A session that has not finished its second factor or must change
-// its password is returned with MFAPending or PasswordChange set, not refused: the caller allows it only the routes that
-// finish those steps.
+// ErrInvalidCredentials, so the body does not say why. A session that has not finished its second factor or must
+// change its password is returned with MFAPending or PasswordChange set, not refused: the caller allows it only the
+// routes that finish those steps.
 func (s *Service) Authenticate(r *http.Request) (Principal, error) {
 	ctx := r.Context()
 	if h := r.Header.Get("Authorization"); h != "" {

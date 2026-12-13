@@ -6,11 +6,19 @@ linters:
     - bodyclose
     - errorlint
     - gosec
+    - lll
     - misspell
     - noctx
     - rowserrcheck
     - sqlclosecheck
     - unconvert
+  settings:
+    lll:
+      line-length: 120
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [lll]
 
 formatters:
   enable:

@@ -70,8 +70,10 @@ type Completion struct {
 	Caution                                                                 bool
 	CautionReasons                                                          []string
 	Findings                                                                []Finding
-	CallbackPending                                                         bool       // keep resume and set callback_state pending
-	CallbackUntil                                                           *time.Time // with CallbackPending: when retrying the callback ends
+	// CallbackPending keeps resume and sets callback_state pending; CallbackUntil is then when retrying the callback
+	// ends.
+	CallbackPending bool
+	CallbackUntil   *time.Time
 }
 
 // Placement is the columns placement, placement_reason, placed_to and held_until.
@@ -166,8 +168,11 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 		add("(received_at, id) < ($%[1]d, $%[2]d)", q.Before.ReceivedAt, q.Before.ID)
 	}
 	args = append(args, q.Limit)
-	rows, err := s.pool.Query(ctx, fmt.Sprintf("SELECT %s FROM scans WHERE %s ORDER BY received_at DESC, id DESC LIMIT $%d",
-		columns, strings.Join(where, " AND "), len(args)), args...)
+	rows, err := s.pool.Query(
+		ctx,
+		fmt.Sprintf("SELECT %s FROM scans WHERE %s ORDER BY received_at DESC, id DESC LIMIT $%d",
+			columns, strings.Join(where, " AND "), len(args)),
+		args...)
 	if err != nil {
 		return nil, fmt.Errorf("records: list: %w", err)
 	}

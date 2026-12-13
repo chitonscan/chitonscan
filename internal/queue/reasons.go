@@ -26,8 +26,24 @@ const (
 // Outcomes are every outcome, and Reasons every reason.
 var (
 	Outcomes = []string{OutcomeClean, OutcomeInfected, OutcomePUA, OutcomeRejected, OutcomeFailed}
-	Reasons  = []string{ReasonBombLimit, ReasonUnopenable, ReasonUnsupportedFormat, ReasonEncryptedNoPassword,
-		ReasonEncryptedWrongPassword, ReasonPasswordTimeout, ReasonTooLarge, ReasonExecutableTooLarge, ReasonEngineLimit,
-		ReasonFetchFailed, ReasonPartFailed, ReasonFinishFailed, ReasonTimeout, ReasonQueueTimeout, ReasonExpired, ReasonCancelled,
-		ReasonPermissionRevoked, ReasonLost}
+	Reasons  = []string{
+		ReasonBombLimit,
+		ReasonUnopenable,
+		ReasonUnsupportedFormat,
+		ReasonEncryptedNoPassword,
+		ReasonEncryptedWrongPassword,
+		ReasonPasswordTimeout,
+		ReasonTooLarge,
+		ReasonExecutableTooLarge,
+		ReasonEngineLimit,
+		ReasonFetchFailed,
+		ReasonPartFailed,
+		ReasonFinishFailed,
+		ReasonTimeout,
+		ReasonQueueTimeout,
+		ReasonExpired,
+		ReasonCancelled,
+		ReasonPermissionRevoked,
+		ReasonLost,
+	}
 )

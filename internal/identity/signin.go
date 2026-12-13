@@ -78,7 +78,13 @@ func (s *Service) SignInLocal(ctx context.Context, username, password, source st
 	if err != nil {
 		return Session{}, err
 	}
-	return Session{Cookie: cookie, ExpiresAt: expires, MFAPending: pending, Enrol: enrol, PasswordChange: u.passwordChange}, nil
+	return Session{
+		Cookie:         cookie,
+		ExpiresAt:      expires,
+		MFAPending:     pending,
+		Enrol:          enrol,
+		PasswordChange: u.passwordChange,
+	}, nil
 }
 
 func (s *Service) newSession(ctx context.Context, userID string, mfaDone bool) (string, time.Time, error) {
@@ -178,8 +184,9 @@ func (s *Service) useRecovery(ctx context.Context, userID, code string) (bool, e
 	return tag.RowsAffected() == 1, nil
 }
 
-// SetPassword changes a local user's password, given the old one. It clears password_change_required. The source address
-// and the username are throttled as at sign-in, so that a session does not allow the old password to be guessed.
+// SetPassword changes a local user's password, given the old one. It clears password_change_required. The source
+// address and the username are throttled as at sign-in, so that a session does not allow the old password to be
+// guessed.
 func (s *Service) SetPassword(ctx context.Context, userID, old, newPassword, source string) error {
 	try := &attempt{s: s}
 	defer try.end(ctx)
@@ -189,7 +196,8 @@ func (s *Service) SetPassword(ctx context.Context, userID, old, newPassword, sou
 	var username string
 	var hash *string
 	var disabled bool
-	err := s.pool.QueryRow(ctx, `SELECT username, password_hash, disabled_at IS NOT NULL FROM users WHERE id = $1`, userID).
+	err := s.pool.QueryRow(ctx, `SELECT username, password_hash, disabled_at IS NOT NULL
+		FROM users WHERE id = $1`, userID).
 		Scan(&username, &hash, &disabled)
 	switch {
 	case pgNoRows(err):

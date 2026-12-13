@@ -175,7 +175,10 @@ func (l *limited) Write(p []byte) (int, error) {
 
 // search runs the embedded search over an artefact of at most in.EmbeddedMax bytes, and collects its ends when the
 // caller does not have them. skipped is an artefact that was too large to search.
-func (c *Client) search(ctx context.Context, in DetectInput) (found []Signature, collected *ends, skipped bool, err error) {
+func (c *Client) search(
+	ctx context.Context,
+	in DetectInput,
+) (found []Signature, collected *ends, skipped bool, err error) {
 	if in.Head == nil {
 		collected = &ends{}
 		if in.Stream == nil {

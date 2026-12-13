@@ -138,7 +138,12 @@ func (c *client) poll(ctx context.Context, id string) (*ScanResult, error) {
 }
 
 func (c *client) get(ctx context.Context, id string) (answer, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base.JoinPath("v1", "scans", url.PathEscape(id)).String(), nil)
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		c.base.JoinPath("v1", "scans", url.PathEscape(id)).String(),
+		nil,
+	)
 	if err != nil {
 		return answer{}, err
 	}

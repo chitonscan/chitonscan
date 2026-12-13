@@ -78,7 +78,8 @@ func parse(r *http.Request, p identity.Principal) (upload, error) {
 }
 
 func validName(name string) bool {
-	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxName && !strings.ContainsFunc(name, unicode.IsControl)
+	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxName &&
+		!strings.ContainsFunc(name, unicode.IsControl)
 }
 
 // submit admits an upload, stores it, queues it and answers.
@@ -116,8 +117,14 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, p identity.Princ
 
 // receiveOne takes one of the pod's upload places, admits the scan and stores its body. On any failure the scan is
 // given up.
-func (s *Server) receiveOne(w http.ResponseWriter, r *http.Request, p identity.Principal, owner identity.Owner, u upload,
-	settings config.Settings) (*records.Scan, store.Hashes, error) {
+func (s *Server) receiveOne(
+	w http.ResponseWriter,
+	r *http.Request,
+	p identity.Principal,
+	owner identity.Owner,
+	u upload,
+	settings config.Settings,
+) (*records.Scan, store.Hashes, error) {
 	select {
 	case s.uploads <- struct{}{}:
 		defer func() { <-s.uploads }()
@@ -219,7 +226,10 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, row *records.Sc
 	defer cancel()
 	// A read that is waiting for the client does not see the context.
 	control := http.NewResponseController(w)
-	if err := control.SetReadDeadline(time.Now().Add(s.uploadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := control.SetReadDeadline(
+		time.Now().Add(s.uploadTimeout),
+	); err != nil &&
+		!errors.Is(err, http.ErrNotSupported) {
 		return store.Hashes{}, false, fmt.Errorf("frontdoor: the upload's deadline: %w", err)
 	}
 	defer func() { _ = control.SetReadDeadline(time.Time{}) }()
@@ -245,7 +255,10 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, row *records.Sc
 			return store.Hashes{}, false, failed(err)
 		}
 		if !validName(part.FileName()) {
-			return store.Hashes{}, false, refuseWith(codeSchema, "the file name is at most 255 characters, with no control character")
+			return store.Hashes{}, false, refuseWith(
+				codeSchema,
+				"the file name is at most 255 characters, with no control character",
+			)
 		}
 		// The name parameter, already on the row, is kept in place of the file's.
 		if row.FileName == nil {
