@@ -35,8 +35,8 @@ type inspector struct {
 	socket string
 }
 
-// newInspector serves a supervisor whose tools are those given, waits until it is ready and returns a client for it.
-func newInspector(t *testing.T, magika, binwalk string, timeout time.Duration) inspector {
+// newInspector serves a supervisor whose launcher and tools are those given, waits until it is ready and returns a client for it.
+func newInspector(t *testing.T, launcher, magika, binwalk string, timeout time.Duration) inspector {
 	t.Helper()
 	dir := shortDir(t)
 	work := filepath.Join(dir, "work")
@@ -44,7 +44,7 @@ func newInspector(t *testing.T, magika, binwalk string, timeout time.Duration) i
 		t.Fatal(err)
 	}
 	s, err := NewSupervisor(Config{
-		Self: []string{standIn(t, dir, "chitond")}, Magika: magika, Binwalk: binwalk, WorkDir: work,
+		Exec: launcher, Self: []string{standIn(t, dir, "chitond")}, Magika: magika, Binwalk: binwalk, WorkDir: work,
 		Log: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
@@ -76,7 +76,8 @@ func newInspector(t *testing.T, magika, binwalk string, timeout time.Duration) i
 func fakes(t *testing.T, timeout time.Duration) inspector {
 	t.Helper()
 	dir := shortDir(t)
-	return newInspector(t, standIn(t, dir, "fake-magika"), standIn(t, dir, "fake-binwalk"), timeout)
+	return newInspector(t, standIn(t, dir, "inspect-exec"), standIn(t, dir, "fake-magika"), standIn(t, dir, "fake-binwalk"),
+		timeout)
 }
 
 const anySize = 1 << 30
@@ -378,7 +379,8 @@ func TestNotReadyWithoutTheFilter(t *testing.T) {
 	dir := shortDir(t)
 	magika := standIn(t, dir, "fake-magika")
 	s, err := NewSupervisor(Config{
-		Self: []string{standIn(t, dir, "nofilter")}, Magika: magika, Binwalk: standIn(t, dir, "fake-binwalk"),
+		Exec: standIn(t, dir, "nofilter"), Self: []string{standIn(t, dir, "chitond")}, Magika: magika,
+		Binwalk: standIn(t, dir, "fake-binwalk"),
 		WorkDir: shortDir(t), Log: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
@@ -397,5 +399,34 @@ func TestNotReadyWithoutTheFilter(t *testing.T) {
 		if w.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s answers %d, want 503", r, w.Code)
 		}
+	}
+}
+
+// Without this a tool could read the memory of the supervisor, which is not confined.
+func TestToolCannotReadTheSupervisorsMemory(t *testing.T) {
+	dir := shortDir(t)
+	if _, err := NewSupervisor(Config{Self: []string{"chitond"}}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.CreateTemp(dir, "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+	p, err := start(standIn(t, dir, "inspect-exec"), dir, nil, out, standIn(t, dir, "probe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-p.exited
+	if p.err != nil {
+		t.Fatalf("the probe: %v", p.failure())
+	}
+	got, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The kernel allows root to read any process.
+	if os.Getuid() != 0 && string(got) != "supervisor_memory=EACCES\n" {
+		t.Errorf("the supervisor's memory could be opened: %s", got)
 	}
 }

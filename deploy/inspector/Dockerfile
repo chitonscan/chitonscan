@@ -1,4 +1,5 @@
-# The inspector: chitond, run as `chitond inspect`, and its tools, for amd64 and arm64.
+# The inspector: chitond, run as `chitond inspect`, inspect-exec, which starts each tool under the filter, and the
+# tools, for amd64 and arm64.
 # See docs/lld/inspect.md in chitonscan-design.
 # Build from the repository root: docker build -f deploy/inspector/Dockerfile .
 
@@ -16,10 +17,11 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/chitond ./cmd/chitond
+RUN CGO_ENABLED=0 go build -trimpath -o /out/chitond ./cmd/chitond \
+    && CGO_ENABLED=0 go build -trimpath -o /out/inspect-exec ./cmd/inspect-exec
 
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update && apt-get install -y --no-install-recommends libfontconfig1 liblzma5 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/bin/binwalk-pipe /out/bin/magika-pipe /usr/local/bin/
-COPY --from=chitond /out/chitond /usr/local/bin/chitond
+COPY --from=chitond /out/chitond /out/inspect-exec /usr/local/bin/
 USER 65532:65532

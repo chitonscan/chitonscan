@@ -14,9 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -31,6 +30,7 @@ const (
 
 // Config is what the supervisor is given. It has no settings: the worker sends what each job needs.
 type Config struct {
+	Exec    string   // inspect-exec, which starts each tool under the filter
 	Self    []string // the command that runs `chitond inspect`, such as {"/usr/local/bin/chitond", "inspect"}
 	Magika  string   // magika-pipe
 	Binwalk string   // binwalk-pipe
@@ -48,14 +48,14 @@ type Supervisor struct {
 // NewSupervisor makes the process non-dumpable, so that a tool cannot read or write its memory, and returns a
 // Supervisor that is not ready until Check succeeds.
 func NewSupervisor(cfg Config) (*Supervisor, error) {
-	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+	if _, _, err := syscall.Syscall(syscall.SYS_PRCTL, syscall.PR_SET_DUMPABLE, 0, 0); err != 0 {
 		return nil, fmt.Errorf("inspect: making the supervisor non-dumpable: %w", err)
 	}
 	magicArgs := append(append([]string{}, cfg.Self[1:]...), "magic")
 	return &Supervisor{
 		cfg:   cfg,
-		magic: &pool{self: cfg.Self, dir: cfg.WorkDir, path: cfg.Self[0], args: magicArgs},
-		model: &pool{self: cfg.Self, dir: cfg.WorkDir, path: cfg.Magika},
+		magic: &pool{launcher: cfg.Exec, dir: cfg.WorkDir, path: cfg.Self[0], args: magicArgs},
+		model: &pool{launcher: cfg.Exec, dir: cfg.WorkDir, path: cfg.Magika},
 	}, nil
 }
 
@@ -93,7 +93,7 @@ func (s *Supervisor) version(ctx context.Context, argv []string) (string, error)
 		_ = out.Close()
 		_ = os.Remove(out.Name())
 	}()
-	p, err := start(s.cfg.Self, s.cfg.WorkDir, nil, out, argv[0], argv[1:]...)
+	p, err := start(s.cfg.Exec, s.cfg.WorkDir, nil, out, argv[0], argv[1:]...)
 	if err != nil {
 		return "", err
 	}
@@ -283,7 +283,7 @@ func (s *Supervisor) search(ctx context.Context, dir string, body io.Reader, dea
 		_ = inR.Close()
 		return nil, err
 	}
-	p, err := start(s.cfg.Self, dir, inR, out, s.cfg.Binwalk)
+	p, err := start(s.cfg.Exec, dir, inR, out, s.cfg.Binwalk)
 	_ = inR.Close()
 	_ = out.Close()
 	if err != nil {

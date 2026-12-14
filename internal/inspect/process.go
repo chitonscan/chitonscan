@@ -53,11 +53,11 @@ type process struct {
 	err    error         // what Wait returned; read after exited
 }
 
-// start runs the tool at path under the filter, by way of the supervisor's own exec command. stdin and stdout may be
+// start runs the tool at path under the filter, by way of the launcher, inspect-exec. stdin and stdout may be
 // nil, for none. The caller keeps its own ends of any pipe, and closes the tool's ends once start has returned.
-func start(self []string, dir string, stdin, stdout *os.File, path string, args ...string) (*process, error) {
-	argv := slices.Concat(self[1:], []string{"exec", path}, args)
-	cmd := exec.Command(self[0], argv...) //nolint:gosec,noctx // the tools are the image's own; kill ends them
+func start(launcher, dir string, stdin, stdout *os.File, path string, args ...string) (*process, error) {
+	argv := slices.Concat([]string{path}, args)
+	cmd := exec.Command(launcher, argv...) //nolint:gosec,noctx // the tools are the image's own; kill ends them
 	cmd.Env = []string{}
 	cmd.Dir = dir
 	// The interface values must stay nil for no file: a nil *os.File in one is not nil.
@@ -121,10 +121,10 @@ func (w *worker) close() {
 // pool holds the idle processes of one long-lived tool. A request takes one or starts one, so there are at most as
 // many as requests running at once, and only one that has answered in full is used again.
 type pool struct {
-	self []string
-	dir  string
-	path string
-	args []string
+	launcher string
+	dir      string
+	path     string
+	args     []string
 
 	mu     sync.Mutex
 	idle   []*worker
@@ -157,7 +157,7 @@ func (p *pool) take() (*worker, error) {
 		return nil, err
 	}
 	defer func() { _ = outW.Close() }()
-	proc, err := start(p.self, p.dir, inR, outW, p.path, p.args...)
+	proc, err := start(p.launcher, p.dir, inR, outW, p.path, p.args...)
 	if err != nil {
 		_ = inW.Close()
 		_ = outR.Close()

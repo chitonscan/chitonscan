@@ -34,14 +34,14 @@ var libraries = map[string][]string{
 	"github.com/pressly/goose":            {"internal/db"},
 	"github.com/jackc/pgx":                {"internal/db", "internal/records", "internal/identity", "internal/audit", "internal/web", "cmd/chitond"},
 	"github.com/redis/go-redis":           {"internal/queue", "internal/cache", "internal/identity", "internal/web", "cmd/chitond"},
-	"github.com/elastic/go-seccomp-bpf":   {"internal/inspect"},
+	"github.com/elastic/go-seccomp-bpf":   {"cmd/inspect-exec"},
 	"github.com/gabriel-vasile/mimetype":  {"internal/inspect"},
 	"github.com/prometheus/client_golang": {"internal/obs"},
 	"sigs.k8s.io/yaml":                    {"internal/config"},
 	"golang.org/x/sync":                   {"cmd/chitond"},
 	"golang.org/x/crypto":                 {"internal/identity"},
-	"golang.org/x/net/bpf":                {"internal/inspect"},
-	"golang.org/x/sys/unix":               {"internal/inspect"},
+	"golang.org/x/net/bpf":                {"cmd/inspect-exec"},
+	"golang.org/x/sys/unix":               {"cmd/inspect-exec"},
 	"github.com/google/uuid":              {"internal/frontdoor"},
 	// The API contract is checked with it in tests, and nothing but tests imports it.
 	"github.com/getkin/kin-openapi":         {},
@@ -146,6 +146,23 @@ func TestLibrariesStayInTheirModules(t *testing.T) {
 					t.Errorf("%s imports %s: only %v may", dir, imp, allowed)
 				}
 			}
+		}
+	}
+}
+
+// inspect-exec starts for every tool, so it takes nothing but the standard library and the modules of its filter: every
+// other package it linked would be initialised on each start.
+func TestLauncherImportsOnlyItsFilter(t *testing.T) {
+	filter := []string{"github.com/elastic/go-seccomp-bpf", "golang.org/x/net/bpf", "golang.org/x/sys/unix"}
+	imps := imports(t)["cmd/inspect-exec"]
+	if len(imps) == 0 {
+		t.Fatal("cmd/inspect-exec imports nothing: was it moved?")
+	}
+	for _, imp := range imps {
+		// A path whose first element holds no dot is the standard library's.
+		first, _, _ := strings.Cut(imp, "/")
+		if strings.Contains(first, ".") && !slices.Contains(filter, imp) {
+			t.Errorf("cmd/inspect-exec imports %s: only the standard library and %v", imp, filter)
 		}
 	}
 }
