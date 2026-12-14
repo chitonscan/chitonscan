@@ -129,11 +129,12 @@ func (p *Pipeline) Scan(ctx context.Context, a Artefact, emit func(queue.Part) e
 		out.Result = *refused
 	case walkKind(a.Type) != "" && (k == classEncrypted || k == classLimit || k == classPUA):
 		out = Scanned{Walk: splitOf(p.settings())}
+		out.Walk.Scanned = true
 		if k == classPUA {
 			out.Result.add(reply.Signature, KindPUA)
 		}
 	default:
-		out.Result = whole(reply, a.Type, a.HasPassword)
+		out.Result = whole(reply, a.Type, a.Password != "")
 	}
 	out.Result.Detail.SignatureVersion = a.SignatureVersion
 	return out, nil

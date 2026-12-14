@@ -34,8 +34,10 @@ type Config struct {
 	Self    []string // the command that runs `chitond inspect`, such as {"/usr/local/bin/chitond", "inspect"}
 	Magika  string   // magika-pipe
 	Binwalk string   // binwalk-pipe
-	WorkDir string   // scratch, for each job a directory of its own
-	Log     *slog.Logger
+	// SevenZip is 7-Zip's program, which reads containers.
+	SevenZip string
+	WorkDir  string // scratch, for each job a directory of its own
+	Log      *slog.Logger
 }
 
 // Supervisor runs the tools for the worker's requests.
@@ -73,10 +75,16 @@ func (s *Supervisor) Check(ctx context.Context) error {
 		"mimetype": append(append([]string{s.cfg.Self[0]}, s.cfg.Self[1:]...), "magic", "--version"),
 		"magika":   {s.cfg.Magika, "--version"},
 		"binwalk":  {s.cfg.Binwalk, "--version"},
+		"7-zip":    {s.cfg.SevenZip}, // with no arguments it prints what it is, and how to use it
 	} {
 		v, err := s.version(ctx, argv)
 		if err != nil {
 			return fmt.Errorf("inspect: %s: %w", name, err)
+		}
+		if name == "7-zip" {
+			if v, err = sevenZipVersion(v); err != nil {
+				return err
+			}
 		}
 		versions[name] = v
 	}
@@ -144,6 +152,7 @@ func (s *Supervisor) Handler() http.Handler {
 		s.ask(w, r, s.model, sampleSize, &a)
 	}))
 	mux.HandleFunc("POST /embedded", ready(s.embedded))
+	mux.HandleFunc("POST /container", ready(s.container))
 	return mux
 }
 

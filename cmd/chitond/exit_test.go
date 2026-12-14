@@ -171,8 +171,8 @@ type scanner struct {
 	bin, token, certFile string
 }
 
-func (s scanner) command(t *testing.T, path string, out *bytes.Buffer) *exec.Cmd {
-	cmd := exec.CommandContext(t.Context(), s.bin, path) //nolint:gosec // the client just built
+func (s scanner) command(t *testing.T, path string, out *bytes.Buffer, flags ...string) *exec.Cmd {
+	cmd := exec.CommandContext(t.Context(), s.bin, append(flags, path)...) //nolint:gosec // the client just built
 	// SSL_CERT_FILE: the system roots, as Go reads them, are the test's certificate alone.
 	cmd.Env = append(os.Environ(), "CHITONSCAN_URL="+apiURL, "CHITONSCAN_TOKEN="+s.token, "SSL_CERT_FILE="+s.certFile)
 	cmd.Stdout, cmd.Stderr = out, out
@@ -193,6 +193,29 @@ func (s scanner) check(t *testing.T, name string, err error, out *bytes.Buffer, 
 	if code != want {
 		t.Errorf("%s: chitonscan exited %d, want %d:\n%s", name, code, want, out.String())
 	}
+}
+
+// sevenZip adds content, as name, to the archive the last argument names, in the inspector's image.
+func (s stack) sevenZip(t *testing.T, name string, content []byte, args ...string) []byte {
+	t.Helper()
+	switches, archive := args[:len(args)-1], args[len(args)-1]
+	script := `cd /work && cat >"$0" && a=$1 && shift && /usr/lib/7zip/7z a -bd "$@" "$a" "$0" >/dev/null && cat "$a"`
+	cmd := s.command(t.Context(), append([]string{"run", "--rm", "-T", "--no-deps", "--entrypoint", "sh", "inspector",
+		"-c", script, name, archive}, switches...)...)
+	var errOut bytes.Buffer
+	cmd.Stdin, cmd.Stderr = bytes.NewReader(content), &errOut
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("making %s: %v\n%s", archive, err, errOut.String())
+	}
+	return out
+}
+
+// windowsNamed makes the ZIP's entry cafX.com one that DOS made, named in code page 437.
+func windowsNamed(b []byte) []byte {
+	b = bytes.ReplaceAll(b, []byte("cafX"), []byte("caf\x82"))
+	b[bytes.LastIndex(b, []byte("PK\x01\x02"))+5] = 0 // the system of "version made by"
+	return b
 }
 
 func TestExitDeployed(t *testing.T) {
@@ -266,6 +289,35 @@ func TestExitDeployed(t *testing.T) {
 		write(t, path, string(c.content))
 		var out bytes.Buffer
 		sc.check(t, c.name, sc.command(t, path, &out).Run(), &out, c.want)
+	}
+
+	// The containers the inspector reads, made with its own 7-Zip.
+	passwordFile := filepath.Join(files, "password")
+	write(t, passwordFile, "sec ret\n")
+	wrongFile := filepath.Join(files, "wrong")
+	write(t, wrongFile, "not it\n")
+	// Zstandard, which clamd does not open, inside 7-Zip: a frame of one raw block.
+	n := len(eicar)
+	header := []byte{0x28, 0xb5, 0x2f, 0xfd, 0x20, byte(n), byte(n<<3 | 1), byte(n >> 5), 0} //nolint:gosec // 68 bytes
+	zstandard := append(header, eicar...)
+	nested := s.sevenZip(t, "setup.zst", zstandard, "out.7z")
+	// As Windows makes one: a name in code page 437, which 7-Zip rewrites and the worker reads as it is.
+	encrypted := windowsNamed(s.sevenZip(t, "cafX.com", eicar, "-tzip", "-mem=AES256", "-psec ret", "out.zip"))
+	for _, c := range []struct {
+		name    string
+		content []byte
+		want    int
+		flags   []string
+	}{
+		{name: "nested.7z", content: nested, want: 1},
+		{name: "encrypted.zip", content: encrypted, want: 1, flags: []string{"--password-file", passwordFile}},
+		{name: "wrong-password.zip", content: encrypted, want: 3, flags: []string{"--password-file", wrongFile}},
+		{name: "no-password.zip", content: encrypted, want: 3},
+	} {
+		path := filepath.Join(files, c.name)
+		write(t, path, string(c.content))
+		var out bytes.Buffer
+		sc.check(t, c.name, sc.command(t, path, &out, c.flags...).Run(), &out, c.want)
 	}
 
 	// A scan survives the worker: clamd is paused to hold it mid-way, the worker is killed, another is started.

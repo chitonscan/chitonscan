@@ -228,21 +228,18 @@ func (b storeBody) Read(p []byte) (int, error) {
 // originalKey is where ingress stores an upload.
 func originalKey(scanID string) string { return "artefacts/" + scanID + "/original" }
 
-// artefact is the scan's artefact, as pipeline takes it. withPassword reads whether a password was given, which only
-// the scan needs.
-func (w *Worker) artefact(ctx context.Context, job *queue.Job, withPassword bool) (pipeline.Artefact, error) {
+// artefact is the scan's artefact, as pipeline takes it, with the password given for it.
+func (w *Worker) artefact(ctx context.Context, job *queue.Job) (pipeline.Artefact, error) {
 	a := pipeline.Artefact{
 		ScanID: job.ID,
 		Reader: reader{st: w.Store, key: originalKey(job.ID), size: job.Size},
 		Hashes: pipeline.Hashes{SHA256: job.SHA256, SHA1: job.SHA1, MD5: job.MD5},
 		Type:   job.Format, SignatureVersion: w.Signatures.Version().Signature,
 	}
-	if withPassword {
-		pw, err := w.Queue.Password(ctx, job.ID)
-		if err != nil {
-			return a, w.fromQueue(ctx, err)
-		}
-		a.HasPassword = pw != ""
+	pw, err := w.Queue.Password(ctx, job.ID)
+	if err != nil {
+		return a, w.fromQueue(ctx, err)
 	}
+	a.Password = pw
 	return a, nil
 }

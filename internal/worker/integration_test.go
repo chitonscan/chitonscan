@@ -94,6 +94,12 @@ func (textInspector) Detect(context.Context, inspect.DetectInput) (inspect.Detec
 }
 func (textInspector) Versions() map[string]string { return map[string]string{} }
 func (textInspector) Ping(context.Context) error  { return nil }
+func (textInspector) ListContainer(context.Context, io.Reader, inspect.Container) (inspect.Listing, error) {
+	return inspect.Listing{}, errors.New("not in these tests")
+}
+func (textInspector) OpenContainer(context.Context, io.Reader, inspect.Container) (inspect.Entries, error) {
+	return nil, errors.New("not in these tests")
+}
 
 // archiveInspector names ZIPs, GZIPs, XZ and Zstandard streams by their first bytes, and everything else text.
 type archiveInspector struct{ textInspector }

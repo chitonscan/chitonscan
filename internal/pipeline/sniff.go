@@ -1,6 +1,15 @@
 package pipeline
 
-import "bytes"
+import (
+	"bytes"
+	"compress/zlib"
+	"encoding/binary"
+	"errors"
+	"io"
+	"math"
+
+	"github.com/ulikunitz/xz/lzma"
+)
 
 // What the first bytes of an archive's entry say it is, for the check of which archives are walked and for the walk.
 // The fixed signatures only: a compound document may be an office document or an MSI, which the inspector's magic
@@ -14,6 +23,7 @@ const (
 	sigBZIP2    = "bzip2"
 	sigXZ       = "xz"
 	sigZstd     = "zstd"
+	sigZlib     = "zlib"
 	sigDEB      = "deb"
 	sigRPM      = "rpm"
 	sigRAR      = "rar"
@@ -23,6 +33,10 @@ const (
 	sigVHD      = "vhd"
 	sigVHDX     = "vhdx"
 	sigCompound = "ole"
+	sigCAB      = "cab"
+	sigCPIO     = "cpio"
+	sigSquashFS = "squashfs"
+	sigLZMA     = "lzma"
 )
 
 const (
@@ -31,6 +45,8 @@ const (
 	sniffSize = 39 << 10
 	// vhdFooter is the last bytes of a fixed VHD, which is marked nowhere else.
 	vhdFooter = 512
+	// zlibProbe is how much of what looks like a zlib stream is inflated to see that it is one.
+	zlibProbe = 4 << 10
 )
 
 // prefixes are the signatures at the start.
@@ -51,6 +67,12 @@ var prefixes = []struct {
 	{"conectix", sigVHD},
 	{"vhdxfile", sigVHDX},
 	{"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", sigCompound},
+	{"MSCF\x00\x00\x00\x00", sigCAB},
+	{"070701", sigCPIO},
+	{"070702", sigCPIO},
+	{"070707", sigCPIO},
+	{"\xc7\x71", sigCPIO}, // the binary form
+	{"hsqs", sigSquashFS},
 }
 
 // sniff names what head, the first sniffSize bytes of an entry or all of a shorter one, starts as.
@@ -68,6 +90,8 @@ func sniff(head []byte) string {
 		return sigZstd
 	case at(head, 257, "ustar"):
 		return sigTAR
+	case isZlib(head):
+		return sigZlib
 	}
 	// Volume descriptors are 2 KiB each, from 32 KiB.
 	for off := 32 << 10; off < sniffSize; off += 2 << 10 {
@@ -78,7 +102,63 @@ func sniff(head []byte) string {
 			return sigISO
 		}
 	}
+	if isLZMA(head) {
+		return sigLZMA
+	}
 	return sigNone
+}
+
+// guessed are the kinds known by no signature of their own, only by a header that other content can pass for and a
+// trial. One that then cannot be read was not one.
+func guessed(kind string) bool { return kind == sigZlib || kind == sigLZMA }
+
+// The header of an LZMA stream: its properties, its dictionary's size, its content's size, and the coder's first byte,
+// which is zero.
+const lzmaHeader = 13
+
+// isLZMA reports that head starts an LZMA stream, which has no signature: a header the tools write, and a first part
+// that decodes.
+func isLZMA(head []byte) bool {
+	if len(head) <= lzmaHeader || head[0] >= 9*5*5 || head[lzmaHeader] != 0 {
+		return false
+	}
+	dictionary := binary.LittleEndian.Uint32(head[1:])
+	lowest := dictionary & -dictionary
+	// 2^n, or 2^n + 2^(n-1).
+	if dictionary < lzma.MinDictCap || dictionary != lowest && uint64(dictionary) != 3*uint64(lowest) {
+		return false
+	}
+	if size := binary.LittleEndian.Uint64(head[5:]); size != math.MaxUint64 && size >= 1<<48 {
+		return false
+	}
+	// The trial gives no more than zlibProbe bytes, so no distance in it passes that: the decoder is given that much
+	// dictionary, not what the header asks for.
+	trial := bytes.Clone(head)
+	binary.LittleEndian.PutUint32(trial[1:], zlibProbe)
+	z, err := lzma.NewReader(bytes.NewReader(trial))
+	if err != nil {
+		return false
+	}
+	n, err := io.CopyN(io.Discard, z, zlibProbe)
+	return n > 0 && (err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+}
+
+// isZlib reports that head starts a zlib stream. Its header is two bytes with a check that one pair in a thousand
+// passes by chance, so the first of the content has to inflate too. A stream that stops short, or whose checksum is
+// wrong, is still one: it is for the walk to find it broken.
+func isZlib(head []byte) bool {
+	// Deflate, a window of at most 32 KiB, no preset dictionary, and the header's check.
+	if len(head) < 2 || head[0]&0x0f != 8 || head[0]>>4 > 7 || head[1]&0x20 != 0 ||
+		binary.BigEndian.Uint16(head)%31 != 0 {
+		return false
+	}
+	z, err := zlib.NewReader(bytes.NewReader(head))
+	if err != nil {
+		return false
+	}
+	n, err := io.CopyN(io.Discard, z, zlibProbe)
+	return err == nil || errors.Is(err, io.EOF) || errors.Is(err, zlib.ErrChecksum) ||
+		errors.Is(err, io.ErrUnexpectedEOF) && n > 0
 }
 
 // isFixedVHD reports that tail, an entry's last bytes, is a fixed VHD's footer.

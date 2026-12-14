@@ -13,6 +13,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
 	"github.com/chitonscan/chitonscan/internal/inspect"
+	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
 
@@ -27,6 +28,9 @@ type Reader interface {
 type Inspector interface {
 	Detect(ctx context.Context, in inspect.DetectInput) (inspect.Detection, error)
 	Versions() map[string]string
+	// ListContainer and OpenContainer read the containers the worker does not parse.
+	ListContainer(ctx context.Context, src io.Reader, job inspect.Container) (inspect.Listing, error)
+	OpenContainer(ctx context.Context, src io.Reader, job inspect.Container) (inspect.Entries, error)
 }
 
 // Engine is clamd.
@@ -53,8 +57,8 @@ type Artefact struct {
 	// Type is the one Prepare agreed, as the job record keeps it; Prepare does not read it.
 	Type string
 	// Split is the job record's, for an artefact scanned in chunks or walked; nil for one scanned whole.
-	Split       *Split
-	HasPassword bool // an archive password was given with the request
+	Split    *Split
+	Password obs.Secret // the archive password given with the request; "" when none was
 	// SignatureVersion is the worker's clamd's, recorded with what is found.
 	SignatureVersion string
 }
@@ -66,6 +70,8 @@ const (
 	ReasonEngineLimit         = queue.ReasonEngineLimit
 	ReasonEncryptedNoPassword = queue.ReasonEncryptedNoPassword
 	ReasonUnopenable          = queue.ReasonUnopenable
+
+	ReasonEncryptedWrongPassword = queue.ReasonEncryptedWrongPassword
 )
 
 // The kinds of finding, and their severities.

@@ -1,0 +1,34 @@
+package main
+
+import (
+	"runtime"
+	"runtime/debug"
+	"syscall"
+	"unsafe"
+)
+
+// execLimited becomes the program at args[0] with its address space limited to limit bytes.
+//
+// The limit is below what this process, a Go program, already has mapped, so that from the moment it is set nothing
+// more can be mapped here: everything execve needs is made first, and nothing after it allocates.
+func execLimited(args []string, limit uint64) error {
+	path, err := syscall.BytePtrFromString(args[0])
+	if err != nil {
+		return err
+	}
+	argv, err := syscall.SlicePtrFromStrings(args)
+	if err != nil {
+		return err
+	}
+	envv := []*byte{nil}
+	debug.SetGCPercent(-1)
+	runtime.LockOSThread()
+	if err := syscall.Setrlimit(syscall.RLIMIT_AS, &syscall.Rlimit{Cur: limit, Max: limit}); err != nil {
+		return err
+	}
+	_, _, errno := syscall.RawSyscall(syscall.SYS_EXECVE,
+		uintptr(unsafe.Pointer(path)),     //nolint:gosec // execve takes pointers
+		uintptr(unsafe.Pointer(&argv[0])), //nolint:gosec // as above
+		uintptr(unsafe.Pointer(&envv[0]))) //nolint:gosec // as above
+	return errno
+}

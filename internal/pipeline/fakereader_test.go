@@ -1,0 +1,236 @@
+package pipeline
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+
+	"github.com/ulikunitz/xz/lzma"
+
+	"github.com/chitonscan/chitonscan/internal/inspect"
+)
+
+// fakeReader stands in for the inspector's container reader. It opens a ZIP and an LZMA stream as they are; any other
+// container is its format's signature and then a packed, in JSON.
+type fakeReader struct {
+	failure error                              // every request fails so
+	midway  error                              // the content of an entry fails so
+	after   error                              // what is said once the last entry is read
+	change  func(n int, e *inspect.Entry) bool // false drops the entry
+	jobs    []inspect.Container
+}
+
+const fakePassword = "sec ret"
+
+type packed struct {
+	Entries    []packedEntry
+	Closed     bool  // the listing needs the password
+	Dictionary int64 `json:",omitempty"`
+}
+
+// blob is content that JSON carries as it is, which it does not a string that is not UTF-8.
+type blob string
+
+func (b blob) MarshalText() ([]byte, error) {
+	return []byte(base64.StdEncoding.EncodeToString([]byte(b))), nil
+}
+
+func (b *blob) UnmarshalText(text []byte) error {
+	raw, err := base64.StdEncoding.DecodeString(string(text))
+	*b = blob(raw)
+	return err
+}
+
+type packedEntry struct {
+	Name           string
+	Data           blob
+	Encrypted, Dir bool  `json:",omitempty"`
+	Size           int64 `json:",omitempty"` // what the listing declares, when not the content's
+}
+
+var magics = map[string]string{
+	inspect.Format7z: signature7z, inspect.FormatCAB: "MSCF\x00\x00\x00\x00", inspect.FormatCPIO: "070701",
+	inspect.FormatAr: "!<arch>\ndebian-binary\n", inspect.FormatSquashFS: "hsqs",
+}
+
+// pack is a container of format, as the fake reads it.
+func pack(format string, p packed) []byte {
+	b, err := json.Marshal(p)
+	if err != nil {
+		panic(err)
+	}
+	return append([]byte(magics[format]), b...)
+}
+
+type unpacked struct {
+	listing inspect.Listing
+	data    []string
+	fault   []error // for each entry, what reading it meets
+}
+
+func corruptFault(text string) error {
+	return &inspect.ContainerError{Kind: inspect.ErrorCorrupt, Text: text}
+}
+
+func (f *fakeReader) read(src io.Reader, job inspect.Container) (unpacked, error) {
+	f.jobs = append(f.jobs, job)
+	var u unpacked
+	if f.failure != nil {
+		return u, f.failure
+	}
+	b, err := io.ReadAll(src)
+	if err != nil {
+		return u, err
+	}
+	password := string(job.Password)
+	add := func(e inspect.Entry, data string, fault error) {
+		u.listing.Entries, u.data, u.fault = append(u.listing.Entries, e), append(u.data, data), append(u.fault, fault)
+	}
+	switch job.Format {
+	case inspect.FormatZIP:
+		z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			return u, corruptFault("zip")
+		}
+		for _, file := range z.File {
+			raw, err := file.OpenRaw()
+			if err != nil {
+				return u, corruptFault("zip entry")
+			}
+			data, err := io.ReadAll(raw)
+			if err != nil {
+				return u, corruptFault("zip data")
+			}
+			var fault error
+			switch {
+			case file.Flags&1 != 0 && password != fakePassword:
+				fault, data = &inspect.ContainerError{Kind: inspect.ErrorPassword}, nil
+			case file.Method == 98:
+				fault, data = &inspect.ContainerError{Kind: inspect.ErrorUnsupported}, nil
+			case file.Method == zip.Deflate:
+				data = nil // the walker reads these itself
+			}
+			add(inspect.Entry{Name: strings.TrimSuffix(file.Name, "/"), Size: int64(file.UncompressedSize64), //nolint:gosec // small
+				CRC: file.CRC32, Encrypted: file.Flags&1 != 0}, string(data), fault)
+		}
+	case inspect.FormatLZMA:
+		z, err := lzma.ReaderConfig{}.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return u, corruptFault("lzma")
+		}
+		data, err := io.ReadAll(io.LimitReader(z, 4<<20))
+		var fault error
+		if err != nil {
+			fault = corruptFault("lzma data")
+		}
+		add(inspect.Entry{Size: -1}, string(data), fault)
+	default:
+		at := bytes.Index(b, []byte(magics[job.Format]))
+		if at < 0 {
+			return u, corruptFault("no signature")
+		}
+		var p packed
+		d := json.NewDecoder(bytes.NewReader(b[at+len(magics[job.Format]):]))
+		if d.Decode(&p) != nil {
+			return u, corruptFault("not packed")
+		}
+		if p.Closed && password != fakePassword {
+			return u, &inspect.ContainerError{Kind: inspect.ErrorPassword}
+		}
+		u.listing.Offset, u.listing.Size = int64(at), int64(len(magics[job.Format]))+d.InputOffset()
+		u.listing.Dictionary = p.Dictionary
+		for _, e := range p.Entries {
+			var fault error
+			if e.Encrypted && password != fakePassword {
+				fault, e.Data = &inspect.ContainerError{Kind: inspect.ErrorPassword}, ""
+			}
+			size := max(int64(len(e.Data)), e.Size)
+			if fault != nil {
+				size = 1
+			}
+			add(inspect.Entry{Name: e.Name, Size: size, Dir: e.Dir, Encrypted: e.Encrypted}, string(e.Data), fault)
+		}
+	}
+	// As the inspector judges a listing.
+	var total int64
+	for _, e := range u.listing.Entries {
+		total += max(e.Size, 0)
+	}
+	switch {
+	case len(u.listing.Entries) > job.Limits.Entries:
+		return u, &inspect.ContainerError{Kind: inspect.ErrorEntries}
+	case total > job.Limits.Size:
+		return u, &inspect.ContainerError{Kind: inspect.ErrorSize}
+	case u.listing.Dictionary > job.Limits.Memory:
+		return u, &inspect.ContainerError{Kind: inspect.ErrorMemory}
+	}
+	return u, nil
+}
+
+func (f *fakeReader) ListContainer(_ context.Context, src io.Reader, job inspect.Container) (inspect.Listing, error) {
+	u, err := f.read(src, job)
+	if err != nil {
+		return inspect.Listing{}, err
+	}
+	return u.listing, nil
+}
+
+func (f *fakeReader) OpenContainer(_ context.Context, src io.Reader, job inspect.Container) (inspect.Entries, error) {
+	u, err := f.read(src, job)
+	if err != nil {
+		return nil, err
+	}
+	return &fakeEntries{u: u, f: f}, nil
+}
+
+type fakeEntries struct {
+	u    unpacked
+	f    *fakeReader
+	n    int
+	late error // of an entry whose content was asked for, met after it as the trailer is
+}
+
+func (c *fakeEntries) Dictionary() int64      { return c.u.listing.Dictionary }
+func (c *fakeEntries) Layout() inspect.Layout { return c.u.listing.Layout }
+func (c *fakeEntries) Close() error           { return nil }
+
+func (c *fakeEntries) Next() (inspect.Entry, io.Reader, error) {
+	for c.n < len(c.u.data) {
+		n := c.n
+		c.n++
+		e := c.u.listing.Entries[n]
+		if c.f.change != nil && !c.f.change(n, &e) {
+			continue
+		}
+		var body io.Reader = strings.NewReader(c.u.data[n])
+		switch {
+		case c.u.fault[n] != nil:
+			c.late = c.u.fault[n]
+			body = io.MultiReader(body, errorReader{c.u.fault[n]})
+		case c.f.midway != nil:
+			body = errorReader{c.f.midway}
+		}
+		return e, body, nil
+	}
+	if c.late != nil {
+		return inspect.Entry{}, nil, c.late
+	}
+	if c.f.after != nil {
+		return inspect.Entry{}, nil, c.f.after
+	}
+	return inspect.Entry{}, nil, io.EOF
+}
+
+type errorReader struct{ err error }
+
+func (r errorReader) Read([]byte) (int, error) {
+	if r.err == nil {
+		return 0, errors.New("no error to give")
+	}
+	return 0, r.err
+}

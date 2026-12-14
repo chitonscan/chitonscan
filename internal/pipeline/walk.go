@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -81,11 +82,18 @@ type walker struct {
 	failed atomic.Bool
 
 	unopened bool // a nested archive could not be opened
+	complete bool // all of the artefact's own archive has been read
 }
 
 // walk reads the artefact's entries into bundles and parts of their own, and gives what the walk itself found.
 func (p *Pipeline) walk(ctx context.Context, a Artefact, kind string, emit func(queue.Part) error) (PartResult, error) {
-	return p.walkFrom(ctx, a, 0, emit, func(w *walker) error { return w.archive(kind, a.Reader, 1, nil) })
+	return p.walkFrom(ctx, a, 0, emit, func(w *walker) error {
+		if err := w.archive(kind, a.Reader, 1, nil); err != nil {
+			return err
+		}
+		w.complete = true
+		return nil
+	})
 }
 
 // walkAppended walks the ZIP appended to a program that is also cut into chunks, if there is one. The walk's parts
@@ -155,7 +163,25 @@ func (p *Pipeline) walkFrom(ctx context.Context, a Artefact, next int, emit func
 			return PartResult{}, err
 		}
 	}
+	if w.complete && !r.Rejected {
+		if err := w.whole(); err != nil {
+			return PartResult{}, err
+		}
+	}
 	return r, nil
+}
+
+// whole queues the artefact itself as one more part, so that signatures on the container's own bytes apply: one
+// walked for another reason than that it expands to too much to be given to clamd at once. As for a nested archive
+// stored whole, what clamd then says of encryption or its limits is ignored.
+func (w *walker) whole() error {
+	split, size := w.a.Split, w.a.Reader.Size()
+	if split.Scanned || size <= 0 || size > int64(w.s.ScanMaxFileBytes) || w.l.expanded > split.WalkAbove {
+		return nil
+	}
+	n := w.next
+	w.next++
+	return emitPart(w.emit, n, "", partPayload{Length: size, Nested: true})
 }
 
 // errStop ends the walk for a check that could not be made; the check's own error is what is reported.
@@ -163,39 +189,78 @@ var errStop = errors.New("pipeline: a check failed")
 
 // archive walks the archive of kind held in r, which is at depth, at location.
 func (w *walker) archive(kind string, r Reader, depth int, location []string) error {
-	return members(w.ctx, kind, r, w.l, func(m member) error {
+	fn := func(m member) error {
 		at := location
 		if m.name != "" {
 			at = append(slices.Clip(location), m.name)
 		}
 		return w.entry(m, depth, at)
-	})
+	}
+	switch {
+	case containerFormats[kind] != "":
+		return w.p.containerMembers(w.ctx, kind, r, w.l, w.a.Password, true, fn)
+	case kind == sigZIP:
+		z, err := w.openZIP(r)
+		if err != nil {
+			return err
+		}
+		return z.members(w.ctx, fn)
+	}
+	return members(w.ctx, kind, r, w.l, fn)
 }
+
+// openZIP opens a ZIP to be walked: what the worker cannot read of it, the inspector's reader does.
+func (w *walker) openZIP(r Reader) (*zipArchive, error) {
+	z, err := openZIP(w.ctx, r, w.l)
+	if err != nil {
+		return nil, err
+	}
+	z.password = w.a.Password
+	z.open = func() (*reading, error) { return w.p.openContainer(w.ctx, inspect.FormatZIP, r, w.l, w.a.Password) }
+	return z, nil
+}
+
+// closed are the archive kinds with a signature that clamd does not open.
+var closed = []string{sigZstd, sigDEB, sigSquashFS}
+
+// signature7z starts a 7-Zip archive.
+const signature7z = "7z\xbc\xaf\x27\x1c"
 
 // programs are the types that may have an archive appended which clamd opens only at or below the file limit.
 var programs = []string{"pe", "elf", "macho"}
 
 func isProgram(typ string) bool { return isOneOf(typ, programs) }
 
-// appended walks the ZIP appended to the program in r, at depth, at location; a program with none is left to its
-// chunks. So are the bytes outside the ZIP's entries, which the chunks cover.
+// appendedSearch is how far into a program an appended 7-Zip archive may start.
+const appendedSearch = 1 << 20
+
+// appended walks the ZIP or 7-Zip archive appended to the program in r, at depth, at location; a program with neither
+// is left to its chunks. So are the bytes outside the archive, which the chunks cover.
 func (w *walker) appended(r Reader, depth int, location []string) error {
 	s := &source{at: newReaderAt(w.ctx, r)}
 	z, err := zip.NewReader(&budget{r: s, left: int64(w.l.entries)*directoryBytes + 1<<20}, r.Size())
+	fn := func(m member) error {
+		if m.gap {
+			return nil
+		}
+		return w.entry(m, depth, append(slices.Clip(location), m.name))
+	}
 	switch {
 	case s.err != nil:
 		return s.err
 	case errors.As(err, new(*bomb)):
 		return err
-	case err != nil || len(z.File) == 0:
-		return nil // nothing that opens as a ZIP
-	}
-	err = members(w.ctx, sigZIP, r, w.l, func(m member) error {
-		if m.gap {
-			return nil
+	case err != nil || len(z.File) == 0: // nothing that opens as a ZIP
+		head, err := readRange(w.ctx, r, 0, min(r.Size(), appendedSearch+int64(len(signature7z))))
+		if err != nil || !bytes.Contains(head, []byte(signature7z)) {
+			return err
 		}
-		return w.entry(m, depth, append(slices.Clip(location), m.name))
-	})
+		return w.opened(w.p.containerMembers(w.ctx, sigSevenZip, r, w.l, w.a.Password, false, fn))
+	}
+	opened, err := w.openZIP(r)
+	if err == nil {
+		err = opened.members(w.ctx, fn)
+	}
 	return w.opened(err)
 }
 
@@ -219,8 +284,6 @@ func (w *walker) entry(m member, depth int, location []string) error {
 		return err
 	}
 	switch {
-	case m.encrypted && w.a.HasPassword:
-		return &rejection{ReasonUnopenable, "encrypted, and cannot be opened with the password"}
 	case m.encrypted:
 		return &rejection{reason: ReasonEncryptedNoPassword}
 	case m.unreadable:
@@ -235,11 +298,13 @@ func (w *walker) entry(m member, depth int, location []string) error {
 	}
 	body := io.MultiReader(newBytes(head), in)
 	switch kind := sniff(head); kind {
-	case sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd:
+	case sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd, sigZlib, sigSevenZip, sigCAB, sigCPIO, sigDEB, sigSquashFS,
+		sigLZMA:
 		// A gap need not be a whole archive, whatever it starts with: it is scanned as a file, and clamd opens what it
-		// can of it. It opens nothing of a Zstandard one, which is rejected.
+		// can of it. It opens nothing of the kinds in closed, which are rejected. A guessed kind is not among them: a
+		// gap that only looks like one is not rejected for it.
 		switch {
-		case m.gap && kind == sigZstd:
+		case m.gap && slices.Contains(closed, kind):
 			return &rejection{ReasonUnsupportedFormat, kind}
 		case m.gap:
 			return w.file(body, m.size, depth, location)
@@ -493,7 +558,11 @@ func (w *walker) nested(kind string, body io.Reader, depth int, location []strin
 		}
 		r = memoryReader(held)
 	}
-	return w.opened(w.archive(kind, r, depth, location))
+	err = w.archive(kind, r, depth, location)
+	if guessed(kind) && errors.As(err, new(*corrupt)) {
+		return nil // it was not one: it is scanned as the file it is
+	}
+	return w.opened(err)
 }
 
 // partReader is a part of a walk's own, as a Reader.

@@ -9,6 +9,7 @@ import (
 	"compress/bzip2"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
 	"github.com/ulikunitz/xz/lzma"
+
+	"github.com/chitonscan/chitonscan/internal/obs"
 )
 
 // The ZIP compression methods the worker reads.
@@ -122,6 +125,7 @@ func members(ctx context.Context, kind string, r Reader, l *limits, fn func(memb
 func streamMembers(ctx context.Context, kind string, in io.Reader, s *source, l *limits,
 	fn func(member) error) error {
 	var out io.Reader
+	after := func() error { return nil } // what is left to read once the stream has ended
 	switch kind {
 	case sigTAR:
 		return tarMembers(ctx, in, s, fn)
@@ -133,6 +137,22 @@ func streamMembers(ctx context.Context, kind string, in io.Reader, s *source, l 
 		out = z
 	case sigBZIP2:
 		out = bzip2.NewReader(in)
+	case sigZlib:
+		// The decompressor reads bytes one at a time from a bufio.Reader, so it takes no more than its stream holds.
+		// What follows it, which it says nothing of, is a gap.
+		read := &tally{r: in}
+		rest := bufio.NewReader(read)
+		z, err := zlib.NewReader(rest)
+		if err != nil {
+			return s.fault(err)
+		}
+		out = z
+		after = func() error {
+			if _, err := io.Copy(io.Discard, content{z, s}); err != nil {
+				return err
+			}
+			return unsized(content{rest, s}, gapName(read.n-int64(rest.Buffered()), -1), fn)
+		}
 	case sigXZ:
 		share := &stream{l: l}
 		defer share.close()
@@ -154,15 +174,10 @@ func streamMembers(ctx context.Context, kind string, in io.Reader, s *source, l 
 		out = z
 	}
 	// A TAR inside a compressed stream is one archive with it.
-	b := bufio.NewReaderSize(content{out, s}, sniffSize)
-	head, err := b.Peek(sniffSize)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err := tarOrOne(ctx, content{out, s}, s, fn); err != nil {
 		return err
 	}
-	if sniff(head) == sigTAR {
-		return tarMembers(ctx, b, s, fn)
-	}
-	return fn(member{size: -1, r: b})
+	return after()
 }
 
 // tarMembers reads a TAR, and then what follows its end marker. A link is never followed: it has no bytes of its own.
@@ -238,6 +253,9 @@ type zipArchive struct {
 	gaps []span // the bytes that are neither an entry's nor the directory's
 	// deflated is the input of the entry last opened, if it is deflated.
 	deflated *consumed
+	// password and open are how the entries the worker cannot read are read: with no open, they are only marked.
+	password obs.Secret
+	open     func() (*reading, error)
 }
 
 // consumed counts what a decompressor takes of its input. It reads bytes one at a time, so compress/flate takes no
@@ -328,13 +346,13 @@ func between(taken []span, size int64) []span {
 	return out
 }
 
-// gapMembers gives each of the gaps that holds anything.
-func (z *zipArchive) gapMembers(ctx context.Context, gaps []span, fn func(member) error) error {
+// gapMembers gives each of the gaps of s that holds anything.
+func gapMembers(ctx context.Context, s *source, gaps []span, fn func(member) error) error {
 	for _, g := range gaps {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		section := func() io.Reader { return content{io.NewSectionReader(z.s, g.from, g.to-g.from), z.s} }
+		section := func() io.Reader { return content{io.NewSectionReader(s, g.from, g.to-g.from), s} }
 		empty := true
 		for r := section(); empty; {
 			all, held, err := zeros(r, rangeSize)
@@ -356,23 +374,54 @@ func (z *zipArchive) gapMembers(ctx context.Context, gaps []span, fn func(member
 	return nil
 }
 
+// readable reports that the worker reads entries of method itself.
+func readable(method uint16) bool {
+	return method == zip.Store || method == zip.Deflate || method == methodBZIP2
+}
+
 // members reads the ZIP's entries. A symbolic link's target is never read: its own bytes, which hold the target's
 // path, are checked like any other entry's.
 func (z *zipArchive) members(ctx context.Context, fn func(member) error) error {
+	var other *reading
+	if z.open != nil && z.needsReader(z.password) {
+		var err error
+		if other, err = z.open(); err != nil {
+			return err
+		}
+		defer other.close()
+	}
 	gaps := slices.Clone(z.gaps)
 	for _, f := range z.z.File {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		m := member{name: f.Name, size: int64(min(f.UncompressedSize64, 1<<62))} //nolint:gosec // bounded
+		var theirs io.Reader
+		if other != nil {
+			e, body, err := other.next()
+			if errors.Is(err, io.EOF) {
+				return &corrupt{errors.New("the reader gives fewer entries than the directory")}
+			}
+			if err != nil {
+				return err
+			}
+			if err := agrees(f, e); err != nil {
+				return err
+			}
+			theirs = body
+		}
+		z.deflated = nil
 		switch {
+		case theirs != nil && (f.Flags&1 != 0 || !readable(f.Method)):
+			if m.size > 0 {
+				m.r = theirs
+			}
 		case f.Flags&1 != 0:
 			m.encrypted = true
-		case f.Method != zip.Store && f.Method != zip.Deflate && f.Method != methodBZIP2:
+		case !readable(f.Method):
 			m.unreadable = true
 		case m.size > 0 || f.CompressedSize64 > 0:
 			// An entry that declares no bytes and holds some is read, so that the lie is found.
-			z.deflated = nil
 			body, err := f.Open()
 			if err != nil {
 				return z.s.fault(err)
@@ -393,6 +442,14 @@ func (z *zipArchive) members(ctx context.Context, fn func(member) error) error {
 			gaps = append(gaps, span{data + z.deflated.n, data + int64(f.CompressedSize64)}) //nolint:gosec // as above
 		}
 	}
+	if other != nil {
+		// What the reader says of the last entries comes after them.
+		if _, _, err := other.next(); err == nil {
+			return &corrupt{errors.New("the reader gives more entries than the directory")}
+		} else if !errors.Is(err, io.EOF) {
+			return err
+		}
+	}
 	slices.SortFunc(gaps, byStart)
-	return z.gapMembers(ctx, gaps, fn)
+	return gapMembers(ctx, z.s, gaps, fn)
 }

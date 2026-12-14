@@ -341,7 +341,7 @@ func TestWalkDecoderBudget(t *testing.T) {
 	s := config.Defaults()
 	budget(&s)
 	p := New(&byContent{}, evil{}, &fakeHashes{}, nil, 1, config.Defaults)
-	_, err := p.checkArchive(t.Context(), "xz", &memory{data: xzOf(t, tarOf(t, file{"a", small}))}, s, false)
+	_, err := p.checkArchive(t.Context(), "xz", &memory{data: xzOf(t, tarOf(t, file{"a", small}))}, s, "", false)
 	if rej := rejected(err); rej == nil || rej.text != limitDecoder {
 		t.Errorf("the check: %v", err)
 	}

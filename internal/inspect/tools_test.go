@@ -21,9 +21,10 @@ import (
 
 // These run in the inspector image, with its tools, under the filter.
 const (
-	imageExec    = "/usr/local/bin/inspect-exec"
-	imageMagika  = "/usr/local/bin/magika-pipe"
-	imageBinwalk = "/usr/local/bin/binwalk-pipe"
+	imageExec     = "/usr/local/bin/inspect-exec"
+	imageMagika   = "/usr/local/bin/magika-pipe"
+	imageBinwalk  = "/usr/local/bin/binwalk-pipe"
+	imageSevenZip = "/usr/lib/7zip/7z"
 )
 
 func picture(t *testing.T) []byte {
@@ -72,7 +73,7 @@ func gzipped(t *testing.T, content []byte) []byte {
 }
 
 func TestTools(t *testing.T) {
-	i := newInspector(t, imageExec, imageMagika, imageBinwalk, time.Minute)
+	i := newInspector(t, imageExec, imageMagika, imageBinwalk, imageSevenZip, time.Minute)
 
 	b, err := os.ReadFile("testdata/magika-standard_v3_3.min.json")
 	if err != nil || !json.Valid(b) {

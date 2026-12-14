@@ -8,6 +8,7 @@ import (
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/inspect"
+	"github.com/chitonscan/chitonscan/internal/obs"
 )
 
 // The check before an archive is queued: the bomb check and, for an archive clamd could be given whole, whether it
@@ -15,7 +16,8 @@ import (
 
 // walkKind is how an artefact or entry of this type is walked; empty for one that is not.
 func walkKind(typ string) string {
-	for _, k := range []string{sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd} {
+	for _, k := range []string{sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd, sigZlib, sigSevenZip, sigCAB, sigCPIO,
+		sigDEB, sigSquashFS, sigLZMA} {
 		if inspect.IsA(typ, k) {
 			return k
 		}
@@ -33,23 +35,31 @@ type checker struct {
 }
 
 // checkArchive reports whether the archive of kind in r is to be walked. The error is a bomb, a corrupt archive or a
-// failure. For one too large to be given whole (large), only the bomb check runs; a Zstandard stream, which clamd does
-// not open, is treated as one.
-func (p *Pipeline) checkArchive(ctx context.Context, kind string, r Reader, s config.Settings,
+// failure. For one too large to be given whole (large), only the bomb check runs. A kind that only the walker opens,
+// whether clamd does not or its entries could be looked at only by extracting them, is treated as one.
+func (p *Pipeline) checkArchive(ctx context.Context, kind string, r Reader, s config.Settings, password obs.Secret,
 	large bool) (bool, error) {
-	large = large || kind == sigZstd
+	large = large || kind == sigZstd || kind == sigZlib || containerFormats[kind] != ""
 	l := newLimits(s, r.Size())
 	c := &checker{p: p, l: l, above: int64(s.ArchiveWalkAbove)}
 	var err error
-	if kind == sigZIP {
+	switch {
+	case kind == sigZIP:
 		err = c.zip(ctx, r, large)
-	} else {
+	case containerFormats[kind] != "" && kind != sigLZMA:
+		err = c.listing(ctx, containerFormats[kind], r, password)
+	default:
 		// What a stream expands to is judged against the ratio from the first byte, as far as the probe.
 		l.probe = int64(s.ArchiveBombProbe)
 		if large {
 			c.above = l.probe
 		}
-		err = members(ctx, kind, r, l, func(m member) error { return c.member(ctx, m, 1) })
+		each := func(m member) error { return c.member(ctx, m, 1) }
+		if kind == sigLZMA {
+			err = p.containerMembers(ctx, kind, r, l, password, false, each)
+		} else {
+			err = members(ctx, kind, r, l, each)
+		}
 	}
 	switch {
 	case errors.Is(err, errWalk):
@@ -58,6 +68,29 @@ func (p *Pipeline) checkArchive(ctx context.Context, kind string, r Reader, s co
 		return false, err
 	}
 	return large, nil
+}
+
+// listing judges a container by what the inspector's reader lists in it, extracting nothing.
+func (c *checker) listing(ctx context.Context, format string, r Reader, password obs.Secret) error {
+	body, err := r.Open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = body.Close() }()
+	s := &source{r: body}
+	listing, err := c.p.inspector.ListContainer(ctx, s, containerJob(format, c.l, password))
+	if err != nil {
+		return containerFault(err, password, s)
+	}
+	for _, e := range listing.Entries {
+		if err := c.l.entry(); err != nil {
+			return err
+		}
+		if err := c.l.add(max(e.Size, 0)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // zip judges a ZIP by what its directory declares, and then looks at its entries.
@@ -108,7 +141,8 @@ func (c *checker) member(ctx context.Context, m member, depth int) error {
 	tail := &lastBytes{n: vhdFooter}
 	body := io.TeeReader(io.MultiReader(newBytes(head), in), tail)
 	switch kind {
-	case sigZIP, sigSevenZip, sigZstd, sigDEB, sigRPM, sigRAR, sigISO, sigUDF, sigVMDK, sigVHD, sigVHDX:
+	case sigZIP, sigSevenZip, sigZstd, sigZlib, sigDEB, sigRPM, sigRAR, sigISO, sigUDF, sigVMDK, sigVHD, sigVHDX, sigCAB,
+		sigCPIO, sigSquashFS, sigLZMA:
 		return errWalk
 	case sigTAR, sigGZIP, sigBZIP2, sigXZ:
 		if err := c.l.open(depth + 1); err != nil {

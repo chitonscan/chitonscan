@@ -16,12 +16,12 @@ import (
 const ReasonChunkedUnidentified = "chunked_unidentified"
 
 // walked are the types, and what is built on them, that are read by walking their entries and are not chunked.
-var walked = []string{"zip", "sevenzip", "rar", "tar", "gzip", "bzip2", "xz", "zstd", "iso", "udf", "vmdk", "vhd",
-	"vhdx", "msi"}
+var walked = []string{"zip", "sevenzip", "rar", "tar", "gzip", "bzip2", "xz", "zstd", "zlib", "cab", "cpio",
+	"deb", "squashfs", "lzma", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"}
 
 // unchunkable are the archive formats that nothing walks. Past the first chunk clamd would match only their compressed
 // bytes, so above the limit they are not scanned.
-var unchunkable = []string{"cab", "cpio", "xar", "dmg", "squashfs", "lzma", "zlib"}
+var unchunkable = []string{"xar", "dmg"}
 
 func isOneOf(typ string, kinds []string) bool {
 	return slices.ContainsFunc(kinds, func(k string) bool { return inspect.IsA(typ, k) })
@@ -30,10 +30,14 @@ func isOneOf(typ string, kinds []string) bool {
 // chunkable reports that an artefact of this type above the file limit is scanned in chunks.
 func chunkable(typ string) bool { return !isOneOf(typ, walked) && !isOneOf(typ, unchunkable) }
 
-// Split is how an artefact is cut into chunks, as the job record keeps it, so that a retry cuts the same bytes.
+// Split is how an artefact is cut into parts, as the job record keeps it, so that a retry makes the same parts.
 type Split struct {
 	Stride  int64 `json:"stride"`
 	Overlap int64 `json:"overlap"`
+	// WalkAbove is archive.walk_above: an archive whose walk expands to no more is also given to clamd whole.
+	WalkAbove int64 `json:"walkAbove,omitempty"`
+	// Scanned says that a whole scan has given clamd the artefact already.
+	Scanned bool `json:"scanned,omitempty"`
 }
 
 // chunk is a range of the artefact, or of a part of a walk's own.
@@ -50,7 +54,8 @@ func (p *Pipeline) Split(a Artefact) *Split {
 }
 
 func splitOf(s config.Settings) *Split {
-	return &Split{Stride: int64(s.ScanChunkSize), Overlap: int64(s.ScanChunkOverlap)}
+	return &Split{Stride: int64(s.ScanChunkSize), Overlap: int64(s.ScanChunkOverlap),
+		WalkAbove: int64(s.ArchiveWalkAbove)}
 }
 
 // chunks are the ranges a split cuts size bytes into: chunk i starts at i strides and runs for a stride and the

@@ -22,7 +22,7 @@ var executables = []string{"pe", "elf", "macho", "msi", "deb", "rpm", "dmg", "ap
 
 // unscannable are the types that clamd does not open, or that only the walker reads, so that a scan of one would not
 // look inside it. They are rejected until they can be walked.
-var unscannable = []string{"deb", "rpm", "rar", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"}
+var unscannable = []string{"rpm", "rar", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"}
 
 // Prepared is what the checks before a scan found.
 type Prepared struct {
@@ -76,7 +76,7 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	}
 
 	if kind != "" {
-		walked, err = p.checkArchive(ctx, kind, a.Reader, s, large)
+		walked, err = p.checkArchive(ctx, kind, a.Reader, s, a.Password, large)
 		if rej := rejected(err); rej != nil {
 			found.reject(rej.reason, rej.text)
 			out.Decided = true

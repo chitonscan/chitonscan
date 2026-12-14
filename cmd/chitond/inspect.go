@@ -18,6 +18,7 @@ const (
 	execPath     = "/usr/local/bin/inspect-exec"
 	magikaPath   = "/usr/local/bin/magika-pipe"
 	binwalkPath  = "/usr/local/bin/binwalk-pipe"
+	sevenZipPath = "/usr/lib/7zip/7z" // /usr/bin/7z is a shell script that runs this
 	inspectRetry = 10 * time.Second
 )
 
@@ -35,7 +36,7 @@ func inspectCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 			return err
 		}
 		s, err := inspect.NewSupervisor(inspect.Config{Exec: execPath, Self: []string{self, "inspect"}, Magika: magikaPath,
-			Binwalk: binwalkPath, WorkDir: config.WorkDir, Log: log})
+			Binwalk: binwalkPath, SevenZip: sevenZipPath, WorkDir: config.WorkDir, Log: log})
 		if err != nil {
 			return err
 		}

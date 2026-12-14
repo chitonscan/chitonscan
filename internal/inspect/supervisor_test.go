@@ -36,7 +36,7 @@ type inspector struct {
 }
 
 // newInspector serves a supervisor whose launcher and tools are those given, waits until it is ready and returns a client for it.
-func newInspector(t *testing.T, launcher, magika, binwalk string, timeout time.Duration) inspector {
+func newInspector(t *testing.T, launcher, magika, binwalk, sevenZip string, timeout time.Duration) inspector {
 	t.Helper()
 	dir := shortDir(t)
 	work := filepath.Join(dir, "work")
@@ -45,7 +45,8 @@ func newInspector(t *testing.T, launcher, magika, binwalk string, timeout time.D
 	}
 	s, err := NewSupervisor(Config{
 		Exec: launcher, Self: []string{standIn(t, dir, "chitond")}, Magika: magika, Binwalk: binwalk, WorkDir: work,
-		Log: slog.New(slog.DiscardHandler),
+		SevenZip: sevenZip,
+		Log:      slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +78,7 @@ func fakes(t *testing.T, timeout time.Duration) inspector {
 	t.Helper()
 	dir := shortDir(t)
 	return newInspector(t, standIn(t, dir, "inspect-exec"), standIn(t, dir, "fake-magika"), standIn(t, dir, "fake-binwalk"),
-		timeout)
+		standIn(t, dir, "fake-7z"), timeout)
 }
 
 const anySize = 1 << 30
