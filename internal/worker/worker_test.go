@@ -213,7 +213,7 @@ func TestScanWhole(t *testing.T) {
 	if err := e.w.Scan(t.Context(), job, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !e.p.got.HasPassword || e.p.got.Type != "zip" {
+	if e.p.got.Password == "" || e.p.got.Type != "zip" {
 		t.Errorf("artefact %+v", e.p.got)
 	}
 	if got := fmt.Sprint(e.f.calls); got != "[PartDone whole true]" {

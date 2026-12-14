@@ -22,7 +22,12 @@ import (
 func TestMain(m *testing.M) {
 	switch filepath.Base(os.Args[0]) {
 	case "inspect-exec": // without its filter, which is tested in cmd/inspect-exec
-		err := syscall.Exec(os.Args[1], os.Args[1:], []string{}) //nolint:gosec // the test binary
+		args := os.Args[1:]
+		if strings.HasPrefix(args[0], "-as=") { // the limit is tested in cmd/inspect-exec
+			args = args[1:]
+		}
+		// A tool here is this binary, which built with the race detector would otherwise sleep a second as it exits.
+		err := syscall.Exec(args[0], args, []string{"GORACE=atexit_sleep_ms=0"}) //nolint:gosec // the test binary
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	case "chitond":
@@ -34,6 +39,8 @@ func TestMain(m *testing.M) {
 		fakeMagika()
 	case "fake-binwalk":
 		fakeBinwalk()
+	case "fake-7z":
+		fakeSevenZip()
 	case "probe":
 		probe()
 	default:

@@ -83,6 +83,10 @@ func TestSniff(t *testing.T) {
 		"iso":                  {at(32<<10+1, "CD001"), sigISO},
 		"udf":                  {at(32<<10+1, "BEA01"), sigUDF},
 		"udf after iso marks":  {at(34<<10+1, "NSR02"), sigUDF},
+		"cab":                  {[]byte("MSCF\x00\x00\x00\x00"), sigCAB},
+		"cpio":                 {[]byte("070701"), sigCPIO},
+		"binary cpio":          {[]byte("\xc7\x71"), sigCPIO},
+		"squashfs":             {[]byte("hsqs"), sigSquashFS},
 		"text":                 {[]byte("plain"), sigNone},
 		"empty":                {nil, sigNone},
 	} {

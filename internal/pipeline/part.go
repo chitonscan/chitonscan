@@ -29,7 +29,7 @@ func (p *Pipeline) Part(ctx context.Context, a Artefact, part queue.Part) (PartR
 	if err != nil {
 		return PartResult{}, err
 	}
-	r.Detail.Walked = c.Bundle || c.Of != nil
+	r.Detail.Walked = c.Bundle || c.Of != nil || c.Nested
 	r.Detail.SignatureVersion = a.SignatureVersion
 	return r, nil
 }
@@ -86,7 +86,7 @@ func (p *Pipeline) rangePart(ctx context.Context, a Artefact, part queue.Part, c
 	case c.Nested && classify(reply) == classPUA:
 		r.add(reply.Signature, KindPUA)
 	default:
-		r = whole(reply, typ, a.HasPassword)
+		r = whole(reply, typ, a.Password != "")
 	}
 	partial := c.Length < size
 	r.Detail.Chunk = partial
@@ -121,7 +121,7 @@ func (p *Pipeline) bundlePart(ctx context.Context, a Artefact, part queue.Part, 
 	case classClean, classMarker:
 		return PartResult{}, nil
 	case classEncrypted, classLimit:
-		return whole(reply, "", a.HasPassword), nil
+		return whole(reply, "", a.Password != ""), nil
 	}
 
 	var r PartResult

@@ -39,7 +39,7 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 		}
 	}
 
-	a, err := w.artefact(ctx, job, false)
+	a, err := w.artefact(ctx, job)
 	if err != nil {
 		return err
 	}
@@ -85,7 +85,7 @@ func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part)
 	if err := w.Signatures.Ready(); err != nil {
 		return w.notYet(ctx, err)
 	}
-	a, err := w.artefact(ctx, job, true)
+	a, err := w.artefact(ctx, job)
 	if err != nil {
 		return err
 	}
@@ -165,7 +165,7 @@ func (w *Worker) Part(ctx context.Context, job *queue.Job, p queue.Part) (queue.
 	if err := w.Signatures.Ready(); err != nil {
 		return queue.PartResult{}, w.notYet(ctx, err)
 	}
-	a, err := w.artefact(ctx, job, true)
+	a, err := w.artefact(ctx, job)
 	if err != nil {
 		return queue.PartResult{}, err
 	}

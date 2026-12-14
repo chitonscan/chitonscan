@@ -24,6 +24,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
 	"github.com/chitonscan/chitonscan/internal/inspect"
+	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
 
@@ -88,6 +89,7 @@ func gzipOf(t *testing.T, data []byte) []byte {
 
 // byContent names a type from how the content starts. It is safe to ask from several goroutines, as a walk does.
 type byContent struct {
+	fakeReader
 	types map[string]string // prefix to type
 	delay bool              // answer out of order
 	err   error
@@ -189,7 +191,8 @@ type setup struct {
 	detect   *byContent
 	hashes   *fakeHashes
 	checks   int
-	password bool
+	password obs.Secret
+	split    func(*Split)
 }
 
 // walkOf walks data, as an artefact of type typ.
@@ -210,8 +213,11 @@ func walkOf(t *testing.T, typ string, data []byte, s setup) *walking {
 	if s.bounds != nil {
 		s.bounds(w.p)
 	}
-	w.a = Artefact{ScanID: "s", Reader: &memory{data: data}, Type: typ, HasPassword: s.password,
+	w.a = Artefact{ScanID: "s", Reader: &memory{data: data}, Type: typ, Password: s.password,
 		Split: &Split{Stride: int64(settings.ScanChunkSize), Overlap: int64(settings.ScanChunkOverlap)}}
+	if s.split != nil {
+		s.split(w.a.Split)
+	}
 	got, err := w.p.Scan(t.Context(), w.a, func(p queue.Part) error { w.queued = append(w.queued, p); return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -417,12 +423,11 @@ func TestWalkRejections(t *testing.T) {
 		reason string
 		text   string
 	}{
-		"encrypted":                  {"zip", mark(encrypted, 8, 1), setup{}, ReasonEncryptedNoPassword, ""},
-		"encrypted, with a password": {"zip", mark(encrypted, 8, 1), setup{password: true}, ReasonUnopenable, "password"},
-		"another method":             {"zip", mark(encrypted, 10, 99), setup{}, ReasonUnsupportedFormat, "compression method"},
-		"cut short":                  {"gzip", cut[:len(cut)-12], setup{}, ReasonUnopenable, "cannot be read"},
-		"not a ZIP":                  {"zip", []byte("PK\x03\x04 and no more"), setup{}, ReasonUnopenable, "cannot be read"},
-		"7-Zip":                      {"gzip", gzipOf(t, []byte("7z\xbc\xaf\x27\x1c")), setup{}, ReasonUnsupportedFormat, sigSevenZip},
+		"encrypted":                     {"zip", mark(encrypted, 8, 1), setup{}, ReasonEncryptedNoPassword, ""},
+		"encrypted, the wrong password": {"zip", mark(encrypted, 8, 1), setup{password: "wrong"}, ReasonEncryptedWrongPassword, ""},
+		"a method the reader lacks":     {"zip", mark(encrypted, 10, 98), setup{}, ReasonUnsupportedFormat, "compression"},
+		"cut short":                     {"gzip", cut[:len(cut)-12], setup{}, ReasonUnopenable, "cannot be read"},
+		"not a ZIP":                     {"zip", []byte("PK\x03\x04 and no more"), setup{}, ReasonUnopenable, "cannot be read"},
 		"an MSI, which the inspector names": {"zip", zipOf(t, file{"setup", "MSI"}),
 			setup{detect: &byContent{types: map[string]string{"MSI": "msi"}}}, ReasonUnsupportedFormat, "msi"},
 	} {
@@ -630,7 +635,7 @@ func TestWalkedOrWhole(t *testing.T) {
 			"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 MSI": "msi", "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 DOC": "doc",
 		}}
 		p := New(detect, evil{}, &fakeHashes{}, nil, 1, config.Defaults)
-		got, err := p.checkArchive(t.Context(), c.typ, &memory{data: c.data}, config.Defaults(), false)
+		got, err := p.checkArchive(t.Context(), c.typ, &memory{data: c.data}, config.Defaults(), "", false)
 		if err != nil || got != c.walk {
 			t.Errorf("%s: walked %v, %v; want %v", name, got, err, c.walk)
 		}
@@ -646,7 +651,7 @@ func TestWalkedOrWhole(t *testing.T) {
 			s := config.Defaults()
 			s.ArchiveWalkAbove = above
 			p := New(&byContent{}, evil{}, &fakeHashes{}, nil, 1, config.Defaults)
-			got, err := p.checkArchive(t.Context(), typ, &memory{data: data}, s, false)
+			got, err := p.checkArchive(t.Context(), typ, &memory{data: data}, s, "", false)
 			if err != nil || got != want {
 				t.Errorf("%s of 100 bytes, walk_above %d: walked %v, %v", typ, above, got, err)
 			}
@@ -770,7 +775,7 @@ func TestReadFailureIsNotCorruption(t *testing.T) {
 	data := tarOf(t, file{"in.gz", string(gzipOf(t, noise))})
 	p := New(&byContent{}, evil{}, &fakeHashes{}, &memoryParts{}, 2, config.Defaults)
 	r := &failing{memory: memory{data: data}, after: 100 << 10, err: down}
-	_, err := p.checkArchive(t.Context(), sigTAR, r, config.Defaults(), false)
+	_, err := p.checkArchive(t.Context(), sigTAR, r, config.Defaults(), "", false)
 	if !errors.Is(err, down) || rejected(err) != nil {
 		t.Errorf("in the check: %v", err)
 	}
@@ -813,12 +818,13 @@ func FuzzArchive(f *testing.F) {
 		append([]byte("before"), zipOf(t, file{"a", "x"})...), commented(t), xzOf(t, tarOf(t, file{"a", "x"})),
 		slices.Concat(skippableFrame("x"), zstdOf(t, tarOf(t, file{"a", "x"})), skippableFrame("y")),
 		slices.Concat([]byte("MZ "), zipOf(t, file{"a", "x"})),
+		slices.Concat(zlibOf(t, tarOf(t, file{"a", "x"})), []byte("after")),
 	} {
-		for kind := range byte(7) {
+		for kind := range byte(8) {
 			f.Add(kind, seed)
 		}
 	}
-	kinds := []string{sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd, "pe"} // pe: a ZIP appended to a program
+	kinds := []string{sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd, "pe", sigZlib, sigSevenZip, sigLZMA} // pe: appended
 	f.Fuzz(func(t *testing.T, kind byte, data []byte) {
 		settings := config.Defaults()
 		settings.ArchiveSize, settings.ArchiveEntries = 1<<20, 100
@@ -826,12 +832,12 @@ func FuzzArchive(f *testing.F) {
 		p.walkBuffer, p.walkCheckMax, p.bundleBytes, p.bundleEntries = 4<<10, 1<<10, 8<<10, 7
 		typ := kinds[int(kind)%len(kinds)]
 		if walkKind(typ) != "" {
-			_, err := p.checkArchive(t.Context(), typ, &memory{data: data}, settings, false)
+			_, err := p.checkArchive(t.Context(), typ, &memory{data: data}, settings, "", false)
 			if err != nil && rejected(err) == nil {
 				t.Fatalf("check: %v", err)
 			}
 		}
-		a := Artefact{Reader: &memory{data: data}, Type: typ, Split: &Split{Stride: 1 << 10, Overlap: 16}}
+		a := Artefact{Reader: &memory{data: data}, Type: typ, Split: &Split{Stride: 1 << 10, Overlap: 16, WalkAbove: 1 << 10}}
 		if _, err := p.Scan(t.Context(), a, func(queue.Part) error { return nil }); err != nil {
 			t.Fatalf("walk: %v", err)
 		}
