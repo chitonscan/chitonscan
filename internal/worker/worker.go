@@ -28,7 +28,7 @@ import (
 type Pipeline interface {
 	Prepare(ctx context.Context, in pipeline.Artefact) (pipeline.Prepared, error)
 	Split(in pipeline.Artefact) *pipeline.Split
-	Scan(ctx context.Context, in pipeline.Artefact, emit func(queue.Part) error) (*pipeline.PartResult, error)
+	Scan(ctx context.Context, in pipeline.Artefact, emit func(queue.Part) error) (pipeline.Scanned, error)
 	Part(ctx context.Context, in pipeline.Artefact, p queue.Part) (pipeline.PartResult, error)
 	Result(ctx context.Context, job *queue.Job, results map[string]queue.PartResult) (pipeline.Result, error)
 }
@@ -167,6 +167,18 @@ func (c clamd) Ping(ctx context.Context) error {
 	return c.w.Engine.Ping(ctx)
 }
 
+// scanners are the tools a scan asks: clamd, and for a walk the inspector.
+func (w *Worker) scanners() Pinger { return both{clamd{w}, w.Inspector} }
+
+type both [2]Pinger
+
+func (b both) Ping(ctx context.Context) error {
+	if err := b[0].Ping(ctx); err != nil {
+		return err
+	}
+	return b[1].Ping(ctx)
+}
+
 // storeError marks an error from the working store, met while pipeline reads the artefact.
 type storeError struct{ err error }
 
@@ -220,6 +232,7 @@ func originalKey(scanID string) string { return "artefacts/" + scanID + "/origin
 // the scan needs.
 func (w *Worker) artefact(ctx context.Context, job *queue.Job, withPassword bool) (pipeline.Artefact, error) {
 	a := pipeline.Artefact{
+		ScanID: job.ID,
 		Reader: reader{st: w.Store, key: originalKey(job.ID), size: job.Size},
 		Hashes: pipeline.Hashes{SHA256: job.SHA256, SHA1: job.SHA1, MD5: job.MD5},
 		Type:   job.Format, SignatureVersion: w.Signatures.Version().Signature,

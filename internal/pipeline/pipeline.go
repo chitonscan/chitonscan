@@ -1,7 +1,7 @@
 // Package pipeline holds every decision about content: the pre-scan checks, the scan, what clamd's replies mean and
 // the result. The worker only calls it. See docs/lld/pipeline.md in chitonscan-design.
 //
-// Walked scans are not built yet. What would need one is rejected, never reported clean.
+// ZIP, TAR, GZIP and BZIP2 are walked. What would need another format walked is rejected, never reported clean.
 package pipeline
 
 import (
@@ -47,11 +47,12 @@ type Hashes struct{ SHA256, SHA1, MD5 string }
 
 // Artefact is what is scanned: the worker builds it from the job record.
 type Artefact struct {
+	ScanID string // names the parts a walk writes
 	Reader Reader
 	Hashes Hashes
 	// Type is the one Prepare agreed, as the job record keeps it; Prepare does not read it.
 	Type string
-	// Split is the job record's, for an artefact scanned in chunks; nil for one scanned whole.
+	// Split is the job record's, for an artefact scanned in chunks or walked; nil for one scanned whole.
 	Split       *Split
 	HasPassword bool // an archive password was given with the request
 	// SignatureVersion is the worker's clamd's, recorded with what is found.
@@ -93,6 +94,10 @@ type Detail struct {
 	Text             string    `json:"detail,omitempty"` // the free text beside a rejection's reason
 	EmbeddedSkipped  bool      `json:"embeddedSkipped,omitempty"`
 	SignatureVersion string    `json:"signatureVersion,omitempty"`
+	// Walked marks what a walk found or scanned, and Chunk a part that was a piece of something: they give the
+	// result's mode and coverage.
+	Walked bool `json:"walked,omitempty"`
+	Chunk  bool `json:"chunk,omitempty"`
 	// Discarded are clamd's replies that were set aside, for the timeline.
 	Discarded []string `json:"discarded,omitempty"`
 }
@@ -132,14 +137,24 @@ func (r *PartResult) reject(reason, text string) {
 
 // Pipeline decides about artefacts.
 type Pipeline struct {
-	inspector Inspector
-	engine    Engine
-	hashes    HashSets
-	settings  func() config.Settings
+	inspector  Inspector
+	engine     Engine
+	hashes     HashSets
+	parts      Parts
+	walkChecks int // worker.walk_checks
+	settings   func() config.Settings
+
+	// The walk's bounds, which tests lower.
+	bundleBytes, walkCheckMax, walkBuffer int64
+	bundleEntries                         int
 }
 
-// New returns a Pipeline. settings returns the settings in force, which for those that clamd is configured with are the
-// ones its configuration was written from.
-func New(inspector Inspector, eng Engine, hashes HashSets, settings func() config.Settings) *Pipeline {
-	return &Pipeline{inspector: inspector, engine: eng, hashes: hashes, settings: settings}
+// New returns a Pipeline. A walk writes its parts to parts and checks up to walkChecks entries at once. settings
+// returns the settings in force, which for those that clamd is configured with are the ones its configuration was
+// written from.
+func New(inspector Inspector, eng Engine, hashes HashSets, parts Parts, walkChecks int,
+	settings func() config.Settings) *Pipeline {
+	return &Pipeline{inspector: inspector, engine: eng, hashes: hashes, parts: parts, walkChecks: walkChecks,
+		settings: settings, bundleBytes: bundleBytes, walkCheckMax: walkCheckMax, walkBuffer: walkBuffer,
+		bundleEntries: bundleEntries}
 }

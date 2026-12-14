@@ -95,14 +95,34 @@ func pipelineWith(i *fakeInspector, e *fakeEngine, h *fakeHashes, change func(*c
 	if change != nil {
 		change(&s)
 	}
-	return New(i, e, h, func() config.Settings { return s })
+	return New(i, e, h, nil, 1, func() config.Settings { return s })
 }
 
-// prepare runs Prepare on size bytes detected as typ.
+// sample is a small archive for a type that the bomb check reads; nil for any other.
+func sample(t *testing.T, typ string) []byte {
+	t.Helper()
+	switch typ {
+	case "zip", "docx", "apk", "jar":
+		return zipOf(t, file{"a", "hi"})
+	case "tar":
+		return tarOf(t, file{"a", "hi"})
+	case "gzip":
+		return gzipOf(t, []byte("hi"))
+	case "bzip2":
+		return bzip2Hi
+	}
+	return nil
+}
+
+// prepare runs Prepare on size bytes detected as typ, or for an archive the worker reads on a real one.
 func prepare(t *testing.T, typ string, size int64, h *fakeHashes, change func(*config.Settings)) Prepared {
 	t.Helper()
 	p := pipelineWith(&fakeInspector{d: inspect.Detection{Type: typ}}, &fakeEngine{}, h, change)
-	got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: []byte("content"), size: size}})
+	data := []byte("content")
+	if real := sample(t, typ); real != nil {
+		data, size = real, 0
+	}
+	got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data, size: size}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +137,8 @@ func signatures(r PartResult) []string {
 	return out
 }
 
-// Until walked scans are built, what needs one is rejected. The work packages that build them (2.2 and 2.3) are
-// expected to change this test.
+// What no walker reads yet is rejected. The work packages that build the walkers (2.2b and 2.3) are expected to change
+// this test.
 func TestRejectedUntilItCanBeScanned(t *testing.T) {
 	max := int64(config.Defaults().ScanMaxFileBytes)
 	for _, typ := range []string{"zstd", "deb", "rpm", "rar", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"} {
@@ -129,23 +149,30 @@ func TestRejectedUntilItCanBeScanned(t *testing.T) {
 			}
 		}
 	}
-	// At the limit everything else is scanned whole.
-	walked := []string{"zip", "docx", "apk", "sevenzip", "tar", "gzip", "bzip2", "xz"}
+	// At the limit everything else is scanned, whole or walked.
+	walked := []string{"zip", "docx", "apk", "tar", "gzip", "bzip2"}
+	whole := []string{"sevenzip", "xz"} // walked from 2.2b
 	unchunkable := []string{"cab", "cpio", "xar", "dmg", "squashfs", "lzma", "zlib"}
 	chunked := []string{"pdf", "pe", "elf", "doc", "outlook", "eml", "png", "text", ""}
-	for _, typ := range slices.Concat(walked, unchunkable, chunked) {
-		if got := prepare(t, typ, max, &fakeHashes{}, nil); got.Decided {
-			t.Errorf("%q at the limit: rejected %s", typ, got.Found.Reason)
+	for _, typ := range slices.Concat(walked, whole, unchunkable, chunked) {
+		if got := prepare(t, typ, max, &fakeHashes{}, nil); got.Decided || got.Split != nil {
+			t.Errorf("%q at the limit: %+v", typ, got)
 		}
 	}
-	// Above it, what has to be walked and what nothing walks are rejected, and the rest is chunked.
-	for text, types := range map[string][]string{"needs walking": walked, "cannot be scanned in chunks": unchunkable} {
+	// Above it, what has to be walked by no walker and what nothing walks are rejected, and the rest is walked or chunked.
+	for text, types := range map[string][]string{"needs walking": whole, "cannot be scanned in chunks": unchunkable} {
 		for _, typ := range types {
 			got := prepare(t, typ, max+1, &fakeHashes{}, nil)
 			if !got.Decided || !got.Found.Rejected || got.Found.Reason != ReasonEngineLimit ||
 				!strings.Contains(got.Found.Detail.Text, text) {
 				t.Errorf("%q above the limit: %+v", typ, got.Found)
 			}
+		}
+	}
+	for _, typ := range walked {
+		got := prepare(t, typ, max, &fakeHashes{}, func(s *config.Settings) { s.ScanMaxFileBytes = 1 })
+		if got.Decided {
+			t.Errorf("%q above the limit: rejected %s %s", typ, got.Found.Reason, got.Found.Detail.Text)
 		}
 	}
 	for _, typ := range chunked {
@@ -216,7 +243,7 @@ func TestPrepareExecutables(t *testing.T) {
 	policy := func(p string) func(*config.Settings) {
 		return func(s *config.Settings) { s.ScanExecMaxBytes, s.ScanExecPolicy = 10, p }
 	}
-	for _, typ := range []string{"pe", "elf", "macho", "apk", "dmg"} {
+	for _, typ := range []string{"pe", "elf", "macho", "dmg"} {
 		if got := prepare(t, typ, 11, &fakeHashes{}, policy(config.ExecReject)); !got.Decided ||
 			got.Found.Reason != ReasonExecutableTooLarge {
 			t.Errorf("%s rejected: %+v", typ, got.Found)
@@ -234,6 +261,12 @@ func TestPrepareExecutables(t *testing.T) {
 				t.Errorf("%s %s: %+v", typ, name, got.Found)
 			}
 		}
+	}
+	// An APK is also a ZIP: the policy applies to it before it is walked or given whole.
+	n := int64(len(sample(t, "apk")))
+	over := func(s *config.Settings) { s.ScanExecMaxBytes, s.ScanExecPolicy = config.Size(n-1), config.ExecReject }
+	if got := prepare(t, "apk", n, &fakeHashes{}, over); got.Found.Reason != ReasonExecutableTooLarge {
+		t.Errorf("apk rejected: %+v", got.Found)
 	}
 	// The other installers are rejected anyway until they can be walked; the policy comes first.
 	for _, typ := range []string{"msi", "deb", "rpm"} {
@@ -274,7 +307,7 @@ func TestPrepareDetection(t *testing.T) {
 	i := &fakeInspector{d: inspect.Detection{Type: "zip", Magic: "zip", Model: "jar", EmbeddedSkipped: true,
 		Reasons: []string{inspect.ReasonTypeDisagreement}}}
 	p := pipelineWith(i, &fakeEngine{}, &fakeHashes{}, func(s *config.Settings) { s.ScanEmbeddedMaxBytes = 5 })
-	r := &memory{data: []byte("six by")}
+	r := &memory{data: sample(t, "zip")}
 	got, err := p.Prepare(t.Context(), Artefact{Reader: r, SignatureVersion: "daily-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -372,11 +405,11 @@ func TestScan(t *testing.T) {
 	p := pipelineWith(&fakeInspector{}, e, &fakeHashes{}, nil)
 	a := Artefact{Reader: &memory{data: []byte("all of it")}, Type: "text", SignatureVersion: "daily-2"}
 	got, err := p.Scan(t.Context(), a, nil)
-	if err != nil || !got.Infected || got.Detail.SignatureVersion != "daily-2" || string(e.got) != "all of it" {
+	if err != nil || !got.Result.Infected || got.Result.Detail.SignatureVersion != "daily-2" || string(e.got) != "all of it" {
 		t.Errorf("%+v, %v, scanned %q", got, err, e.got)
 	}
 	e.err = engine.ErrSizeLimit
-	if got, err := p.Scan(t.Context(), a, nil); err != nil || got.Reason != ReasonEngineLimit || !got.Rejected {
+	if got, err := p.Scan(t.Context(), a, nil); err != nil || got.Result.Reason != ReasonEngineLimit || !got.Result.Rejected {
 		t.Errorf("too large for clamd: %+v, %v", got, err)
 	}
 	e.err = errors.New("clamd is down")

@@ -1,0 +1,153 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/inspect"
+)
+
+// The check before an archive is queued: the bomb check and, for an archive clamd could be given whole, whether it
+// holds anything that means a walk, in one pass.
+
+// walkKind is how an artefact or entry of this type is walked; empty for one that is not.
+func walkKind(typ string) string {
+	for _, k := range []string{sigZIP, sigTAR, sigGZIP, sigBZIP2} {
+		if inspect.IsA(typ, k) {
+			return k
+		}
+	}
+	return ""
+}
+
+// errWalk ends the check: the archive is to be walked.
+var errWalk = errors.New("pipeline: to be walked")
+
+type checker struct {
+	p     *Pipeline
+	l     *limits
+	above int64 // archive.walk_above
+}
+
+// checkArchive reports whether the archive of kind in r is to be walked. The error is a bomb, a corrupt archive or a
+// failure. For one too large to be given whole (large), only the bomb check runs.
+func (p *Pipeline) checkArchive(ctx context.Context, kind string, r Reader, s config.Settings,
+	large bool) (bool, error) {
+	l := newLimits(s, r.Size())
+	c := &checker{p: p, l: l, above: int64(s.ArchiveWalkAbove)}
+	var err error
+	if kind == sigZIP {
+		err = c.zip(ctx, r, large)
+	} else {
+		// What a stream expands to is judged against the ratio from the first byte, as far as the probe.
+		l.probe = int64(s.ArchiveBombProbe)
+		if large {
+			c.above = l.probe
+		}
+		err = members(ctx, kind, r, l, func(m member) error { return c.member(ctx, m, 1) })
+	}
+	switch {
+	case errors.Is(err, errWalk):
+		return true, nil
+	case err != nil:
+		return false, err
+	}
+	return large, nil
+}
+
+// zip judges a ZIP by what its directory declares, and then looks at its entries.
+func (c *checker) zip(ctx context.Context, r Reader, large bool) error {
+	z, err := openZIP(ctx, r, c.l)
+	if err != nil {
+		return err
+	}
+	var declared int64 // within archive.size, as add has seen
+	for _, f := range z.z.File {
+		n := int64(min(f.UncompressedSize64, 1<<62)) //nolint:gosec // bounded
+		if err := c.l.add(n); err != nil {
+			return err
+		}
+		declared += n
+	}
+	switch {
+	case large:
+		return nil
+	case declared > c.above:
+		return errWalk
+	}
+	// The declared sizes are counted: reading the entries counts them again, so the count starts over.
+	c.l.expanded = 0
+	return z.members(ctx, func(m member) error { return c.member(ctx, m, 1) })
+}
+
+// member looks at one entry of an archive at depth. What lies between entries says nothing of whether to walk.
+func (c *checker) member(ctx context.Context, m member, depth int) error {
+	if m.gap {
+		return nil
+	}
+	if err := c.l.entry(); err != nil {
+		return err
+	}
+	if m.encrypted || m.unreadable {
+		return errWalk
+	}
+	if m.r == nil {
+		return nil
+	}
+	in := c.l.count(&above{r: m.r, c: c})
+	head, err := readUpTo(in, sniffSize)
+	if err != nil {
+		return err
+	}
+	kind := sniff(head)
+	tail := &lastBytes{n: vhdFooter}
+	body := io.TeeReader(io.MultiReader(newBytes(head), in), tail)
+	switch kind {
+	case sigZIP, sigSevenZip, sigXZ, sigZstd, sigDEB, sigRPM, sigRAR, sigISO, sigUDF, sigVMDK, sigVHD, sigVHDX:
+		return errWalk
+	case sigTAR, sigGZIP, sigBZIP2:
+		if err := c.l.open(depth + 1); err != nil {
+			return err
+		}
+		// What fails to be read from the entry is not this stream's fault.
+		s := &source{r: body}
+		err := streamMembers(ctx, kind, s, s, func(m member) error { return c.member(ctx, m, depth+1) })
+		if err != nil {
+			return err
+		}
+	case sigCompound:
+		// Only the inspector's magic method tells an MSI from an office document. Nothing is searched.
+		d, err := c.p.inspector.Detect(ctx, inspect.DetectInput{Size: m.size, Stream: body, EmbeddedMax: -2})
+		if err != nil {
+			return fmt.Errorf("pipeline: type detection: %w", err)
+		}
+		if inspect.IsA(d.Type, "msi") {
+			return errWalk
+		}
+	}
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		return err
+	}
+	if isFixedVHD(tail.b) {
+		return errWalk
+	}
+	return nil
+}
+
+// above ends the check once the entries have given more than archive.walk_above.
+type above struct {
+	r io.Reader
+	c *checker
+}
+
+func (a *above) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	// Counted by the limits after this returns, so what they hold is what came before.
+	if a.c.l.expanded+int64(n) > a.c.above {
+		return n, errWalk
+	}
+	return n, err
+}

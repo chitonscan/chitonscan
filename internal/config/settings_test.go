@@ -25,7 +25,7 @@ var table = []struct{ key, value string }{
 	{"scan.max_wait", `"24h"`},
 	{"archive.depth", `6`}, {"archive.entries", `100000`},
 	{"archive.size", `"32G"`}, {"archive.ratio", `1000`}, {"archive.ratio_after", `"1G"`},
-	{"archive.bomb_probe", `"64M"`}, {"archive.decoder_memory", `"256M"`},
+	{"archive.walk_above", `"256M"`}, {"archive.bomb_probe", `"64M"`}, {"archive.decoder_memory", `"256M"`},
 	{"api.sync_max", `"256M"`}, {"api.sync_wait", `"1m"`},
 	{"admission.queue_limit", `100`},
 	{"admission.owner_share", `40`},

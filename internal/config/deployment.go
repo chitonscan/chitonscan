@@ -74,7 +74,8 @@ type Deployment struct {
 		RARCommand string `json:"rar_command"`
 	} `json:"archive"`
 	Worker struct {
-		Slots int `json:"slots"`
+		Slots      int `json:"slots"`
+		WalkChecks int `json:"walk_checks"` // archive entries a walk checks at once
 	} `json:"worker"`
 	Ingress struct {
 		UploadsMax int `json:"uploads_max"`
@@ -116,6 +117,7 @@ func defaultDeployment() *Deployment {
 	d.Net.Deny = slices.Clone(defaultDeny)
 	d.Net.EgressPorts = []int{80, 443, 8080, 8081, 8082, 8443}
 	d.Worker.Slots = 2
+	d.Worker.WalkChecks = 4
 	d.Ingress.UploadsMax = 32
 	d.Log.Level = "info"
 	return d
@@ -175,7 +177,7 @@ func parseDeployment(b []byte, role Role) (*Deployment, error) {
 	if !slices.Contains([]string{"debug", "info", "warn", "error"}, d.Log.Level) {
 		errs = append(errs, errors.New("log.level must be debug, info, warn or error"))
 	}
-	for key, n := range map[string]int{"worker.slots": d.Worker.Slots,
+	for key, n := range map[string]int{"worker.slots": d.Worker.Slots, "worker.walk_checks": d.Worker.WalkChecks,
 		"ingress.uploads_max": d.Ingress.UploadsMax} {
 		if n < 1 {
 			errs = append(errs, fmt.Errorf("%s must be at least 1", key))

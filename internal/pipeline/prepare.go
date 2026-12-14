@@ -32,10 +32,12 @@ type Prepared struct {
 	Found PartResult
 	// Decided says that Found decides the scan, and nothing is to be scanned.
 	Decided bool
+	// Split is to be recorded for an archive at or below the file limit that is to be walked.
+	Split *Split
 }
 
-// Prepare runs the checks that come before a scan: the type, the whole-file hashes, the executable policy, and whether
-// the artefact can be scanned at all.
+// Prepare runs the checks that come before a scan: the type, the whole-file hashes, the archive bomb check, the
+// executable policy, whether the artefact can be scanned at all, and whether an archive is to be walked.
 func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	s := p.settings()
 	size := a.Reader.Size()
@@ -50,20 +52,20 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 
 	reason, text := route(d.Type, size, int64(s.ScanMaxFileBytes))
 
-	chunked := reason == "" && size > int64(s.ScanMaxFileBytes)
+	large := size > int64(s.ScanMaxFileBytes)
+	chunked := reason == "" && large && chunkable(d.Type)
 	if chunked && (d.Type == "" || slices.Contains(d.Reasons, inspect.ReasonTypeDisagreement)) {
 		found.Detail.Caution = append(slices.Clone(d.Reasons), ReasonChunkedUnidentified)
 	}
 
-	// clamd checks the hashes of what it is given whole; for anything else they are checked here.
-	if reason != "" || chunked {
-		if signature, pua, ok := p.hashes.Engine(size, a.Hashes); ok {
-			if pua {
-				found.add(signature, KindPUA)
-			} else {
-				found.add(signature, KindMalware)
-			}
-		}
+	kind, walked := walkKind(d.Type), false
+	if reason != "" {
+		kind = ""
+	}
+	// clamd checks the hashes of what it is given whole; for anything else they are checked here. Whether an archive at
+	// or below the limit is walked is not known until it has been looked into, after this.
+	if reason != "" || chunked || (kind != "" && large) {
+		p.engineHash(found, size, a.Hashes)
 	}
 	if list, ok := p.hashes.Blocklist(size, a.Hashes.SHA256); ok {
 		found.add(blocklistPrefix+list, KindMalware)
@@ -71,6 +73,26 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	if found.Infected {
 		out.Decided = true
 		return out, nil
+	}
+
+	if kind != "" {
+		walked, err = p.checkArchive(ctx, kind, a.Reader, s, large)
+		if rej := rejected(err); rej != nil {
+			found.reject(rej.reason, rej.text)
+			out.Decided = true
+			return out, nil
+		}
+		if err != nil {
+			return Prepared{}, fmt.Errorf("pipeline: checking the archive: %w", err)
+		}
+		if walked && !large {
+			out.Split = splitOf(s)
+			p.engineHash(found, size, a.Hashes)
+			if found.Infected {
+				out.Decided = true
+				return out, nil
+			}
+		}
 	}
 
 	if size > int64(s.ScanExecMaxBytes) && slices.Contains(executables, d.Type) {
@@ -91,6 +113,18 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	return out, nil
 }
 
+// engineHash records a match of the artefact in the engine's hash signatures.
+func (p *Pipeline) engineHash(found *PartResult, size int64, h Hashes) {
+	signature, pua, ok := p.hashes.Engine(size, h)
+	switch {
+	case !ok:
+	case pua:
+		found.add(signature, KindPUA)
+	default:
+		found.add(signature, KindMalware)
+	}
+}
+
 // route says why an artefact of this type and size cannot be scanned; "" when it can be, whole or in chunks.
 func route(typ string, size, maxFile int64) (reason, text string) {
 	switch {
@@ -98,7 +132,7 @@ func route(typ string, size, maxFile int64) (reason, text string) {
 		return ReasonUnsupportedFormat, typ
 	case size > maxFile && isOneOf(typ, unchunkable):
 		return ReasonEngineLimit, "above scan.max_file_bytes, and cannot be scanned in chunks"
-	case size > maxFile && !chunkable(typ):
+	case size > maxFile && !chunkable(typ) && walkKind(typ) == "":
 		return ReasonEngineLimit, "above scan.max_file_bytes, which needs walking it"
 	}
 	return "", ""

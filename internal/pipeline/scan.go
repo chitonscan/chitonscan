@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -61,7 +60,8 @@ func isContainer(typ string) bool {
 	return typ == "" || slices.ContainsFunc(containers, func(c string) bool { return inspect.IsA(typ, c) })
 }
 
-// whole decides what clamd's reply means for an artefact of type typ, or a chunk of one. No type can be walked yet.
+// whole decides what clamd's reply means where the worker has nothing more to try: an artefact of type typ, or a chunk
+// or bundle.
 func whole(reply engine.Reply, typ string, hasPassword bool) PartResult {
 	var r PartResult
 	switch classify(reply) {
@@ -88,27 +88,48 @@ func whole(reply engine.Reply, typ string, hasPassword bool) PartResult {
 	return r
 }
 
-// Scan gives the artefact to clamd and says what its reply means: the single part result of a whole scan. An artefact
-// with a split is not scanned here: its chunks are emitted, and there is no result. Walked scans are not built yet.
-func (p *Pipeline) Scan(ctx context.Context, a Artefact, emit func(queue.Part) error) (*PartResult, error) {
+// Scanned is what Scan did.
+type Scanned struct {
+	// Single is a whole scan's, which decides the scan by itself. Otherwise parts were emitted, and the walk is over.
+	Single bool
+	// Walk is set when a whole scan's reply says clamd could not look at all of an archive the worker can walk: it is to
+	// be recorded as the split, and Scan called again with it. Result then holds only what is kept beside the walk.
+	Walk *Split
+	// Result is the whole scan's, or what the walk itself found.
+	Result PartResult
+}
+
+// Scan scans the artefact. One with no split is given to clamd whole. One with a split is walked, when its type is
+// walked, and otherwise cut into chunks; the parts go to emit.
+func (p *Pipeline) Scan(ctx context.Context, a Artefact, emit func(queue.Part) error) (Scanned, error) {
 	if a.Split != nil {
-		return nil, emitChunks(a, emit)
+		if kind := walkKind(a.Type); kind != "" {
+			r, err := p.walk(ctx, a, kind, emit)
+			return Scanned{Result: r}, err
+		}
+		return Scanned{}, emitChunks(a, emit)
 	}
 	body, err := a.Reader.Open(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("pipeline: opening the artefact: %w", err)
+		return Scanned{}, fmt.Errorf("pipeline: opening the artefact: %w", err)
 	}
 	defer func() { _ = body.Close() }()
-	reply, err := p.engine.Scan(ctx, body)
-	var r PartResult
-	switch {
-	case errors.Is(err, engine.ErrSizeLimit):
-		r.reject(ReasonEngineLimit, "larger than clamd accepts")
-	case err != nil:
-		return nil, fmt.Errorf("pipeline: scan: %w", err)
-	default:
-		r = whole(reply, a.Type, a.HasPassword)
+	reply, refused, err := p.scan(ctx, body)
+	if err != nil {
+		return Scanned{}, err
 	}
-	r.Detail.SignatureVersion = a.SignatureVersion
-	return &r, nil
+	out := Scanned{Single: true}
+	switch k := classify(reply); {
+	case refused != nil:
+		out.Result = *refused
+	case walkKind(a.Type) != "" && (k == classEncrypted || k == classLimit || k == classPUA):
+		out = Scanned{Walk: splitOf(p.settings())}
+		if k == classPUA {
+			out.Result.add(reply.Signature, KindPUA)
+		}
+	default:
+		out.Result = whole(reply, a.Type, a.HasPassword)
+	}
+	out.Result.Detail.SignatureVersion = a.SignatureVersion
+	return out, nil
 }

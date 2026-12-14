@@ -164,7 +164,7 @@ func (c *Client) PartDone(ctx context.Context, scanID, key string, r PartResult,
 	if err != nil {
 		return fmt.Errorf("queue: part result: %w", err)
 	}
-	keys := []string{jobKey(scanID), partKey(scanID), partDoneKey(scanID)}
+	keys := []string{jobKey(scanID), partKey(scanID), partDoneKey(scanID), partMadeKey(scanID)}
 	status, err := run(
 		ctx,
 		c.rdb,
@@ -217,9 +217,9 @@ func (c *Client) Complete(ctx context.Context, scanID string) error {
 	return err
 }
 
-// emit queues part p of a scan, as Scan's emit: nothing if the part already has a result; a bundle's SHA-256 is kept
-// the first time and compared after, and a different one decides the scan part_failed. total is set to N + 1 before
-// the part is queued.
+// emit queues part p of a scan, as Scan's emit: nothing if the part already has a result. The part is recorded in
+// part:…:made, with a bundle's SHA-256, the first time; a later attempt whose hash differs decides the scan
+// part_failed. The scan's total is the number of parts recorded there, so parts may be queued in any order.
 func (c *Client) emit(ctx context.Context, scanID string, p Part) error {
 	n := strconv.Itoa(p.N)
 	done, err := c.rdb.HExists(ctx, partDoneKey(scanID), n).Result()
@@ -229,23 +229,18 @@ func (c *Client) emit(ctx context.Context, scanID string, p Part) error {
 	if done {
 		return nil
 	}
-	if p.SHA256 != "" {
-		set, err := c.rdb.HSetNX(ctx, partMadeKey(scanID), n, p.SHA256).Result()
+	set, err := c.rdb.HSetNX(ctx, partMadeKey(scanID), n, p.SHA256).Result()
+	if err != nil {
+		return fmt.Errorf("queue: emit: %w", err)
+	}
+	if !set {
+		made, err := c.rdb.HGet(ctx, partMadeKey(scanID), n).Result()
 		if err != nil {
 			return fmt.Errorf("queue: emit: %w", err)
 		}
-		if !set {
-			made, err := c.rdb.HGet(ctx, partMadeKey(scanID), n).Result()
-			if err != nil {
-				return fmt.Errorf("queue: emit: %w", err)
-			}
-			if made != p.SHA256 {
-				return c.partChanged(ctx, scanID, p.N)
-			}
+		if made != p.SHA256 {
+			return c.partChanged(ctx, scanID, p.N)
 		}
-	}
-	if err := c.rdb.HSet(ctx, partKey(scanID), "total", p.N+1).Err(); err != nil {
-		return fmt.Errorf("queue: emit: %w", err)
 	}
 	payload, err := json.Marshal(p)
 	if err != nil {
