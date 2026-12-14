@@ -10,11 +10,13 @@ package main_test
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -303,6 +305,23 @@ func TestExitDeployed(t *testing.T) {
 	nested := s.sevenZip(t, "setup.zst", zstandard, "out.7z")
 	// As Windows makes one: a name in code page 437, which 7-Zip rewrites and the worker reads as it is.
 	encrypted := windowsNamed(s.sevenZip(t, "cafX.com", eicar, "-tzip", "-mem=AES256", "-psec ret", "out.zip"))
+	// The same frame in a XAR, and in a filesystem in a partition of a VMDK: see the inspector's samples.
+	sample := func(name string) []byte {
+		f, err := os.Open("../../internal/inspect/testdata/containers/" + name + ".gz") //nolint:gosec // the test's own files
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		z, err := gzip.NewReader(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(z)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
 	for _, c := range []struct {
 		name    string
 		content []byte
@@ -310,6 +329,12 @@ func TestExitDeployed(t *testing.T) {
 		flags   []string
 	}{
 		{name: "nested.7z", content: nested, want: 1},
+		{name: "hidden.xar", content: sample("hidden.xar"), want: 1},
+		{name: "hidden.vmdk", content: sample("hidden.vmdk"), want: 1},
+		// And in a partition appended to a hybrid installer image, which the disc's own trees do not name.
+		{name: "hidden-mbr.iso", content: sample("hidden-mbr.iso"), want: 1},
+		{name: "hidden-gpt.iso", content: sample("hidden-gpt.iso"), want: 1},
+		{name: "hidden-offset.iso", content: sample("hidden-offset.iso"), want: 1},
 		{name: "encrypted.zip", content: encrypted, want: 1, flags: []string{"--password-file", passwordFile}},
 		{name: "wrong-password.zip", content: encrypted, want: 3, flags: []string{"--password-file", wrongFile}},
 		{name: "no-password.zip", content: encrypted, want: 3},

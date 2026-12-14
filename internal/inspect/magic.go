@@ -12,16 +12,15 @@ import (
 
 // magicVersion goes into the scan profile. The number after the library's version changes with the detectors added
 // here.
-const magicVersion = "mimetype 1.4.16, detectors 1"
+const magicVersion = "mimetype 1.4.16, detectors 2"
 
-// The MIME types of the detectors added to the library.
-const (
-	mimeISO  = "application/x-iso9660-image"
-	mimeUDF  = "application/x-udf-image"
-	mimeVMDK = "application/x-vmdk"
-	mimeVHD  = "application/x-vhd"
-	mimeVHDX = "application/x-vhdx"
-)
+// diskMIME starts the MIME type of each disk mark's detector.
+const diskMIME = "application/x-chitonscan-"
+
+// disks are the types the detectors added to the library give. Btrfs's mark is past the sample the process is given,
+// and is looked for by the caller.
+var disks = []string{DiskISO, DiskUDF, DiskVMDK, DiskVHD, DiskVHDX, DiskGPT, DiskMBR, DiskFAT, DiskExt, DiskNTFS,
+	DiskHFS, DiskAPFS, DiskXFS, DiskLUKS, DiskBitLocker, DiskLVM, DiskVMDKZ}
 
 const (
 	sectorSize = 2048
@@ -33,29 +32,12 @@ func hasAt(b []byte, off int, s string) bool {
 	return len(b) >= off+len(s) && string(b[off:off+len(s)]) == s
 }
 
-// isISO looks for the volume descriptor at sector 16.
-func isISO(raw []byte, _ uint32) bool { return hasAt(raw, 16*sectorSize+1, "CD001") }
-
-// isUDF looks for UDF's descriptor in the volume recognition sequence, which starts at sector 16 and, on a disc that is
-// also ISO 9660, follows that format's descriptors.
-func isUDF(raw []byte, _ uint32) bool {
-	for sector := 16; sector < EndsSize/sectorSize; sector++ {
-		off := sector*sectorSize + 1
-		if hasAt(raw, off, "NSR02") || hasAt(raw, off, "NSR03") {
-			return true
-		}
-	}
-	return false
-}
-
-// registerDetectors adds what the library does not know. The one added last is tried first, so UDF comes after ISO.
+// registerDetectors adds what the library does not know. Each is tried before the library's own.
 var registerDetectors = sync.OnceFunc(func() {
 	mimetype.SetLimit(EndsSize)
-	mimetype.Extend(isISO, mimeISO, ".iso")
-	mimetype.Extend(isUDF, mimeUDF, ".udf")
-	mimetype.Extend(func(raw []byte, _ uint32) bool { return hasAt(raw, 0, "KDMV") }, mimeVMDK, ".vmdk")
-	mimetype.Extend(func(raw []byte, _ uint32) bool { return hasAt(raw, 0, "vhdxfile") }, mimeVHDX, ".vhdx")
-	mimetype.Extend(func(raw []byte, _ uint32) bool { return hasAt(raw, 0, "conectix") }, mimeVHD, ".vhd")
+	for _, kind := range disks {
+		mimetype.Extend(func(raw []byte, _ uint32) bool { return Disk(raw) == kind }, diskMIME+kind, "."+kind)
+	}
 })
 
 // detectMagic returns the MIME type of an artefact and the types it is built on, nearest first.
@@ -63,7 +45,7 @@ func detectMagic(head, tail []byte) []string {
 	registerDetectors()
 	// A fixed VHD is the disk's content followed by a footer, and a detector is given the head only.
 	if len(tail) >= vhdFooter && bytes.HasPrefix(tail[len(tail)-vhdFooter:], []byte("conectix")) {
-		return []string{mimeVHD}
+		return []string{diskMIME + DiskVHD}
 	}
 	var chain []string
 	for m := mimetype.Detect(head); m != nil; m = m.Parent() {

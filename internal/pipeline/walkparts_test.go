@@ -81,7 +81,7 @@ func TestSniff(t *testing.T) {
 		"vhdx":                 {[]byte("vhdxfile"), sigVHDX},
 		"compound":             {[]byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"), sigCompound},
 		"iso":                  {at(32<<10+1, "CD001"), sigISO},
-		"udf":                  {at(32<<10+1, "BEA01"), sigUDF},
+		"udf":                  {at(32<<10+1, "NSR03"), sigUDF},
 		"udf after iso marks":  {at(34<<10+1, "NSR02"), sigUDF},
 		"cab":                  {[]byte("MSCF\x00\x00\x00\x00"), sigCAB},
 		"cpio":                 {[]byte("070701"), sigCPIO},

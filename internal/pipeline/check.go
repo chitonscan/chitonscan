@@ -17,7 +17,8 @@ import (
 // walkKind is how an artefact or entry of this type is walked; empty for one that is not.
 func walkKind(typ string) string {
 	for _, k := range []string{sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd, sigZlib, sigSevenZip, sigCAB, sigCPIO,
-		sigDEB, sigSquashFS, sigLZMA} {
+		sigDEB, sigSquashFS, sigLZMA, sigXAR, sigMSI, sigISO, sigUDF, sigVMDK, sigVHD, sigVHDX, sigGPT, sigMBR, sigFAT,
+		sigExt, sigNTFS, sigHFS} {
 		if inspect.IsA(typ, k) {
 			return k
 		}
@@ -141,9 +142,9 @@ func (c *checker) member(ctx context.Context, m member, depth int) error {
 	tail := &lastBytes{n: vhdFooter}
 	body := io.TeeReader(io.MultiReader(newBytes(head), in), tail)
 	switch kind {
-	case sigZIP, sigSevenZip, sigZstd, sigZlib, sigDEB, sigRPM, sigRAR, sigISO, sigUDF, sigVMDK, sigVHD, sigVHDX, sigCAB,
-		sigCPIO, sigSquashFS, sigLZMA:
+	default: // what clamd does not open, and what cannot be read as a stream
 		return errWalk
+	case sigNone:
 	case sigTAR, sigGZIP, sigBZIP2, sigXZ:
 		if err := c.l.open(depth + 1); err != nil {
 			return err

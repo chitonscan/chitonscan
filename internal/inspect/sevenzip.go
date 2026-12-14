@@ -202,7 +202,8 @@ func (j *job) start(command ...string) (*running, error) {
 	defer func() { _ = outW.Close() }()
 	args := []string{"-as=" + strconv.FormatInt(j.limits.Memory+sevenZipHeadroom, 10), j.s.cfg.SevenZip}
 	args = append(args, command...)
-	args = append(args, "-mmt1", "-bd", "-t"+j.format, "--", j.artefact())
+	// -sns: without it an NTFS listing omits the alternate data streams that extracting writes.
+	args = append(args, "-mmt1", "-bd", "-sns", "-t"+j.format, "--", j.artefact())
 	p, err := start(j.s.cfg.Exec, j.dir, inR, outW, args[0], args[1:]...)
 	if err != nil {
 		_ = outR.Close()
@@ -316,14 +317,16 @@ func parseListing(r io.Reader, limits Limits) (l Listing, said []string, err err
 			return nil
 		}
 		e := Entry{Name: entry["Path"], Size: -1, Encrypted: entry["Encrypted"] == "+",
-			Dir: entry["Folder"] == "+" || strings.HasPrefix(entry["Attributes"], "D")}
+			Dir: entry["Folder"] == "+" || strings.HasPrefix(entry["Attributes"], "D") || entry["Type"] == "directory"}
 		if n, err := strconv.ParseInt(entry["Size"], 10, 64); err == nil && n >= 0 {
 			e.Size = n
 		}
 		if n, err := strconv.ParseUint(entry["CRC"], 16, 32); err == nil {
 			e.CRC = uint32(n)
 		}
-		if e.Dir {
+		// XAR names each entry's type, and gives no size to one with no content of its own: a directory, a link, a pipe,
+		// an empty file.
+		if e.Dir || entry["Type"] != "" && entry["Size"] == "" {
 			e.Size = 0
 		}
 		l.Dictionary = max(l.Dictionary, dictionary(entry["Method"]))

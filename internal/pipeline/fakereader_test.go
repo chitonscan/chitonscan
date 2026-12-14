@@ -27,6 +27,8 @@ type fakeReader struct {
 
 const fakePassword = "sec ret"
 
+const bridge = "BRIDGE"
+
 type packed struct {
 	Entries    []packedEntry
 	Closed     bool  // the listing needs the password
@@ -56,7 +58,19 @@ type packedEntry struct {
 var magics = map[string]string{
 	inspect.Format7z: signature7z, inspect.FormatCAB: "MSCF\x00\x00\x00\x00", inspect.FormatCPIO: "070701",
 	inspect.FormatAr: "!<arch>\ndebian-binary\n", inspect.FormatSquashFS: "hsqs",
+	inspect.FormatCompound: "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", inspect.FormatXar: "xar!",
+	inspect.FormatVMDK: "KDMV" + zeroRun(80), inspect.FormatVHD: "conectix", inspect.FormatVHDX: "vhdxfile",
+	inspect.FormatGPT: zeroRun(512) + "EFI PART", inspect.FormatNTFS: "\xeb\x52\x90NTFS    ",
+	inspect.FormatHFS: zeroRun(1024) + "H+\x00\x04", inspect.FormatExt: zeroRun(1080) + "\x53\xef",
+	inspect.FormatISO: zeroRun(32<<10+1) + "CD001", inspect.FormatUDF: zeroRun(32<<10+1) + "NSR02",
+	// A boot sector with a partition table of one entry, and a FAT one.
+	inspect.FormatMBR: zeroRun(446) + "\x00\x00\x00\x00\x83\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00" + zeroRun(48) +
+		"\x55\xaa",
+	inspect.FormatFAT: "\xeb\x3c\x90" + zeroRun(8) + "\x00\x02\x01" + zeroRun(2) + "\x02" + zeroRun(37) + "FAT12" +
+		zeroRun(451) + "\x55\xaa",
 }
+
+func zeroRun(n int) string { return strings.Repeat("\x00", n) }
 
 // pack is a container of format, as the fake reads it.
 func pack(format string, p packed) []byte {
@@ -130,19 +144,23 @@ func (f *fakeReader) read(src io.Reader, job inspect.Container) (unpacked, error
 		}
 		add(inspect.Entry{Size: -1}, string(data), fault)
 	default:
-		at := bytes.Index(b, []byte(magics[job.Format]))
+		magic := magics[job.Format]
+		if (job.Format == inspect.FormatISO || job.Format == inspect.FormatUDF) && bytes.Contains(b, []byte(bridge)) {
+			magic = bridge // a disc with both sets of marks: each view reads what follows them
+		}
+		at := bytes.Index(b, []byte(magic))
 		if at < 0 {
 			return u, corruptFault("no signature")
 		}
 		var p packed
-		d := json.NewDecoder(bytes.NewReader(b[at+len(magics[job.Format]):]))
+		d := json.NewDecoder(bytes.NewReader(b[at+len(magic):]))
 		if d.Decode(&p) != nil {
 			return u, corruptFault("not packed")
 		}
 		if p.Closed && password != fakePassword {
 			return u, &inspect.ContainerError{Kind: inspect.ErrorPassword}
 		}
-		u.listing.Offset, u.listing.Size = int64(at), int64(len(magics[job.Format]))+d.InputOffset()
+		u.listing.Offset, u.listing.Size = int64(at), int64(len(magic))+d.InputOffset()
 		u.listing.Dictionary = p.Dictionary
 		for _, e := range p.Entries {
 			var fault error

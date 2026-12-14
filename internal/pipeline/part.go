@@ -89,7 +89,8 @@ func (p *Pipeline) rangePart(ctx context.Context, a Artefact, part queue.Part, c
 		r = whole(reply, typ, a.Password != "")
 	}
 	partial := c.Length < size
-	r.Detail.Chunk = partial
+	// A disk image's chunks say that it was scanned in chunks, however many there are.
+	r.Detail.Chunk = partial || c.Disk
 	for i := range r.Detail.Findings {
 		location := c.Location
 		if partial {

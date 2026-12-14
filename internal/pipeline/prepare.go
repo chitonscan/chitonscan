@@ -20,9 +20,13 @@ const blocklistPrefix = "Blocklist."
 // executables are the executable and installer types that scan.exec_policy applies to.
 var executables = []string{"pe", "elf", "macho", "msi", "deb", "rpm", "dmg", "apk"}
 
-// unscannable are the types that clamd does not open, or that only the walker reads, so that a scan of one would not
-// look inside it. They are rejected until they can be walked.
-var unscannable = []string{"rpm", "rar", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"}
+// unscannable are the types that clamd does not open and nothing walks, so that a scan of one would not look inside
+// it.
+var unscannable = []string{"rpm", "rar", inspect.DiskAPFS, inspect.DiskXFS, inspect.DiskBtrfs, inspect.DiskLUKS,
+	inspect.DiskBitLocker, inspect.DiskLVM, inspect.DiskVMDKZ}
+
+// walkedOnly are the types that only the walker looks inside: an entry of one that was not walked is rejected.
+var walkedOnly = []string{"iso", "udf", "vmdk", "vhd", "vhdx", "gpt", "mbr", "fat", "ext", "ntfs", "hfs", "msi"}
 
 // Prepared is what the checks before a scan found.
 type Prepared struct {
@@ -49,6 +53,17 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	out := Prepared{Type: d.Type, Magic: d.Magic, Model: d.Model, Embedded: d.Embedded}
 	found := &out.Found
 	found.Detail = Detail{Caution: d.Reasons, EmbeddedSkipped: d.EmbeddedSkipped, SignatureVersion: a.SignatureVersion}
+
+	// Btrfs's mark lies past what the inspector is given to name the type by.
+	if size >= inspect.DiskMarksSize {
+		head, err := readRange(ctx, a.Reader, 0, inspect.DiskMarksSize)
+		if err != nil {
+			return Prepared{}, err
+		}
+		if inspect.Disk(head) == inspect.DiskBtrfs {
+			d.Type, out.Type = inspect.DiskBtrfs, inspect.DiskBtrfs
+		}
+	}
 
 	reason, text := route(d.Type, size, int64(s.ScanMaxFileBytes))
 

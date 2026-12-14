@@ -20,7 +20,30 @@ import (
 // containerFormats are the format the reader is told to open each kind as.
 var containerFormats = map[string]string{
 	sigSevenZip: inspect.Format7z, sigCAB: inspect.FormatCAB, sigCPIO: inspect.FormatCPIO, sigDEB: inspect.FormatAr,
-	sigSquashFS: inspect.FormatSquashFS, sigLZMA: inspect.FormatLZMA,
+	sigSquashFS: inspect.FormatSquashFS, sigLZMA: inspect.FormatLZMA, sigXAR: inspect.FormatXar,
+	sigMSI: inspect.FormatCompound, sigISO: inspect.FormatISO, sigUDF: inspect.FormatUDF, sigVMDK: inspect.FormatVMDK,
+	sigVHD: inspect.FormatVHD, sigVHDX: inspect.FormatVHDX, sigGPT: inspect.FormatGPT, sigMBR: inspect.FormatMBR,
+	sigFAT: inspect.FormatFAT, sigExt: inspect.FormatExt, sigNTFS: inspect.FormatNTFS, sigHFS: inspect.FormatHFS,
+}
+
+// layer is where a kind stands in a disk: an image holds a partition table, which holds filesystems. Zero for what is
+// none of them. The three together are one level of archive.depth.
+func layer(kind string) int {
+	switch kind {
+	case sigVMDK, sigVHD, sigVHDX:
+		return 1
+	case sigGPT, sigMBR:
+		return 2
+	case sigFAT, sigExt, sigNTFS, sigHFS:
+		return 3
+	}
+	return 0
+}
+
+// isDisk reports a disk image or an installer package: what no partition or file of one covers cannot be told apart,
+// so it is scanned in chunks as well as walked.
+func isDisk(kind string) bool {
+	return layer(kind) > 0 || kind == sigISO || kind == sigUDF || kind == sigMSI
 }
 
 // containerJob asks for what l still allows.
@@ -119,14 +142,58 @@ func (x extracted) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// containerMembers is members for the formats the inspector reads. With gaps, the bytes before and after a 7-Zip
-// archive are given too.
+// discViews are the formats a disc is opened as. One with both ISO 9660 and UDF is read as both, since each can name
+// files the other does not.
+func discViews(ctx context.Context, kind string, r Reader) ([]string, error) {
+	if kind != sigISO && kind != sigUDF {
+		return []string{containerFormats[kind]}, nil
+	}
+	head, err := readRange(ctx, r, 0, min(r.Size(), sniffSize))
+	if err != nil {
+		return nil, err
+	}
+	if iso, udf := inspect.Disc(head); iso && udf {
+		return []string{inspect.FormatUDF, inspect.FormatISO}, nil
+	}
+	return []string{containerFormats[kind]}, nil
+}
+
+// containerMembers is members for the formats the inspector reads. With gaps, the bytes before and after a 7-Zip or
+// XAR archive are given too.
 func (p *Pipeline) containerMembers(ctx context.Context, kind string, r Reader, l *limits, password obs.Secret,
 	gaps bool, fn func(member) error) error {
-	format := containerFormats[kind]
+	_, err := p.viewsMembers(ctx, kind, r, l, password, gaps, fn)
+	return err
+}
+
+// viewsMembers is containerMembers, and gives how far into r the container reaches, as the least that a view of it
+// says; 0 when none says.
+func (p *Pipeline) viewsMembers(ctx context.Context, kind string, r Reader, l *limits, password obs.Secret,
+	gaps bool, fn func(member) error) (int64, error) {
+	views, err := discViews(ctx, kind, r)
+	if err != nil {
+		return 0, err
+	}
+	var extent int64 // of the disc: the least that a view says, as far as any says
+	for _, format := range views {
+		layout, err := p.viewMembers(ctx, format, r, l, password, gaps, fn)
+		if err != nil {
+			return 0, err
+		}
+		if end := layout.Offset + layout.Size; layout.Size > 0 && (extent == 0 || end < extent) {
+			extent = end
+		}
+	}
+	return extent, nil
+}
+
+// viewMembers is containerMembers for one format.
+func (p *Pipeline) viewMembers(ctx context.Context, format string, r Reader, l *limits, password obs.Secret,
+	gaps bool, fn func(member) error) (inspect.Layout, error) {
+	var none inspect.Layout
 	o, err := p.openContainer(ctx, format, r, l, password)
 	if err != nil {
-		return err
+		return none, err
 	}
 	defer o.close()
 	for {
@@ -135,16 +202,16 @@ func (p *Pipeline) containerMembers(ctx context.Context, kind string, r Reader, 
 			break
 		}
 		if err != nil {
-			return err
+			return none, err
 		}
 		if format == inspect.FormatLZMA {
 			// One compressed stream, so a TAR in it is one archive with it.
 			if err := tarOrOne(ctx, body, o.s, fn); err != nil {
-				return err
+				return none, err
 			}
 			// What the reader says of the stream comes with its end.
 			if _, err := io.Copy(io.Discard, body); err != nil {
-				return err
+				return none, err
 			}
 			continue
 		}
@@ -153,17 +220,17 @@ func (p *Pipeline) containerMembers(ctx context.Context, kind string, r Reader, 
 			m.r = body
 		}
 		if err := fn(m); err != nil {
-			return err
+			return none, err
 		}
 	}
 	layout := o.entries.Layout()
-	if !gaps || format != inspect.Format7z || layout.Size <= 0 {
-		return nil
+	if !gaps || format != inspect.Format7z && format != inspect.FormatXar || layout.Size <= 0 {
+		return layout, nil
 	}
 	s := &source{at: newReaderAt(ctx, r)}
 	from := min(max(layout.Offset, 0), r.Size())
 	taken := []span{{from, from + min(layout.Size, r.Size()-from)}}
-	return gapMembers(ctx, s, between(taken, r.Size()), fn)
+	return layout, gapMembers(ctx, s, between(taken, r.Size()), fn)
 }
 
 // tarOrOne gives the content of a compressed stream: the entries of the TAR it starts as, or one entry.

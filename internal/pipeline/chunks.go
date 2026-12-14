@@ -17,11 +17,12 @@ const ReasonChunkedUnidentified = "chunked_unidentified"
 
 // walked are the types, and what is built on them, that are read by walking their entries and are not chunked.
 var walked = []string{"zip", "sevenzip", "rar", "tar", "gzip", "bzip2", "xz", "zstd", "zlib", "cab", "cpio",
-	"deb", "squashfs", "lzma", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"}
+	"deb", "squashfs", "lzma", "xar", "iso", "udf", "vmdk", "vhd", "vhdx", "gpt", "mbr", "fat", "ext", "ntfs", "hfs",
+	"msi"}
 
 // unchunkable are the archive formats that nothing walks. Past the first chunk clamd would match only their compressed
 // bytes, so above the limit they are not scanned.
-var unchunkable = []string{"xar", "dmg"}
+var unchunkable = []string{"dmg"}
 
 func isOneOf(typ string, kinds []string) bool {
 	return slices.ContainsFunc(kinds, func(k string) bool { return inspect.IsA(typ, k) })
@@ -74,14 +75,16 @@ func chunks(size int64, s Split) ([]chunk, error) {
 	}
 }
 
-// emitChunks queues a part for each chunk of the artefact, in order, and says how many there are.
-func emitChunks(a Artefact, emit func(queue.Part) error) (int, error) {
+// emitChunks queues a part for each chunk of the artefact, in order, and says how many there are. disk marks the chunks
+// of a disk image or installer package that is walked too.
+func emitChunks(a Artefact, disk bool, emit func(queue.Part) error) (int, error) {
 	all, err := chunks(a.Reader.Size(), *a.Split)
 	if err != nil {
 		return 0, err
 	}
 	for n, c := range all {
-		if err := emitPart(emit, n, "", partPayload{Offset: c.Offset, Length: c.Length}); err != nil {
+		part := partPayload{Offset: c.Offset, Length: c.Length, Disk: disk, Nested: disk}
+		if err := emitPart(emit, n, "", part); err != nil {
 			return 0, err
 		}
 	}

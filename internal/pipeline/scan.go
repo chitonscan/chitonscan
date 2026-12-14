@@ -51,7 +51,8 @@ func classify(r engine.Reply) class {
 // hide that it could not, so on one of these it is not enough.
 var containers = []string{
 	"zip", "sevenzip", "rar", "tar", "gzip", "bzip2", "xz", "zstd", "lzma", "zlib", "cab", "cpio", "deb", "rpm", "xar",
-	"iso", "udf", "vmdk", "vhd", "vhdx", "squashfs", "dmg", "ole", "msi", "doc", "xls", "ppt", "outlook", "eml", "mht",
+	"iso", "udf", "vmdk", "vhd", "vhdx", "gpt", "mbr", "fat", "ext", "ntfs", "hfs", "apfs", "xfs", "btrfs", "luks",
+	"bitlocker", "lvm", "vmdkz", "squashfs", "dmg", "ole", "msi", "doc", "xls", "ppt", "outlook", "eml", "mht",
 	"pdf", "pe", "elf", "macho", "chm", "one", "crx",
 }
 
@@ -103,11 +104,21 @@ type Scanned struct {
 // walked, and otherwise cut into chunks; the parts go to emit.
 func (p *Pipeline) Scan(ctx context.Context, a Artefact, emit func(queue.Part) error) (Scanned, error) {
 	if a.Split != nil {
-		if kind := walkKind(a.Type); kind != "" {
+		kind := walkKind(a.Type)
+		switch {
+		case isDisk(kind):
+			// Scanned in chunks as well as walked, since what no partition or file covers cannot be told apart.
+			n, err := emitChunks(a, true, emit)
+			if err != nil {
+				return Scanned{}, err
+			}
+			r, err := p.walkAfter(ctx, a, kind, n, emit)
+			return Scanned{Result: r}, err
+		case kind != "":
 			r, err := p.walk(ctx, a, kind, emit)
 			return Scanned{Result: r}, err
 		}
-		n, err := emitChunks(a, emit)
+		n, err := emitChunks(a, false, emit)
 		if err != nil || !isProgram(a.Type) {
 			return Scanned{}, err
 		}

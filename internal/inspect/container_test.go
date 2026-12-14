@@ -141,7 +141,7 @@ func TestContainer(t *testing.T) {
 	}
 	password, _ := os.ReadFile(i.work + "/password")
 	args, _ := os.ReadFile(i.work + "/args")
-	if string(password) != "sec ret\n" || !strings.HasPrefix(string(args), "x -so -mmt1 -bd -t7z -- ") ||
+	if string(password) != "sec ret\n" || !strings.HasPrefix(string(args), "x -so -mmt1 -bd -sns -t7z -- ") ||
 		strings.Contains(string(args), "sec ret") {
 		t.Errorf("password %q, args %q", password, args)
 	}
@@ -298,6 +298,18 @@ func TestParseListing(t *testing.T) {
 	want = []Entry{{Name: "d", Dir: true}, {Size: -1}}
 	if err != nil || !slices.Equal(l.Entries, want) || l.Dictionary != 1<<24 {
 		t.Errorf("%+v, %v", l, err)
+	}
+}
+
+// XAR names each entry's type, and gives no size to one with no content of its own, which would otherwise make the
+// whole archive one that cannot be read.
+func TestParseListingXAR(t *testing.T) {
+	l, _, err := parseListing(strings.NewReader("--\nType = Xar\n\n----------\nPath = d\nSize = \nType = directory\n\n"+
+		"Path = s\nSize = \nType = symlink\n\nPath = empty\nSize = \nType = file\n\nPath = h\nSize = 3\n"+
+		"Type = hardlink\n\nPath = [TOC].xml\nSize = 9\nType = \n\n"), wide)
+	want := []Entry{{Name: "d", Dir: true}, {Name: "s"}, {Name: "empty"}, {Name: "h", Size: 3}, {Name: "[TOC].xml", Size: 9}}
+	if err != nil || !slices.Equal(l.Entries, want) {
+		t.Errorf("%+v, %v", l.Entries, err)
 	}
 }
 
