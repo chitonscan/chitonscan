@@ -15,6 +15,7 @@ import (
 
 // The tools in the inspector's image, and how often a supervisor that is not ready asks them again.
 const (
+	execPath     = "/usr/local/bin/inspect-exec"
 	magikaPath   = "/usr/local/bin/magika-pipe"
 	binwalkPath  = "/usr/local/bin/binwalk-pipe"
 	inspectRetry = 10 * time.Second
@@ -33,7 +34,7 @@ func inspectCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 		if err != nil {
 			return err
 		}
-		s, err := inspect.NewSupervisor(inspect.Config{Self: []string{self, "inspect"}, Magika: magikaPath,
+		s, err := inspect.NewSupervisor(inspect.Config{Exec: execPath, Self: []string{self, "inspect"}, Magika: magikaPath,
 			Binwalk: binwalkPath, WorkDir: config.WorkDir, Log: log})
 		if err != nil {
 			return err

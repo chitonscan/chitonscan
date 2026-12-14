@@ -1,8 +1,8 @@
-package inspect
+package main
 
 import (
 	"encoding/binary"
-	"os"
+	"errors"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -73,50 +73,32 @@ func TestFilterProgram(t *testing.T) {
 	}
 }
 
-// runProbe runs the test program under the filter, as the supervisor starts a tool, and returns its output and how it
-// ended.
-func runProbe(t *testing.T, args ...string) (string, *process) {
+// runProbe runs the test program under the filter, through inspect-exec.
+func runProbe(t *testing.T, args ...string) (string, *exec.Cmd, error) {
 	t.Helper()
-	dir := shortDir(t)
-	out, err := os.CreateTemp(dir, "out")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = out.Close() }()
-	p, err := start([]string{standIn(t, dir, "chitond")}, dir, nil, out, standIn(t, dir, "probe"), args...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-p.exited
-	b, err := os.ReadFile(out.Name())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b), p
+	cmd := exec.CommandContext(t.Context(), standIn(t, "inspect-exec"), append([]string{standIn(t, "probe")}, args...)...) //nolint:gosec // the test binary
+	cmd.Env = []string{"SOMETHING=here"}
+	out, err := cmd.Output()
+	return string(out), cmd, err
 }
 
 func TestConfinement(t *testing.T) {
-	// Without this a tool could read the memory of the supervisor, which is not confined.
-	if _, err := NewSupervisor(Config{Self: []string{"chitond"}}); err != nil {
-		t.Fatal(err)
-	}
-	out, p := runProbe(t)
-	if p.err != nil {
-		t.Fatalf("the probe: %v", p.failure())
+	out, _, err := runProbe(t)
+	if err != nil {
+		t.Fatalf("the probe: %v", err)
 	}
 	got := strings.Fields(out)
+	if !slices.Contains(got, "environment=0") {
+		t.Errorf("the tool was given an environment: %v", got)
+	}
 	for _, name := range refused {
 		if !slices.Contains(got, name+"=EPERM") {
 			t.Errorf("%s was not refused: %v", name, got)
 		}
 	}
-	// The kernel allows root to read any process.
-	if os.Getuid() != 0 && !slices.Contains(got, "supervisor_memory=EACCES") {
-		t.Errorf("the supervisor's memory could be opened: %v", got)
-	}
 
 	// Without the filter the probe makes a socket, so it is the filter that refuses it.
-	control, err := exec.CommandContext(t.Context(), standIn(t, shortDir(t), "probe"), "socket").Output() //nolint:gosec // the test binary
+	control, err := exec.CommandContext(t.Context(), standIn(t, "probe"), "socket").Output() //nolint:gosec // the test binary
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,15 +111,23 @@ func TestForeignCallsAreKilled(t *testing.T) {
 	for _, call := range foreignCalls {
 		t.Run(call, func(t *testing.T) {
 			// Without the filter the call comes back.
-			control, err := exec.CommandContext(t.Context(), standIn(t, shortDir(t), "probe"), call).CombinedOutput() //nolint:gosec // the test binary
+			control, err := exec.CommandContext(t.Context(), standIn(t, "probe"), call).CombinedOutput() //nolint:gosec // the test binary
 			if err != nil || !strings.Contains(string(control), "survived") {
 				t.Fatalf("without the filter: %v: %s", err, control)
 			}
-			out, p := runProbe(t, call)
-			status, ok := p.cmd.ProcessState.Sys().(syscall.WaitStatus)
+			out, cmd, err := runProbe(t, call)
+			status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
 			if !ok || !status.Signaled() || status.Signal() != syscall.SIGSYS || strings.Contains(out, "survived") {
-				t.Errorf("the probe ended with %v, %q, want killed by SIGSYS", p.err, out)
+				t.Errorf("the probe ended with %v, %q, want killed by SIGSYS", err, out)
 			}
 		})
+	}
+}
+
+func TestNoToolWithoutTheFilter(t *testing.T) {
+	out, err := exec.CommandContext(t.Context(), standIn(t, "nofilter"), standIn(t, "probe"), "socket").CombinedOutput() //nolint:gosec // the test binary
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || string(out) != "no filter here\n" {
+		t.Errorf("without the filter: %v, %q, want the filter's error and no tool", err, out)
 	}
 }

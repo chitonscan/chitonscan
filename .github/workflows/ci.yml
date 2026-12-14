@@ -105,13 +105,20 @@ jobs:
       - name: Build the inspector image
         run: docker build -t chitonscan-inspector:ci -f deploy/inspector/Dockerfile .
       - name: Build the tests
-        run: CGO_ENABLED=0 go test -c -tags inspector -o inspect.test ./internal/inspect
+        run: |
+          CGO_ENABLED=0 go test -c -tags inspector -o inspect.test ./internal/inspect
+          CGO_ENABLED=0 go test -c -o inspect-exec.test ./cmd/inspect-exec
       # As the pod runs it: the runtime's default seccomp profile, no capabilities and a read-only root.
       - name: Tests in the image
         run: >-
           docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp -v "$PWD":/src:ro -w /src/internal/inspect
           chitonscan-inspector:ci /src/inspect.test -test.v -test.count=1
+      - name: The filter's tests in the image
+        run: >-
+          docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
+          --tmpfs /tmp -v "$PWD":/src:ro -w /src/cmd/inspect-exec
+          chitonscan-inspector:ci /src/inspect-exec.test -test.v -test.count=1
 
   hashsets:
     name: hash sets (${{ matrix.arch }})

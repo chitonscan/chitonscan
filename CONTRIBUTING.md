@@ -31,13 +31,17 @@ scans with the real `chitonscan`. It uses its own project but the same ports, so
 go test -tags exit -timeout 30m -run Exit -v ./cmd/chitond
 ```
 
-The inspector's tool tests need binwalk-pipe and magika-pipe, so they run inside the inspector image, as its pod runs it:
+The inspector's tool tests need binwalk-pipe and magika-pipe, so they run inside the inspector image, as its pod runs it,
+and the tests of its seccomp filter run there too:
 
 ```sh
 docker build -t chitonscan-inspector -f deploy/inspector/Dockerfile .
 CGO_ENABLED=0 go test -c -tags inspector -o inspect.test ./internal/inspect
+CGO_ENABLED=0 go test -c -o inspect-exec.test ./cmd/inspect-exec
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
   -v "$PWD":/src:ro -w /src/internal/inspect chitonscan-inspector /src/inspect.test -test.v
+docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
+  -v "$PWD":/src:ro -w /src/cmd/inspect-exec chitonscan-inspector /src/inspect-exec.test -test.v
 ```
 
 The engine's hash sets are tested against ClamAV's real databases, inside the ClamAV image, which also reports how much

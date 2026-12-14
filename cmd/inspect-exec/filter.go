@@ -1,4 +1,4 @@
-package inspect
+package main
 
 import (
 	"errors"
@@ -37,7 +37,7 @@ func filterProgram() ([]bpf.Instruction, error) {
 	case "arm64":
 		arch = unix.AUDIT_ARCH_AARCH64
 	default:
-		return nil, fmt.Errorf("inspect: no seccomp filter for %s", runtime.GOARCH)
+		return nil, fmt.Errorf("inspect-exec: no seccomp filter for %s", runtime.GOARCH)
 	}
 	kill := bpf.RetConstant{Val: uint32(seccomp.ActionKillProcess)}
 	program := []bpf.Instruction{
@@ -57,7 +57,7 @@ func filterProgram() ([]bpf.Instruction, error) {
 	}
 	rest, err := policy.Assemble()
 	if err != nil {
-		return nil, fmt.Errorf("inspect: assembling the seccomp filter: %w", err)
+		return nil, fmt.Errorf("inspect-exec: assembling the seccomp filter: %w", err)
 	}
 	return append(program, rest...), nil
 }
@@ -71,7 +71,7 @@ func installFilter() error {
 	}
 	raw, err := bpf.Assemble(program)
 	if err != nil {
-		return fmt.Errorf("inspect: assembling the seccomp filter: %w", err)
+		return fmt.Errorf("inspect-exec: assembling the seccomp filter: %w", err)
 	}
 	filter := make([]unix.SockFilter, len(raw))
 	for i, r := range raw {
@@ -81,16 +81,16 @@ func installFilter() error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		return fmt.Errorf("inspect: setting no_new_privs: %w", err)
+		return fmt.Errorf("inspect-exec: setting no_new_privs: %w", err)
 	}
 	prog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]} //nolint:gosec // a few dozen instructions
 	tid, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC,
 		uintptr(unsafe.Pointer(&prog))) //nolint:gosec // the pointer the system call takes
 	if errno != 0 {
-		return fmt.Errorf("inspect: installing the seccomp filter: %w", errno)
+		return fmt.Errorf("inspect-exec: installing the seccomp filter: %w", errno)
 	}
 	if tid != 0 {
-		return errors.New("inspect: installing the seccomp filter: a thread could not take it")
+		return errors.New("inspect-exec: installing the seccomp filter: a thread could not take it")
 	}
 	return nil
 }

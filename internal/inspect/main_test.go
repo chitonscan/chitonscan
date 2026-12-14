@@ -9,22 +9,27 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// The test binary stands in for chitond and for the tools: by the name it is run as, through a symbolic link, it is
-// the supervisor's own command, a fake tool or a confined test program. A tool has no environment, so a fake is told
-// what to do by what it is sent, and leaves marks in the directory above its job's.
+// The test binary stands in for inspect-exec, chitond and the tools: by the name it is run as, through a symbolic link,
+// it is the launcher, the supervisor's own command, a fake tool or a test program. A tool has no environment, so a fake
+// is told what to do by what it is sent, and leaves marks in the directory above its job's.
 func TestMain(m *testing.M) {
 	switch filepath.Base(os.Args[0]) {
+	case "inspect-exec": // without its filter, which is tested in cmd/inspect-exec
+		err := syscall.Exec(os.Args[1], os.Args[1:], []string{}) //nolint:gosec // the test binary
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	case "chitond":
 		os.Exit(Command(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
-	case "nofilter":
-		install = func() error { return errors.New("no filter here") }
-		os.Exit(Command(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	case "nofilter": // the launcher when the filter cannot be installed
+		fmt.Fprintln(os.Stderr, "no filter here")
+		os.Exit(1)
 	case "fake-magika":
 		fakeMagika()
 	case "fake-binwalk":
@@ -140,57 +145,17 @@ func fakeBinwalk() {
 	}
 }
 
-// probe is a confined test program: it tries what a tool may not do and prints how each attempt ended.
+// probe is a tool that tries to read the supervisor's memory, and prints how the attempt ended.
 func probe() {
-	// The control without the filter tries a socket only: unfiltered, the rest would act on the test process.
-	if len(os.Args) > 1 && os.Args[1] == "socket" {
-		_, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
-		fmt.Printf("socket=%v\n", err)
-		return
-	}
-	if len(os.Args) > 1 {
-		foreignCall(os.Args[1])
-		fmt.Println("survived")
-		return
-	}
-	parent := os.Getppid()
-	report := func(name string, err error) {
-		var errno unix.Errno
-		switch {
-		case err == nil:
-			fmt.Printf("%s=ok\n", name)
-		case errors.As(err, &errno):
-			fmt.Printf("%s=%s\n", name, unix.ErrnoName(errno))
-		default:
-			fmt.Printf("%s=%v\n", name, err)
-		}
-	}
-	raw := func(name string, trap, a1 uintptr) {
-		_, _, errno := unix.Syscall(trap, a1, 0, 0)
-		if errno == 0 {
-			report(name, nil)
-			return
-		}
-		report(name, errno)
-	}
-	_, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
-	report("socket", err)
-	_, err = unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
-	report("socketpair", err)
-	raw("connect", unix.SYS_CONNECT, 0)
-	raw("io_uring_setup", unix.SYS_IO_URING_SETUP, 1)
-	report("ptrace", unix.PtraceAttach(parent))
-	buf := make([]byte, 1)
-	local := []unix.Iovec{{Base: &buf[0], Len: 1}}
-	remote := []unix.RemoteIovec{{Base: 0x1000, Len: 1}}
-	_, err = unix.ProcessVMReadv(parent, local, remote, 0)
-	report("process_vm_readv", err)
-	_, err = unix.ProcessVMWritev(parent, local, remote, 0)
-	report("process_vm_writev", err)
-	raw("pidfd_getfd", unix.SYS_PIDFD_GETFD, 0)
-	f, err := os.Open(fmt.Sprintf("/proc/%d/mem", parent))
-	if err == nil {
+	f, err := os.Open(fmt.Sprintf("/proc/%d/mem", os.Getppid()))
+	var errno unix.Errno
+	switch {
+	case err == nil:
 		_ = f.Close()
+		fmt.Println("supervisor_memory=ok")
+	case errors.As(err, &errno):
+		fmt.Printf("supervisor_memory=%s\n", unix.ErrnoName(errno))
+	default:
+		fmt.Printf("supervisor_memory=%v\n", err)
 	}
-	report("supervisor_memory", err)
 }
