@@ -9,6 +9,8 @@ import (
 	"math"
 
 	"github.com/ulikunitz/xz/lzma"
+
+	"github.com/chitonscan/chitonscan/internal/inspect"
 )
 
 // What the first bytes of an archive's entry say it is, for the check of which archives are walked and for the walk.
@@ -27,11 +29,19 @@ const (
 	sigDEB      = "deb"
 	sigRPM      = "rpm"
 	sigRAR      = "rar"
-	sigISO      = "iso"
-	sigUDF      = "udf"
-	sigVMDK     = "vmdk"
-	sigVHD      = "vhd"
-	sigVHDX     = "vhdx"
+	sigISO      = inspect.DiskISO
+	sigUDF      = inspect.DiskUDF
+	sigVMDK     = inspect.DiskVMDK
+	sigVHD      = inspect.DiskVHD
+	sigVHDX     = inspect.DiskVHDX
+	sigGPT      = inspect.DiskGPT
+	sigMBR      = inspect.DiskMBR
+	sigFAT      = inspect.DiskFAT
+	sigExt      = inspect.DiskExt
+	sigNTFS     = inspect.DiskNTFS
+	sigHFS      = inspect.DiskHFS
+	sigMSI      = "msi"
+	sigXAR      = "xar"
 	sigCompound = "ole"
 	sigCAB      = "cab"
 	sigCPIO     = "cpio"
@@ -40,9 +50,8 @@ const (
 )
 
 const (
-	// sniffSize is enough of an entry's start for every signature below: a disk image's first volume descriptor is the
-	// furthest, at 32 KiB and the two that may follow it.
-	sniffSize = 39 << 10
+	// sniffSize is enough of an entry's start for every signature below: a filesystem's mark is the furthest.
+	sniffSize = inspect.DiskMarksSize
 	// vhdFooter is the last bytes of a fixed VHD, which is marked nowhere else.
 	vhdFooter = 512
 	// zlibProbe is how much of what looks like a zlib stream is inflated to see that it is one.
@@ -62,10 +71,7 @@ var prefixes = []struct {
 	{"!<arch>\ndebian-binary", sigDEB},
 	{"\xed\xab\xee\xdb", sigRPM},
 	{"Rar!\x1a\x07", sigRAR},
-	{"KDMV", sigVMDK},
-	{"# Disk DescriptorFile", sigVMDK},
-	{"conectix", sigVHD},
-	{"vhdxfile", sigVHDX},
+	{"xar!", sigXAR},
 	{"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", sigCompound},
 	{"MSCF\x00\x00\x00\x00", sigCAB},
 	{"070701", sigCPIO},
@@ -82,7 +88,11 @@ func sniff(head []byte) string {
 			return p.typ
 		}
 	}
-	switch {
+	// Disk images, partition tables and filesystems, known by marks at fixed places. A compressed stream's or an
+	// archive's own signature, above, is looked for first.
+	switch kind := inspect.Disk(head); {
+	case kind != "":
+		return kind
 	case len(head) >= 10 && string(head[:3]) == "BZh" && head[3] >= '1' && head[3] <= '9' &&
 		(string(head[4:10]) == "1AY&SY" || string(head[4:10]) == "\x17rE8P\x90"):
 		return sigBZIP2
@@ -92,15 +102,6 @@ func sniff(head []byte) string {
 		return sigTAR
 	case isZlib(head):
 		return sigZlib
-	}
-	// Volume descriptors are 2 KiB each, from 32 KiB.
-	for off := 32 << 10; off < sniffSize; off += 2 << 10 {
-		switch {
-		case at(head, off+1, "BEA01"), at(head, off+1, "NSR02"), at(head, off+1, "NSR03"):
-			return sigUDF
-		case at(head, off+1, "CD001"):
-			return sigISO
-		}
 	}
 	if isLZMA(head) {
 		return sigLZMA

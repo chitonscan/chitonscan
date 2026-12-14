@@ -57,11 +57,6 @@ var magicTypes = map[string]string{
 	"application/vnd.debian.binary-package":         "deb",
 	"application/x-rpm":                             "rpm",
 	"application/x-xar":                             "xar",
-	mimeISO:                                         "iso",
-	mimeUDF:                                         "udf",
-	mimeVMDK:                                        "vmdk",
-	mimeVHD:                                         "vhd",
-	mimeVHDX:                                        "vhdx",
 	"application/x-ole-storage":                     "ole",
 	"application/x-ms-installer":                    "msi",
 	"application/msword":                            "doc",
@@ -121,6 +116,12 @@ var embeddedTypes = map[string]string{
 	"pdf": "pdf", "png": "png", "jpeg": "jpeg", "gif": "gif", "svg": textType, "squashfs": "squashfs", "dmg": "dmg",
 }
 
+func init() {
+	for _, kind := range disks {
+		magicTypes[diskMIME+kind] = kind
+	}
+}
+
 // builtOn names the type each type is a form of: a docx is a zip.
 var builtOn = map[string]string{
 	"docx": "zip", "xlsx": "zip", "pptx": "zip", "xlsb": "zip", "odt": "zip", "ods": "zip", "odp": "zip",
@@ -144,7 +145,8 @@ func IsA(t, kind string) bool {
 // executables.
 var holders = []string{
 	"pdf", "zip", "sevenzip", "rar", "tar", "gzip", "bzip2", "xz", "zstd", "lzma", "cab", "cpio", "deb", "rpm", "xar",
-	"iso", "udf", "vmdk", "vhd", "vhdx", "squashfs", "dmg", "ole", "pe", "elf", "macho",
+	"iso", "udf", "vmdk", "vhd", "vhdx", "gpt", "mbr", "fat", "ext", "ntfs", "hfs", "squashfs", "dmg", "ole", "pe", "elf",
+	"macho",
 }
 
 // flagged are binwalk's names for what is a caution when found inside a file of another kind: executables and

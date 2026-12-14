@@ -26,10 +26,23 @@ const (
 	FormatSquashFS = "squashfs"
 	FormatLZMA     = "lzma"
 	FormatCompound = "Compound" // an MSI package
+	FormatXar      = "Xar"
+	FormatISO      = "Iso"
+	FormatUDF      = "Udf"
+	FormatVMDK     = "VMDK"
+	FormatVHD      = "VHD"
+	FormatVHDX     = "VHDX"
+	FormatGPT      = "GPT"
+	FormatMBR      = "MBR"
+	FormatFAT      = "FAT"
+	FormatExt      = "Ext"
+	FormatNTFS     = "NTFS"
+	FormatHFS      = "HFS"
 )
 
 var formats = []string{Format7z, FormatZIP, FormatCAB, FormatCPIO, FormatAr, FormatSquashFS, FormatLZMA,
-	FormatCompound}
+	FormatCompound, FormatXar, FormatISO, FormatUDF, FormatVMDK, FormatVHD, FormatVHDX, FormatGPT, FormatMBR,
+	FormatFAT, FormatExt, FormatNTFS, FormatHFS}
 
 // Limits bound one reading of a container.
 type Limits struct {

@@ -37,7 +37,10 @@ func lzmaOf(t *testing.T, data []byte) []byte {
 
 var containerKinds = map[string]string{
 	sigSevenZip: inspect.Format7z, sigCAB: inspect.FormatCAB, sigCPIO: inspect.FormatCPIO, sigDEB: inspect.FormatAr,
-	sigSquashFS: inspect.FormatSquashFS,
+	sigSquashFS: inspect.FormatSquashFS, sigXAR: inspect.FormatXar, sigISO: inspect.FormatISO, sigUDF: inspect.FormatUDF,
+	sigVMDK: inspect.FormatVMDK, sigVHD: inspect.FormatVHD, sigVHDX: inspect.FormatVHDX, sigGPT: inspect.FormatGPT,
+	sigMBR: inspect.FormatMBR, sigFAT: inspect.FormatFAT, sigExt: inspect.FormatExt, sigNTFS: inspect.FormatNTFS,
+	sigHFS: inspect.FormatHFS,
 }
 
 func holding(format string, entries ...packedEntry) []byte {
@@ -330,7 +333,7 @@ func TestWalkGuessed(t *testing.T) {
 	for kind, stream := range map[string][]byte{sigLZMA: lzmaOf(t, content), sigZlib: zlibOf(t, content)} {
 		// It starts as a stream, and past its beginning is something else.
 		cut := append(slices.Clone(stream[:20<<10]), "EVIL"...)
-		if got := sniff(cut[:sniffSize/2]); got != kind {
+		if got := sniff(cut[:19<<10]); got != kind {
 			t.Fatalf("%s: passes the trial as %q", kind, got)
 		}
 		w := walkOf(t, sigZIP, zipOf(t, file{"g", string(cut)}), setup{})

@@ -96,6 +96,13 @@ func (p *Pipeline) walk(ctx context.Context, a Artefact, kind string, emit func(
 	})
 }
 
+// walkAfter walks a disk image or installer package, which is also cut into chunks. The walk's parts are numbered
+// from next, after the chunks, and the artefact is not queued again as a whole.
+func (p *Pipeline) walkAfter(ctx context.Context, a Artefact, kind string, next int,
+	emit func(queue.Part) error) (PartResult, error) {
+	return p.walkFrom(ctx, a, next, emit, func(w *walker) error { return w.archive(kind, a.Reader, 1, nil) })
+}
+
 // walkAppended walks the ZIP appended to a program that is also cut into chunks, if there is one. The walk's parts
 // are numbered from next, after the chunks.
 func (p *Pipeline) walkAppended(ctx context.Context, a Artefact, next int,
@@ -194,9 +201,15 @@ func (w *walker) archive(kind string, r Reader, depth int, location []string) er
 		if m.name != "" {
 			at = append(slices.Clip(location), m.name)
 		}
-		return w.entry(m, depth, at)
+		return w.entry(m, kind, depth, at)
 	}
 	switch {
+	case kind == sigISO || kind == sigUDF:
+		extent, err := w.p.viewsMembers(w.ctx, kind, r, w.l, w.a.Password, false, fn)
+		if err != nil {
+			return err
+		}
+		return w.partitions(r, extent, depth, location)
 	case containerFormats[kind] != "":
 		return w.p.containerMembers(w.ctx, kind, r, w.l, w.a.Password, true, fn)
 	case kind == sigZIP:
@@ -207,6 +220,15 @@ func (w *walker) archive(kind string, r Reader, depth int, location []string) er
 		return z.members(w.ctx, fn)
 	}
 	return members(w.ctx, kind, r, w.l, fn)
+}
+
+// partitions walks what the partition table of the disc image in r names beside the disc. A filesystem there is no
+// deeper than the disc's own files, as it is under any partition table.
+func (w *walker) partitions(r Reader, extent int64, depth int, location []string) error {
+	// A table that cannot be read leaves the disc's own trees as walked, and is flagged.
+	return w.opened(discPartitions(w.ctx, r, extent, func(m member) error {
+		return w.entry(m, sigMBR, depth, append(slices.Clip(location), m.name))
+	}))
 }
 
 // openZIP opens a ZIP to be walked: what the worker cannot read of it, the inspector's reader does.
@@ -221,7 +243,8 @@ func (w *walker) openZIP(r Reader) (*zipArchive, error) {
 }
 
 // closed are the archive kinds with a signature that clamd does not open.
-var closed = []string{sigZstd, sigDEB, sigSquashFS}
+var closed = []string{sigZstd, sigDEB, sigSquashFS, sigISO, sigUDF, sigVMDK, sigVHD, sigVHDX, sigGPT, sigMBR, sigFAT,
+	sigExt, sigNTFS, sigHFS}
 
 // signature7z starts a 7-Zip archive.
 const signature7z = "7z\xbc\xaf\x27\x1c"
@@ -243,7 +266,7 @@ func (w *walker) appended(r Reader, depth int, location []string) error {
 		if m.gap {
 			return nil
 		}
-		return w.entry(m, depth, append(slices.Clip(location), m.name))
+		return w.entry(m, sigNone, depth, append(slices.Clip(location), m.name))
 	}
 	switch {
 	case s.err != nil:
@@ -275,8 +298,8 @@ func (w *walker) opened(err error) error {
 	return err
 }
 
-// entry checks one entry and puts it where clamd will scan it.
-func (w *walker) entry(m member, depth int, location []string) error {
+// entry checks one entry of an archive of the kind in and puts it where clamd will scan it.
+func (w *walker) entry(m member, in string, depth int, location []string) error {
 	if w.failed.Load() {
 		return errStop
 	}
@@ -291,15 +314,15 @@ func (w *walker) entry(m member, depth int, location []string) error {
 	case m.r == nil:
 		return nil
 	}
-	in := w.l.count(m.r)
-	head, err := readUpTo(in, sniffSize)
+	rest := w.l.count(m.r)
+	head, err := readUpTo(rest, sniffSize)
 	if err != nil || len(head) == 0 {
 		return err
 	}
-	body := io.MultiReader(newBytes(head), in)
+	body := io.MultiReader(newBytes(head), rest)
 	switch kind := sniff(head); kind {
 	case sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd, sigZlib, sigSevenZip, sigCAB, sigCPIO, sigDEB, sigSquashFS,
-		sigLZMA:
+		sigLZMA, sigXAR, sigISO, sigUDF, sigVMDK, sigVHD, sigVHDX, sigGPT, sigMBR, sigFAT, sigExt, sigNTFS, sigHFS:
 		// A gap need not be a whole archive, whatever it starts with: it is scanned as a file, and clamd opens what it
 		// can of it. It opens nothing of the kinds in closed, which are rejected. A guessed kind is not among them: a
 		// gap that only looks like one is not rejected for it.
@@ -309,12 +332,40 @@ func (w *walker) entry(m member, depth int, location []string) error {
 		case m.gap:
 			return w.file(body, m.size, depth, location)
 		}
-		return w.nested(kind, body, depth+1, location)
-	case sigNone, sigCompound:
+		// A disk's partition table, and a table's filesystem, are no deeper than what holds them.
+		if layer(in) == 0 || layer(kind) <= layer(in) {
+			depth++
+		}
+		return w.nested(kind, body, depth, location)
+	case sigNone:
 		return w.file(body, m.size, depth, location)
+	case sigCompound:
+		if m.gap {
+			return w.file(body, m.size, depth, location)
+		}
+		return w.compound(body, m.size, depth, location)
 	default:
 		return &rejection{ReasonUnsupportedFormat, kind}
 	}
+}
+
+// compound is a compound document: an office document, which is a file like any other, or an MSI, which is walked.
+// Only the inspector's magic method tells them apart, from the start of one too large to be held.
+func (w *walker) compound(body io.Reader, size int64, depth int, location []string) error {
+	held, err := readUpTo(body, w.p.walkBuffer+1)
+	if err != nil {
+		return err
+	}
+	d, err := w.p.inspector.Detect(w.ctx, inspect.DetectInput{Size: int64(len(held)), Stream: newBytes(held),
+		EmbeddedMax: -2})
+	if err != nil {
+		return fmt.Errorf("pipeline: type detection: %w", err)
+	}
+	all := io.MultiReader(newBytes(held), body)
+	if inspect.IsA(d.Type, "msi") {
+		return w.nested(sigMSI, all, depth+1, location)
+	}
+	return w.file(all, size, depth, location)
 }
 
 // file is an entry that is not walked.
@@ -342,7 +393,7 @@ func (w *walker) file(body io.Reader, size int64, depth int, location []string) 
 	}
 	c := w.record()
 	written := &tallyWriter{w: out}
-	w.check(c, io.TeeReader(body, written), size, location)
+	w.check(c, io.TeeReader(body, written), size, location, false)
 	if errors.As(c.err, new(*corrupt)) {
 		// The bundle holds a header for size bytes, so it is filled out for the entries that follow.
 		if _, err := io.CopyN(out, zeroReader{}, size-written.n); err != nil {
@@ -422,14 +473,15 @@ func (w *walker) beside(body io.Reader, size int64, location []string) error {
 	go func() {
 		defer w.wait.Done()
 		defer func() { <-w.slots }()
-		w.check(c, newBytes(data), size, location)
+		w.check(c, newBytes(data), size, location, false)
 	}()
 	return nil
 }
 
 // check reads an entry once, for its type and its hash, and records what they mean in c. size is -1 when it is not
-// known.
-func (w *walker) check(c *checked, body io.Reader, size int64, location []string) (typ string, read int64) {
+// known; opened says that the entry is one that is walked.
+func (w *walker) check(c *checked, body io.Reader, size int64, location []string,
+	opened bool) (typ string, read int64) {
 	h := &hasher{Hash: sha256.New()}
 	d, err := w.p.inspector.Detect(w.ctx, inspect.DetectInput{
 		Size: size, EmbeddedMax: int64(w.s.ScanEmbeddedMaxBytes), Stream: io.TeeReader(body, h),
@@ -448,7 +500,7 @@ func (w *walker) check(c *checked, body io.Reader, size int64, location []string
 			c.found = append(c.found, finding(blocklistPrefix+list, KindMalware, location))
 		}
 		switch {
-		case slices.Contains(unscannable, d.Type):
+		case slices.Contains(unscannable, d.Type), !opened && slices.Contains(walkedOnly, d.Type):
 			c.err = &rejection{ReasonUnsupportedFormat, d.Type}
 		case h.n > int64(w.s.ScanExecMaxBytes) && slices.Contains(executables, d.Type):
 			switch w.s.ScanExecPolicy {
@@ -498,7 +550,7 @@ func (w *walker) newPart() *stored {
 func (w *walker) own(body io.Reader, location []string, nested bool) (partReader, error) {
 	part := w.newPart()
 	c := w.record()
-	typ, size := w.check(c, io.TeeReader(body, part), -1, location)
+	typ, size := w.check(c, io.TeeReader(body, part), -1, location, nested)
 	if c.err != nil {
 		part.abort()
 		return partReader{}, c.unreadable()
@@ -545,7 +597,7 @@ func (w *walker) nested(kind string, body io.Reader, depth int, location []strin
 		r = own
 	} else {
 		c := w.record()
-		w.check(c, newBytes(held), int64(len(held)), location)
+		w.check(c, newBytes(held), int64(len(held)), location, true)
 		if c.err != nil {
 			return c.err
 		}

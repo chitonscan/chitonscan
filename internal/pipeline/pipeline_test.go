@@ -119,8 +119,11 @@ func sample(t *testing.T, typ string) []byte {
 		return zlibOf(t, []byte("hi"))
 	case "lzma":
 		return lzmaOf(t, []byte("hi"))
-	case "sevenzip", "cab", "cpio", "deb", "squashfs":
-		return holding(containerKinds[typ], packedEntry{Name: "a", Data: "hi"})
+	case "msi":
+		return holding(inspect.FormatCompound, packedEntry{Name: "a", Data: "hi"})
+	}
+	if format, ok := containerKinds[typ]; ok {
+		return holding(format, packedEntry{Name: "a", Data: "hi"})
 	}
 	return nil
 }
@@ -148,11 +151,10 @@ func signatures(r PartResult) []string {
 	return out
 }
 
-// What no walker reads yet is rejected. The work packages that build the walkers (2.2b and 2.3) are expected to change
-// this test.
+// What clamd does not open and nothing walks is rejected, at any size.
 func TestRejectedUntilItCanBeScanned(t *testing.T) {
 	max := int64(config.Defaults().ScanMaxFileBytes)
-	for _, typ := range []string{"rpm", "rar", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"} {
+	for _, typ := range []string{"rpm", "rar", "apfs", "xfs", "btrfs", "luks", "bitlocker", "lvm", "vmdkz"} {
 		for _, size := range []int64{100, max + 1} {
 			got := prepare(t, typ, size, &fakeHashes{}, nil)
 			if !got.Decided || got.Found.Reason != ReasonUnsupportedFormat || got.Found.Detail.Text != typ {
@@ -162,8 +164,9 @@ func TestRejectedUntilItCanBeScanned(t *testing.T) {
 	}
 	// At the limit everything else is scanned, whole or walked.
 	walked := []string{"zip", "docx", "apk", "tar", "gzip", "bzip2", "xz"}
-	always := []string{"zstd", "zlib", "sevenzip", "cab", "cpio", "deb", "squashfs", "lzma"}
-	unchunkable := []string{"xar", "dmg"}
+	always := []string{"zstd", "zlib", "sevenzip", "cab", "cpio", "deb", "squashfs", "lzma", "xar", "iso", "udf", "vmdk",
+		"vhd", "vhdx", "gpt", "mbr", "fat", "ext", "ntfs", "hfs", "msi"}
+	unchunkable := []string{"dmg"}
 	chunked := []string{"pdf", "pe", "elf", "doc", "outlook", "eml", "png", "text", ""}
 	for _, typ := range slices.Concat(walked, unchunkable, chunked) {
 		if got := prepare(t, typ, max, &fakeHashes{}, nil); got.Decided || got.Split != nil {
@@ -283,7 +286,7 @@ func TestPrepareExecutables(t *testing.T) {
 	if got := prepare(t, "apk", n, &fakeHashes{}, over); got.Found.Reason != ReasonExecutableTooLarge {
 		t.Errorf("apk rejected: %+v", got.Found)
 	}
-	// The other installers are rejected anyway until they can be walked; the policy comes first.
+	// The other installers: the policy comes before anything else decides them.
 	for _, typ := range []string{"msi", "deb", "rpm"} {
 		if got := prepare(t, typ, 11, &fakeHashes{}, policy(config.ExecReject)); got.Found.Reason != ReasonExecutableTooLarge {
 			t.Errorf("%s: %+v", typ, got.Found)

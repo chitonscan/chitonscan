@@ -60,7 +60,7 @@ func TestSplit(t *testing.T) {
 		t.Error("walked above the limit: no split")
 	}
 	for name, got := range map[string]*Split{
-		"at the limit": of("pe", 100), "unchunkable": of("xar", 101),
+		"at the limit": of("pe", 100), "unchunkable": of("dmg", 101),
 	} {
 		if got != nil {
 			t.Errorf("%s: %+v", name, got)

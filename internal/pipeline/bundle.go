@@ -36,6 +36,7 @@ type partPayload struct {
 	Location []string `json:"location,omitempty"` // of what a part of its own holds
 	Type     string   `json:"type,omitempty"`     // of what a part of its own holds
 	Size     int64    `json:"size,omitempty"`     // of the part of its own
+	Disk     bool     `json:"disk,omitempty"`     // a chunk of a disk image or installer package that is walked too
 }
 
 func emitPart(emit func(queue.Part) error, n int, sha256 string, p partPayload) error {
