@@ -14,6 +14,10 @@ import (
 	"fmt"
 	"io"
 	"slices"
+
+	"github.com/klauspost/compress/zstd"
+	"github.com/ulikunitz/xz"
+	"github.com/ulikunitz/xz/lzma"
 )
 
 // The ZIP compression methods the worker reads.
@@ -70,8 +74,10 @@ func (s *source) fault(err error) error {
 	switch {
 	case s != nil && s.err != nil:
 		return s.err
-	case errors.As(err, new(*bomb)), errors.As(err, new(*corrupt)):
+	case errors.As(err, new(*bomb)), errors.As(err, new(*corrupt)), errors.As(err, new(*rejection)):
 		return err
+	case overMemory(err):
+		return &bomb{limitDecoder}
 	}
 	return &corrupt{err}
 }
@@ -106,11 +112,15 @@ func members(ctx context.Context, kind string, r Reader, l *limits, fn func(memb
 	}
 	defer func() { _ = body.Close() }()
 	s := &source{r: body}
-	return streamMembers(ctx, kind, s, s, fn)
+	if err := streamMembers(ctx, kind, s, s, l, fn); err != nil || kind != sigZstd {
+		return err
+	}
+	return skippedMember(ctx, r, fn)
 }
 
 // streamMembers is members for the formats read as a stream, from in; s is what in comes from.
-func streamMembers(ctx context.Context, kind string, in io.Reader, s *source, fn func(member) error) error {
+func streamMembers(ctx context.Context, kind string, in io.Reader, s *source, l *limits,
+	fn func(member) error) error {
 	var out io.Reader
 	switch kind {
 	case sigTAR:
@@ -123,6 +133,25 @@ func streamMembers(ctx context.Context, kind string, in io.Reader, s *source, fn
 		out = z
 	case sigBZIP2:
 		out = bzip2.NewReader(in)
+	case sigXZ:
+		share := &stream{l: l}
+		defer share.close()
+		dictCap := int(min(max(l.memory, lzma.MinDictCap), lzma.MaxDictCap))
+		z, err := xz.ReaderConfig{DictCap: dictCap}.NewReader(followXZ(in, share))
+		if err != nil {
+			return s.fault(err)
+		}
+		out = z
+	case sigZstd:
+		share := &stream{l: l}
+		defer share.close()
+		z, err := zstd.NewReader(followZstd(in, share), zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxWindow(uint64(max(l.memory, zstd.MinWindowSize)))) //nolint:gosec // positive
+		if err != nil {
+			return s.fault(err)
+		}
+		defer z.Close()
+		out = z
 	}
 	// A TAR inside a compressed stream is one archive with it.
 	b := bufio.NewReaderSize(content{out, s}, sniffSize)
@@ -146,7 +175,7 @@ func tarMembers(ctx context.Context, in io.Reader, s *source, fn func(member) er
 		}
 		h, err := t.Next()
 		if errors.Is(err, io.EOF) {
-			return afterTAR(content{in, s}, read.n, fn)
+			return unsized(content{in, s}, gapName(read.n, -1), fn)
 		}
 		if err != nil {
 			return s.fault(err)
@@ -193,13 +222,13 @@ func zeros(r io.Reader, most int64) (all bool, read []byte, err error) {
 	return len(bytes.TrimLeft(held, "\x00")) == 0, held, nil
 }
 
-// afterTAR gives what follows a TAR's end marker, which is at from, unless it is only the zeros a TAR is padded with.
-func afterTAR(rest io.Reader, from int64, fn func(member) error) error {
+// unsized gives a gap whose size is not known, unless it is empty or only zeros, such as a TAR is padded with.
+func unsized(rest io.Reader, name string, fn func(member) error) error {
 	all, held, err := zeros(rest, walkBuffer+1)
 	if err != nil || (all && len(held) <= walkBuffer) {
 		return err
 	}
-	return fn(member{name: gapName(from, -1), size: -1, gap: true, r: io.MultiReader(newBytes(held), rest)})
+	return fn(member{name: name, size: -1, gap: true, r: io.MultiReader(newBytes(held), rest)})
 }
 
 // zipArchive is an opened ZIP: its directory is read.

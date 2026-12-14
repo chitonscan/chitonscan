@@ -69,18 +69,18 @@ func chunks(size int64, s Split) ([]chunk, error) {
 	}
 }
 
-// emitChunks queues a part for each chunk of the artefact, in order.
-func emitChunks(a Artefact, emit func(queue.Part) error) error {
+// emitChunks queues a part for each chunk of the artefact, in order, and says how many there are.
+func emitChunks(a Artefact, emit func(queue.Part) error) (int, error) {
 	all, err := chunks(a.Reader.Size(), *a.Split)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for n, c := range all {
 		if err := emitPart(emit, n, "", partPayload{Offset: c.Offset, Length: c.Length}); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return len(all), nil
 }
 
 // exact is a range that must give all of its bytes: one that ends early has not been scanned, whatever clamd says of

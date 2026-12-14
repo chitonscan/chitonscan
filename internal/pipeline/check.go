@@ -15,7 +15,7 @@ import (
 
 // walkKind is how an artefact or entry of this type is walked; empty for one that is not.
 func walkKind(typ string) string {
-	for _, k := range []string{sigZIP, sigTAR, sigGZIP, sigBZIP2} {
+	for _, k := range []string{sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd} {
 		if inspect.IsA(typ, k) {
 			return k
 		}
@@ -33,9 +33,11 @@ type checker struct {
 }
 
 // checkArchive reports whether the archive of kind in r is to be walked. The error is a bomb, a corrupt archive or a
-// failure. For one too large to be given whole (large), only the bomb check runs.
+// failure. For one too large to be given whole (large), only the bomb check runs; a Zstandard stream, which clamd does
+// not open, is treated as one.
 func (p *Pipeline) checkArchive(ctx context.Context, kind string, r Reader, s config.Settings,
 	large bool) (bool, error) {
+	large = large || kind == sigZstd
 	l := newLimits(s, r.Size())
 	c := &checker{p: p, l: l, above: int64(s.ArchiveWalkAbove)}
 	var err error
@@ -106,16 +108,21 @@ func (c *checker) member(ctx context.Context, m member, depth int) error {
 	tail := &lastBytes{n: vhdFooter}
 	body := io.TeeReader(io.MultiReader(newBytes(head), in), tail)
 	switch kind {
-	case sigZIP, sigSevenZip, sigXZ, sigZstd, sigDEB, sigRPM, sigRAR, sigISO, sigUDF, sigVMDK, sigVHD, sigVHDX:
+	case sigZIP, sigSevenZip, sigZstd, sigDEB, sigRPM, sigRAR, sigISO, sigUDF, sigVMDK, sigVHD, sigVHDX:
 		return errWalk
-	case sigTAR, sigGZIP, sigBZIP2:
+	case sigTAR, sigGZIP, sigBZIP2, sigXZ:
 		if err := c.l.open(depth + 1); err != nil {
 			return err
 		}
 		// What fails to be read from the entry is not this stream's fault.
 		s := &source{r: body}
-		err := streamMembers(ctx, kind, s, s, func(m member) error { return c.member(ctx, m, depth+1) })
-		if err != nil {
+		err := streamMembers(ctx, kind, s, s, c.l, func(m member) error { return c.member(ctx, m, depth+1) })
+		switch {
+		case s.err != nil:
+			return s.err
+		case errors.As(err, new(*corrupt)):
+			return errWalk // the walk flags what it cannot open
+		case err != nil:
 			return err
 		}
 	case sigCompound:

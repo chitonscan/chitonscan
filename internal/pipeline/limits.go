@@ -13,6 +13,7 @@ const (
 	limitSize    = "size"
 	limitRatio   = "ratio"
 	limitOverlap = "overlap"
+	limitDecoder = "decoder"
 )
 
 // bomb is an archive limit exceeded, which rejects the scan bomb_limit with the limit's name.
@@ -29,12 +30,14 @@ type limits struct {
 	artefact          int64
 	counted, expanded int64 // entries, and their bytes
 	probe             int64 // the ratio applies from the first byte as far as this
+	memory, held      int64 // archive.decoder_memory, and how much of it the streams now open have
 }
 
 func newLimits(s config.Settings, artefact int64) *limits {
 	return &limits{
 		depth: s.ArchiveDepth, entries: s.ArchiveEntries, size: int64(s.ArchiveSize),
 		ratio: s.ArchiveRatio, ratioAfter: int64(s.ArchiveRatioAfter), artefact: max(artefact, 1),
+		memory: int64(s.ArchiveDecoderMemory),
 	}
 }
 
@@ -82,4 +85,30 @@ func (c *counted) Read(p []byte) (int, error) {
 		return n, over
 	}
 	return n, err
+}
+
+// stream is one compressed stream's share of archive.decoder_memory, which all the streams open at once share: the
+// largest window or dictionary it has declared so far.
+type stream struct {
+	l *limits
+	n int64
+}
+
+// need takes what a stream declares, before its decoder allocates it.
+func (s *stream) need(n int64) error {
+	if n <= s.n {
+		return nil
+	}
+	if n-s.n > s.l.memory-s.l.held {
+		return &bomb{limitDecoder}
+	}
+	s.l.held += n - s.n
+	s.n = n
+	return nil
+}
+
+// close gives the share back.
+func (s *stream) close() {
+	s.l.held -= s.n
+	s.n = 0
 }

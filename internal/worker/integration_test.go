@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -94,7 +95,7 @@ func (textInspector) Detect(context.Context, inspect.DetectInput) (inspect.Detec
 func (textInspector) Versions() map[string]string { return map[string]string{} }
 func (textInspector) Ping(context.Context) error  { return nil }
 
-// archiveInspector names ZIPs and GZIPs by their first bytes, and everything else text.
+// archiveInspector names ZIPs, GZIPs, XZ and Zstandard streams by their first bytes, and everything else text.
 type archiveInspector struct{ textInspector }
 
 func (archiveInspector) Detect(_ context.Context, in inspect.DetectInput) (inspect.Detection, error) {
@@ -114,6 +115,10 @@ func (archiveInspector) Detect(_ context.Context, in inspect.DetectInput) (inspe
 		typ = "zip"
 	case bytes.HasPrefix(head, []byte("\x1f\x8b")):
 		typ = "gzip"
+	case bytes.HasPrefix(head, []byte("\xfd7zXZ\x00")):
+		typ = "xz"
+	case bytes.HasPrefix(head, []byte("\x28\xb5\x2f\xfd")):
+		typ = "zstd"
 	}
 	return inspect.Detection{Type: typ, Magic: typ}, nil
 }
@@ -133,6 +138,24 @@ func zipped(t *testing.T, name, data string) string {
 		t.Fatal(err)
 	}
 	return b.String()
+}
+
+// The test file compressed with Zstandard, and that compressed again with XZ. Neither holds it as it is, and the test
+// signature is of the whole file, so it is found only by decompressing.
+const (
+	eicarZstd = "KLUv/QRYIQIAWDVPIVAlQEFQWzRcUFpYNTQoUF4pN0NDKTd9JEVJQ0FSLVNUQU5EQVJELUFOVElWSVJVUy1URVNULUZJTEUhJEgr" +
+		"SCr9sYlB"
+	eicarZstdXZ = "/Td6WFoAAATm1rRGBMBVUSEBHAAAAAAAAAAAACHuyrQBAFAotS/9BFghAgBYNU8hUCVAQVBbNFxQWlg1NChQXik3Q0MpN30kRUlD" +
+		"QVItU1RBTkRBUkQtQU5USVZJUlVTLVRFU1QtRklMRSEkSCtIKv2xiUEAAAAAiIMRzw3It6MAAXFR/pzOCh+2830BAAAAAARZWg=="
+)
+
+func decoded(t *testing.T, s string) string {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // noHashes matches nothing.
@@ -227,7 +250,12 @@ func TestUploadsToTheirResult(t *testing.T) {
 	walkedClean := upload(zipped(t, "inner.zip", zipped(t, "a.txt", "an ordinary file\n")))
 	walkedInfected := upload(zipped(t, "inner.zip", zipped(t, "eicar.com", eicar)))
 
+	// clamd does not open Zstandard, so it is walked, as is the XZ that holds it.
+	walkedZstd, walkedXZ := upload(decoded(t, eicarZstd)), upload(decoded(t, eicarZstdXZ))
+	formats := map[string]string{walkedClean: "zip", walkedInfected: "zip", walkedZstd: "zstd", walkedXZ: "xz"}
+
 	for id, want := range map[string]string{walkedClean: queue.OutcomeClean, walkedInfected: queue.OutcomeInfected,
+		walkedZstd: queue.OutcomeInfected, walkedXZ: queue.OutcomeInfected,
 		infected: queue.OutcomeInfected, clean: queue.OutcomeClean,
 		infectedLarge: queue.OutcomeInfected, cleanLarge: queue.OutcomeClean} {
 		mode, coverage := pipeline.ModeWhole, pipeline.CoverageFull
@@ -235,8 +263,8 @@ func TestUploadsToTheirResult(t *testing.T) {
 			mode, coverage = pipeline.ModeChunked, pipeline.CoverageChunked
 		}
 		format := "text"
-		if id == walkedClean || id == walkedInfected {
-			mode, format = pipeline.ModeArchive, "zip"
+		if walked, ok := formats[id]; ok {
+			mode, format = pipeline.ModeArchive, walked
 		}
 		var row *records.Scan
 		deadline := time.Now().Add(60 * time.Second)

@@ -107,7 +107,12 @@ func (p *Pipeline) Scan(ctx context.Context, a Artefact, emit func(queue.Part) e
 			r, err := p.walk(ctx, a, kind, emit)
 			return Scanned{Result: r}, err
 		}
-		return Scanned{}, emitChunks(a, emit)
+		n, err := emitChunks(a, emit)
+		if err != nil || !isProgram(a.Type) {
+			return Scanned{}, err
+		}
+		r, err := p.walkAppended(ctx, a, n, emit)
+		return Scanned{Result: r}, err
 	}
 	body, err := a.Reader.Open(ctx)
 	if err != nil {

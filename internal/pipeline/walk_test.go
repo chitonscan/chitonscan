@@ -238,7 +238,7 @@ func (w *walking) findings(t *testing.T) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !r.Detail.Walked {
+		if !r.Detail.Walked && !isProgram(w.a.Type) { // a program's own chunks are not the walk's
 			t.Errorf("part %d is not marked as a walk's", part.N)
 		}
 		add(r)
@@ -422,8 +422,6 @@ func TestWalkRejections(t *testing.T) {
 		"another method":             {"zip", mark(encrypted, 10, 99), setup{}, ReasonUnsupportedFormat, "compression method"},
 		"cut short":                  {"gzip", cut[:len(cut)-12], setup{}, ReasonUnopenable, "cannot be read"},
 		"not a ZIP":                  {"zip", []byte("PK\x03\x04 and no more"), setup{}, ReasonUnopenable, "cannot be read"},
-		"Zstandard":                  {"zip", zipOf(t, file{"z", "\x28\xb5\x2f\xfd"}), setup{}, ReasonUnsupportedFormat, sigZstd},
-		"XZ":                         {"tar", tarOf(t, file{"x", "\xfd7zXZ\x00"}), setup{}, ReasonUnsupportedFormat, sigXZ},
 		"7-Zip":                      {"gzip", gzipOf(t, []byte("7z\xbc\xaf\x27\x1c")), setup{}, ReasonUnsupportedFormat, sigSevenZip},
 		"an MSI, which the inspector names": {"zip", zipOf(t, file{"setup", "MSI"}),
 			setup{detect: &byContent{types: map[string]string{"MSI": "msi"}}}, ReasonUnsupportedFormat, "msi"},
@@ -619,7 +617,9 @@ func TestWalkedOrWhole(t *testing.T) {
 		"Zstandard in a TAR.GZ":        {"gzip", gzipOf(t, tarOf(t, file{"z", "\x28\xb5\x2f\xfd"})), true},
 		"Zstandard in a GZIP in a ZIP": {"zip", zipOf(t, file{"g", string(gzipOf(t, []byte("\x28\xb5\x2f\xfd")))}), true},
 		"RPM":                          {"tar", tarOf(t, file{"r", "\xed\xab\xee\xdb"}), true},
-		"XZ":                           {"tar", tarOf(t, file{"x", "\xfd7zXZ\x00"}), true},
+		"XZ":                           {"tar", tarOf(t, file{"x", string(xzOf(t, []byte("x")))}), false},
+		"Zstandard in XZ":              {"tar", tarOf(t, file{"x", string(xzOf(t, []byte("\x28\xb5\x2f\xfd")))}), true},
+		"a broken GZIP":                {"tar", tarOf(t, file{"g", "\x1f\x8b\x08 broken"}), true},
 		"a ZIP in a ZIP":               {"zip", zipOf(t, file{"in.zip", nestedZIP}), true},
 		"a 7-Zip in a TAR":             {"tar", tarOf(t, file{"s", "7z\xbc\xaf\x27\x1c"}), true},
 		"a fixed VHD":                  {"tar", tarOf(t, file{"disk", strings.Repeat("\x00", 100<<10) + "conectix" + strings.Repeat("\x00", 504)}), true},
@@ -810,21 +810,26 @@ func FuzzArchive(f *testing.F) {
 	for _, seed := range [][]byte{
 		zipOf(t, file{"a", "x"}, file{"in.zip", string(zipOf(t, file{"b", "y"}))}),
 		tarOf(t, file{"a", "x"}), gzipOf(t, tarOf(t, file{"a", "x"})), bzip2Hi,
-		append([]byte("before"), zipOf(t, file{"a", "x"})...), commented(t),
+		append([]byte("before"), zipOf(t, file{"a", "x"})...), commented(t), xzOf(t, tarOf(t, file{"a", "x"})),
+		slices.Concat(skippableFrame("x"), zstdOf(t, tarOf(t, file{"a", "x"})), skippableFrame("y")),
+		slices.Concat([]byte("MZ "), zipOf(t, file{"a", "x"})),
 	} {
-		for kind := range byte(4) {
+		for kind := range byte(7) {
 			f.Add(kind, seed)
 		}
 	}
-	kinds := []string{sigZIP, sigTAR, sigGZIP, sigBZIP2}
+	kinds := []string{sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd, "pe"} // pe: a ZIP appended to a program
 	f.Fuzz(func(t *testing.T, kind byte, data []byte) {
 		settings := config.Defaults()
 		settings.ArchiveSize, settings.ArchiveEntries = 1<<20, 100
 		p := New(&byContent{}, evil{}, &fakeHashes{}, &memoryParts{}, 2, func() config.Settings { return settings })
 		p.walkBuffer, p.walkCheckMax, p.bundleBytes, p.bundleEntries = 4<<10, 1<<10, 8<<10, 7
 		typ := kinds[int(kind)%len(kinds)]
-		if _, err := p.checkArchive(t.Context(), typ, &memory{data: data}, settings, false); err != nil && rejected(err) == nil {
-			t.Fatalf("check: %v", err)
+		if walkKind(typ) != "" {
+			_, err := p.checkArchive(t.Context(), typ, &memory{data: data}, settings, false)
+			if err != nil && rejected(err) == nil {
+				t.Fatalf("check: %v", err)
+			}
 		}
 		a := Artefact{Reader: &memory{data: data}, Type: typ, Split: &Split{Stride: 1 << 10, Overlap: 16}}
 		if _, err := p.Scan(t.Context(), a, func(queue.Part) error { return nil }); err != nil {
