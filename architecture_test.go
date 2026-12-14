@@ -43,6 +43,8 @@ var libraries = map[string][]string{
 	"golang.org/x/net/bpf":                {"cmd/inspect-exec"},
 	"golang.org/x/sys/unix":               {"cmd/inspect-exec"},
 	"github.com/google/uuid":              {"internal/frontdoor"},
+	"github.com/klauspost/compress":       {"internal/pipeline"},
+	"github.com/ulikunitz/xz":             {"internal/pipeline"},
 	// The API contract is checked with it in tests, and nothing but tests imports it.
 	"github.com/getkin/kin-openapi":         {},
 	"github.com/santhosh-tekuri/jsonschema": {},

@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -56,6 +57,10 @@ type checked struct {
 	err error
 }
 
+// ReasonNestedUnopenable is the caution reason for an artefact holding an archive that cannot be opened, which is
+// then scanned only as a file.
+const ReasonNestedUnopenable = "nested_unopenable"
+
 // walker reads an archive's entries once, depth first, in the archive's order.
 type walker struct {
 	p    *Pipeline
@@ -74,12 +79,27 @@ type walker struct {
 	slots  chan struct{} // one for each check running beside the walk
 	wait   sync.WaitGroup
 	failed atomic.Bool
+
+	unopened bool // a nested archive could not be opened
 }
 
 // walk reads the artefact's entries into bundles and parts of their own, and gives what the walk itself found.
 func (p *Pipeline) walk(ctx context.Context, a Artefact, kind string, emit func(queue.Part) error) (PartResult, error) {
+	return p.walkFrom(ctx, a, 0, emit, func(w *walker) error { return w.archive(kind, a.Reader, 1, nil) })
+}
+
+// walkAppended walks the ZIP appended to a program that is also cut into chunks, if there is one. The walk's parts
+// are numbered from next, after the chunks.
+func (p *Pipeline) walkAppended(ctx context.Context, a Artefact, next int,
+	emit func(queue.Part) error) (PartResult, error) {
+	return p.walkFrom(ctx, a, next, emit, func(w *walker) error { return w.appended(a.Reader, 1, nil) })
+}
+
+// walkFrom runs a walk, whose parts are numbered from next.
+func (p *Pipeline) walkFrom(ctx context.Context, a Artefact, next int, emit func(queue.Part) error,
+	read func(*walker) error) (PartResult, error) {
 	s := p.settings()
-	w := &walker{p: p, ctx: ctx, a: a, s: s, l: newLimits(s, a.Reader.Size()), emit: emit,
+	w := &walker{p: p, ctx: ctx, a: a, s: s, l: newLimits(s, a.Reader.Size()), emit: emit, next: next,
 		archives: bundle{nested: true}, slots: make(chan struct{}, max(p.walkChecks, 1))}
 	defer func() { // whatever is still open when the walk fails is given up
 		w.wait.Wait()
@@ -90,7 +110,7 @@ func (p *Pipeline) walk(ctx context.Context, a Artefact, kind string, emit func(
 		}
 	}()
 
-	err := w.archive(kind, a.Reader, 1, nil)
+	err := read(w)
 	w.wait.Wait()
 
 	// A check that could not be made fails the walk, whatever else was found.
@@ -118,6 +138,9 @@ func (p *Pipeline) walk(ctx context.Context, a Artefact, kind string, emit func(
 			err = c.err // the earliest rejection
 			break
 		}
+	}
+	if w.unopened && !slices.Contains(r.Detail.Caution, ReasonNestedUnopenable) {
+		r.Detail.Caution = append(r.Detail.Caution, ReasonNestedUnopenable)
 	}
 	if err != nil {
 		rej := rejected(err)
@@ -149,6 +172,44 @@ func (w *walker) archive(kind string, r Reader, depth int, location []string) er
 	})
 }
 
+// programs are the types that may have an archive appended which clamd opens only at or below the file limit.
+var programs = []string{"pe", "elf", "macho"}
+
+func isProgram(typ string) bool { return isOneOf(typ, programs) }
+
+// appended walks the ZIP appended to the program in r, at depth, at location; a program with none is left to its
+// chunks. So are the bytes outside the ZIP's entries, which the chunks cover.
+func (w *walker) appended(r Reader, depth int, location []string) error {
+	s := &source{at: newReaderAt(w.ctx, r)}
+	z, err := zip.NewReader(&budget{r: s, left: int64(w.l.entries)*directoryBytes + 1<<20}, r.Size())
+	switch {
+	case s.err != nil:
+		return s.err
+	case errors.As(err, new(*bomb)):
+		return err
+	case err != nil || len(z.File) == 0:
+		return nil // nothing that opens as a ZIP
+	}
+	err = members(w.ctx, sigZIP, r, w.l, func(m member) error {
+		if m.gap {
+			return nil
+		}
+		return w.entry(m, depth, append(slices.Clip(location), m.name))
+	})
+	return w.opened(err)
+}
+
+// opened is what the walk of an archive inside the artefact ended with. One that cannot be read, from the start or
+// part way, is already scanned as a file: what was read of it before stays, and the walk goes on. A failure to read
+// what it is stored in is not this, and fails the walk.
+func (w *walker) opened(err error) error {
+	if errors.As(err, new(*corrupt)) {
+		w.unopened = true
+		return nil
+	}
+	return err
+}
+
 // entry checks one entry and puts it where clamd will scan it.
 func (w *walker) entry(m member, depth int, location []string) error {
 	if w.failed.Load() {
@@ -174,22 +235,25 @@ func (w *walker) entry(m member, depth int, location []string) error {
 	}
 	body := io.MultiReader(newBytes(head), in)
 	switch kind := sniff(head); kind {
-	case sigZIP, sigTAR, sigGZIP, sigBZIP2:
+	case sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd:
 		// A gap need not be a whole archive, whatever it starts with: it is scanned as a file, and clamd opens what it
-		// can of it.
-		if m.gap {
-			return w.file(body, m.size, location)
+		// can of it. It opens nothing of a Zstandard one, which is rejected.
+		switch {
+		case m.gap && kind == sigZstd:
+			return &rejection{ReasonUnsupportedFormat, kind}
+		case m.gap:
+			return w.file(body, m.size, depth, location)
 		}
 		return w.nested(kind, body, depth+1, location)
 	case sigNone, sigCompound:
-		return w.file(body, m.size, location)
+		return w.file(body, m.size, depth, location)
 	default:
 		return &rejection{ReasonUnsupportedFormat, kind}
 	}
 }
 
 // file is an entry that is not walked.
-func (w *walker) file(body io.Reader, size int64, location []string) error {
+func (w *walker) file(body io.Reader, size int64, depth int, location []string) error {
 	if size < 0 {
 		// A bundle's header needs the size: held until it is known, and past walk_buffer in a part of its own.
 		held, err := readUpTo(body, w.p.walkBuffer+1)
@@ -197,15 +261,13 @@ func (w *walker) file(body io.Reader, size int64, location []string) error {
 			return err
 		}
 		if int64(len(held)) > w.p.walkBuffer {
-			_, err := w.own(io.MultiReader(newBytes(held), body), location, false)
-			return err
+			return w.large(io.MultiReader(newBytes(held), body), depth, location)
 		}
 		body, size = newBytes(held), int64(len(held))
 	}
 	switch {
 	case size > w.p.bundleBytes:
-		_, err := w.own(body, location, false)
-		return err
+		return w.large(body, depth, location)
 	case size <= w.p.walkCheckMax:
 		return w.beside(body, size, location)
 	}
@@ -214,8 +276,56 @@ func (w *walker) file(body io.Reader, size int64, location []string) error {
 		return err
 	}
 	c := w.record()
-	w.check(c, io.TeeReader(body, out), size, location)
-	return c.err
+	written := &tallyWriter{w: out}
+	w.check(c, io.TeeReader(body, written), size, location)
+	if errors.As(c.err, new(*corrupt)) {
+		// The bundle holds a header for size bytes, so it is filled out for the entries that follow.
+		if _, err := io.CopyN(out, zeroReader{}, size-written.n); err != nil {
+			return fmt.Errorf("pipeline: writing a bundle: %w", err)
+		}
+	}
+	return c.unreadable()
+}
+
+// unreadable is the entry's error. That the entry cannot be read is a fault of the archive holding it, which the
+// caller judges, so it is not kept as something the entry's check found.
+func (c *checked) unreadable() error {
+	err := c.err
+	if errors.As(err, new(*corrupt)) {
+		c.err = nil
+	}
+	return err
+}
+
+type tallyWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (t *tallyWriter) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	t.n += int64(n)
+	return n, err
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// large is an entry too big for a bundle: it goes to a part of its own. A program in one, above the file limit, has
+// its appended archive walked too.
+func (w *walker) large(body io.Reader, depth int, location []string) error {
+	r, err := w.own(body, location, false)
+	if err != nil || r.Size() <= int64(w.s.ScanMaxFileBytes) || !isProgram(r.typ) {
+		return err
+	}
+	if err := w.l.open(depth + 1); err != nil {
+		return err
+	}
+	return w.appended(r, depth+1, location)
 }
 
 // record is the next entry's place among the results.
@@ -320,21 +430,21 @@ func (w *walker) newPart() *stored {
 }
 
 // own writes an entry to a part of its own, checking it as it goes, queues it in chunks, and returns where to read it.
-func (w *walker) own(body io.Reader, location []string, nested bool) (Reader, error) {
+func (w *walker) own(body io.Reader, location []string, nested bool) (partReader, error) {
 	part := w.newPart()
 	c := w.record()
 	typ, size := w.check(c, io.TeeReader(body, part), -1, location)
 	if c.err != nil {
 		part.abort()
-		return nil, c.err
+		return partReader{}, c.unreadable()
 	}
 	sha, err := part.finish()
 	if err != nil {
-		return nil, err
+		return partReader{}, err
 	}
 	all, err := chunks(size, *w.a.Split)
 	if err != nil {
-		return nil, err
+		return partReader{}, err
 	}
 	for i, ch := range all {
 		n := part.n
@@ -345,10 +455,10 @@ func (w *walker) own(body io.Reader, location []string, nested bool) (Reader, er
 		p := partPayload{Offset: ch.Offset, Length: ch.Length, Of: &part.n, Nested: nested, Location: location,
 			Type: typ, Size: size}
 		if err := emitPart(w.emit, n, sha, p); err != nil {
-			return nil, err
+			return partReader{}, err
 		}
 	}
-	return partReader{parts: w.p.parts, scanID: w.a.ScanID, n: part.n, sha: sha, size: size}, nil
+	return partReader{parts: w.p.parts, scanID: w.a.ScanID, n: part.n, sha: sha, size: size, typ: typ}, nil
 }
 
 // nested is an archive inside the artefact: scanned as a file, and walked. It is held in memory, or past walk_buffer in
@@ -363,9 +473,11 @@ func (w *walker) nested(kind string, body io.Reader, depth int, location []strin
 	}
 	var r Reader
 	if int64(len(held)) > w.p.walkBuffer {
-		if r, err = w.own(io.MultiReader(newBytes(held), body), location, true); err != nil {
+		own, err := w.own(io.MultiReader(newBytes(held), body), location, true)
+		if err != nil {
 			return err
 		}
+		r = own
 	} else {
 		c := w.record()
 		w.check(c, newBytes(held), int64(len(held)), location)
@@ -381,7 +493,7 @@ func (w *walker) nested(kind string, body io.Reader, depth int, location []strin
 		}
 		r = memoryReader(held)
 	}
-	return w.archive(kind, r, depth, location)
+	return w.opened(w.archive(kind, r, depth, location))
 }
 
 // partReader is a part of a walk's own, as a Reader.
@@ -391,6 +503,7 @@ type partReader struct {
 	n      int
 	sha    string
 	size   int64
+	typ    string
 }
 
 func (r partReader) Size() int64 { return r.size }

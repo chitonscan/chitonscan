@@ -110,6 +110,10 @@ func sample(t *testing.T, typ string) []byte {
 		return gzipOf(t, []byte("hi"))
 	case "bzip2":
 		return bzip2Hi
+	case "xz":
+		return xzOf(t, []byte("hi"))
+	case "zstd":
+		return zstdOf(t, []byte("hi"))
 	}
 	return nil
 }
@@ -141,7 +145,7 @@ func signatures(r PartResult) []string {
 // this test.
 func TestRejectedUntilItCanBeScanned(t *testing.T) {
 	max := int64(config.Defaults().ScanMaxFileBytes)
-	for _, typ := range []string{"zstd", "deb", "rpm", "rar", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"} {
+	for _, typ := range []string{"deb", "rpm", "rar", "iso", "udf", "vmdk", "vhd", "vhdx", "msi"} {
 		for _, size := range []int64{100, max + 1} {
 			got := prepare(t, typ, size, &fakeHashes{}, nil)
 			if !got.Decided || got.Found.Reason != ReasonUnsupportedFormat || got.Found.Detail.Text != typ {
@@ -150,14 +154,18 @@ func TestRejectedUntilItCanBeScanned(t *testing.T) {
 		}
 	}
 	// At the limit everything else is scanned, whole or walked.
-	walked := []string{"zip", "docx", "apk", "tar", "gzip", "bzip2"}
-	whole := []string{"sevenzip", "xz"} // walked from 2.2b
+	walked := []string{"zip", "docx", "apk", "tar", "gzip", "bzip2", "xz"}
+	whole := []string{"sevenzip"} // walked from 2.3
 	unchunkable := []string{"cab", "cpio", "xar", "dmg", "squashfs", "lzma", "zlib"}
 	chunked := []string{"pdf", "pe", "elf", "doc", "outlook", "eml", "png", "text", ""}
 	for _, typ := range slices.Concat(walked, whole, unchunkable, chunked) {
 		if got := prepare(t, typ, max, &fakeHashes{}, nil); got.Decided || got.Split != nil {
 			t.Errorf("%q at the limit: %+v", typ, got)
 		}
+	}
+	// clamd does not open Zstandard, so it is walked at any size.
+	if got := prepare(t, "zstd", max, &fakeHashes{}, nil); got.Decided || got.Split == nil {
+		t.Errorf("zstd: %+v", got)
 	}
 	// Above it, what has to be walked by no walker and what nothing walks are rejected, and the rest is walked or chunked.
 	for text, types := range map[string][]string{"needs walking": whole, "cannot be scanned in chunks": unchunkable} {
@@ -217,7 +225,7 @@ func TestPrepareHashes(t *testing.T) {
 	for _, size := range []int64{100, max + 1} {
 		typ := "text" // chunked, when above the limit
 		if size == 100 {
-			typ = "zstd"
+			typ = "rar"
 		}
 		got := prepare(t, typ, size, &fakeHashes{signature: "Win.Test-1"}, nil)
 		if !got.Decided || !got.Found.Infected || got.Found.Rejected ||
@@ -226,7 +234,7 @@ func TestPrepareHashes(t *testing.T) {
 		}
 	}
 	// A PUA match is a finding, and the checks go on.
-	got := prepare(t, "zstd", 100, &fakeHashes{signature: "PUA.Test-1", pua: true}, nil)
+	got := prepare(t, "rar", 100, &fakeHashes{signature: "PUA.Test-1", pua: true}, nil)
 	if !got.Found.PUA || got.Found.Infected || !got.Found.Rejected ||
 		!slices.Equal(signatures(got.Found), []string{"pua medium PUA.Test-1"}) {
 		t.Errorf("a PUA hash: %+v", got.Found)
