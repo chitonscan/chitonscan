@@ -3,11 +3,13 @@
 package worker
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -92,6 +94,47 @@ func (textInspector) Detect(context.Context, inspect.DetectInput) (inspect.Detec
 func (textInspector) Versions() map[string]string { return map[string]string{} }
 func (textInspector) Ping(context.Context) error  { return nil }
 
+// archiveInspector names ZIPs and GZIPs by their first bytes, and everything else text.
+type archiveInspector struct{ textInspector }
+
+func (archiveInspector) Detect(_ context.Context, in inspect.DetectInput) (inspect.Detection, error) {
+	var head []byte
+	if in.Head != nil {
+		head = in.Head
+	} else if in.Stream != nil {
+		b, err := io.ReadAll(in.Stream)
+		if err != nil {
+			return inspect.Detection{}, err
+		}
+		head = b
+	}
+	typ := "text"
+	switch {
+	case bytes.HasPrefix(head, []byte("PK\x03\x04")):
+		typ = "zip"
+	case bytes.HasPrefix(head, []byte("\x1f\x8b")):
+		typ = "gzip"
+	}
+	return inspect.Detection{Type: typ, Magic: typ}, nil
+}
+
+func zipped(t *testing.T, name, data string) string {
+	t.Helper()
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	w, err := z.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
 // noHashes matches nothing.
 type noHashes struct{}
 
@@ -130,8 +173,8 @@ func TestUploadsToTheirResult(t *testing.T) {
 	}
 	rows := records.New(dbtest.Open(t, "chitond_worker", database))
 	w := New(Deps{Queue: qc, Store: objects, Records: rows,
-		Pipeline:  pipeline.New(textInspector{}, eng, noHashes{}, settings),
-		Inspector: textInspector{}, Engine: eng, Signatures: sig,
+		Pipeline:  pipeline.New(archiveInspector{}, eng, noHashes{}, Parts{Store: objects}, 2, settings),
+		Inspector: archiveInspector{}, Engine: eng, Signatures: sig,
 		Config: func() *config.Snapshot { return snap }, Log: log})
 	srv := queue.NewServer(vk, w.Handlers(), 2, 1, time.Second, log)
 	ctx, stop := context.WithCancel(context.Background())
@@ -180,11 +223,20 @@ func TestUploadsToTheirResult(t *testing.T) {
 	copy(large[44<<10-len(boundary)/2:], boundary)
 	infectedLarge := upload(string(large))
 
-	for id, want := range map[string]string{infected: queue.OutcomeInfected, clean: queue.OutcomeClean,
+	// Walked, for the archive inside them. The test file is found in the nested archive, which is scanned as a file too.
+	walkedClean := upload(zipped(t, "inner.zip", zipped(t, "a.txt", "an ordinary file\n")))
+	walkedInfected := upload(zipped(t, "inner.zip", zipped(t, "eicar.com", eicar)))
+
+	for id, want := range map[string]string{walkedClean: queue.OutcomeClean, walkedInfected: queue.OutcomeInfected,
+		infected: queue.OutcomeInfected, clean: queue.OutcomeClean,
 		infectedLarge: queue.OutcomeInfected, cleanLarge: queue.OutcomeClean} {
 		mode, coverage := pipeline.ModeWhole, pipeline.CoverageFull
 		if id == infectedLarge || id == cleanLarge {
 			mode, coverage = pipeline.ModeChunked, pipeline.CoverageChunked
+		}
+		format := "text"
+		if id == walkedClean || id == walkedInfected {
+			mode, format = pipeline.ModeArchive, "zip"
 		}
 		var row *records.Scan
 		deadline := time.Now().Add(60 * time.Second)
@@ -208,7 +260,7 @@ func TestUploadsToTheirResult(t *testing.T) {
 		}
 		if row.Outcome == nil || *row.Outcome != want || row.Mode == nil || *row.Mode != mode ||
 			row.Coverage == nil || *row.Coverage != coverage ||
-			row.DetectedType == nil || *row.DetectedType != "text" || row.SHA256 == nil || row.Size == nil {
+			row.DetectedType == nil || *row.DetectedType != format || row.SHA256 == nil || row.Size == nil {
 			t.Errorf("%s: row %+v", want, row)
 		}
 		if found := len(row.Findings) > 0; found != (want == queue.OutcomeInfected) {
@@ -218,11 +270,16 @@ func TestUploadsToTheirResult(t *testing.T) {
 			!slices.Equal(row.Findings[0].Location, []string{"bytes=40960-86015"})) {
 			t.Errorf("found across the boundary: %+v", row.Findings)
 		}
+		if id == walkedInfected && !slices.ContainsFunc(row.Findings, func(f records.Finding) bool {
+			return slices.Equal(f.Location, []string{"inner.zip", "eicar.com"})
+		}) {
+			t.Errorf("found in the walk: %+v", row.Findings)
+		}
 		if _, err := objects.Get(t.Context(), originalKey(id)); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("%s: the artefact is deleted: %v", want, err)
 		}
 		job, err := qc.Job(t.Context(), id)
-		if err != nil || job == nil || job.Phase != queue.PhaseDone || job.Format != "text" || job.Deadline == 0 {
+		if err != nil || job == nil || job.Phase != queue.PhaseDone || job.Format != format || job.Deadline == 0 {
 			t.Errorf("%s: job %+v, %v", want, job, err)
 		}
 	}

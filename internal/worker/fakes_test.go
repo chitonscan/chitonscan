@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/store"
 )
 
 // down is an error each dependency's own check reads as unreachable.
@@ -237,6 +239,21 @@ func (f *fake) Complete(_ context.Context, id string) error {
 
 // Store.
 
+func (f *fake) Put(_ context.Context, key string, r io.Reader, _ int64) (store.Hashes, error) {
+	if err := f.failure("Put"); err != nil {
+		return store.Hashes{}, err
+	}
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return store.Hashes{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.objects[key] = b
+	sum := sha256.Sum256(b)
+	return store.Hashes{SHA256: sum[:], Size: int64(len(b))}, nil
+}
+
 func (f *fake) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	if err := f.failure("Get"); err != nil {
 		return nil, err
@@ -325,6 +342,7 @@ type fakePipeline struct {
 	part     pipeline.PartResult
 	err      error
 	got      pipeline.Artefact
+	walk     *pipeline.Split    // a whole scan asks for a walk
 	real     *pipeline.Pipeline // for Result
 }
 
@@ -347,9 +365,15 @@ func (p *fakePipeline) Prepare(ctx context.Context, a pipeline.Artefact) (pipeli
 
 func (p *fakePipeline) Split(pipeline.Artefact) *pipeline.Split { return p.split }
 
-func (p *fakePipeline) Scan(_ context.Context, a pipeline.Artefact, _ func(queue.Part) error) (*pipeline.PartResult, error) {
+func (p *fakePipeline) Scan(_ context.Context, a pipeline.Artefact, _ func(queue.Part) error) (pipeline.Scanned, error) {
 	p.got = a
-	return p.result, p.err
+	if p.walk != nil && a.Split == nil {
+		return pipeline.Scanned{Walk: p.walk, Result: pipeline.PartResult{PUA: true}}, p.err
+	}
+	if p.result == nil {
+		return pipeline.Scanned{}, p.err
+	}
+	return pipeline.Scanned{Single: true, Result: *p.result}, p.err
 }
 
 func (p *fakePipeline) Part(context.Context, pipeline.Artefact, queue.Part) (pipeline.PartResult, error) {
@@ -372,7 +396,7 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	f := newFake()
-	e := &env{f: f, p: &fakePipeline{real: pipeline.New(nil, nil, nil, config.Defaults)}, inspector: &pinger{},
+	e := &env{f: f, p: &fakePipeline{real: pipeline.New(nil, nil, nil, nil, 1, config.Defaults)}, inspector: &pinger{},
 		clamd: &pinger{}}
 	sig := NewSignatures(&versioner{v: engine.Version{Engine: "1.5.5", Signature: "daily-1"}})
 	sig.check(t.Context())

@@ -56,8 +56,11 @@ func TestSplit(t *testing.T) {
 	if got := of("pe", 101); got == nil || *got != (Split{Stride: 40, Overlap: 8}) {
 		t.Errorf("above the limit: %+v", got)
 	}
+	if got := of("docx", 101); got == nil { // an archive above the limit is walked, its large entries in chunks
+		t.Error("walked above the limit: no split")
+	}
 	for name, got := range map[string]*Split{
-		"at the limit": of("pe", 100), "walked": of("docx", 101), "unchunkable": of("cab", 101),
+		"at the limit": of("pe", 100), "walked by nothing yet": of("sevenzip", 101), "unchunkable": of("cab", 101),
 	} {
 		if got != nil {
 			t.Errorf("%s: %+v", name, got)
@@ -72,7 +75,7 @@ func TestScanEmitsChunks(t *testing.T) {
 	a := Artefact{Reader: &memory{data: make([]byte, 110)}, Type: "pe", Split: &Split{Stride: 100, Overlap: 5}}
 	var parts []queue.Part
 	got, err := p.Scan(t.Context(), a, func(part queue.Part) error { parts = append(parts, part); return nil })
-	if err != nil || got != nil || e.got != nil {
+	if err != nil || got.Single || got.Walk != nil || e.got != nil {
 		t.Fatalf("%+v, %v, scanned %d bytes", got, err, len(e.got))
 	}
 	var covered []string
@@ -125,7 +128,7 @@ func TestPart(t *testing.T) {
 	if !got.Infected || len(got.Detail.Findings) != 1 || !slices.Equal(got.Detail.Findings[0].Location, []string{"bytes=40-49"}) {
 		t.Errorf("malware: %+v", got)
 	}
-	if got := run(engine.Reply{Clean: true}, "pe", 40); !reflect.DeepEqual(got, PartResult{Detail: Detail{SignatureVersion: "daily-4"}}) {
+	if got := run(engine.Reply{Clean: true}, "pe", 40); !reflect.DeepEqual(got, PartResult{Detail: Detail{Chunk: true, SignatureVersion: "daily-4"}}) {
 		t.Errorf("clean: %+v", got)
 	}
 	// Broken is discarded past the first chunk, which starts the file, and noted.
@@ -163,7 +166,7 @@ func TestPart(t *testing.T) {
 func TestPartShortRange(t *testing.T) {
 	s := config.Defaults()
 	small(&s)
-	p := New(&fakeInspector{}, &readingEngine{}, &fakeHashes{}, func() config.Settings { return s })
+	p := New(&fakeInspector{}, &readingEngine{}, &fakeHashes{}, nil, 1, func() config.Settings { return s })
 	a := Artefact{Reader: &short{memory{size: 200}}, Type: "pe"}
 	_, err := p.Part(t.Context(), a, queue.Part{Payload: []byte(`{"offset":0,"length":10}`)})
 	if !errors.Is(err, io.ErrUnexpectedEOF) {

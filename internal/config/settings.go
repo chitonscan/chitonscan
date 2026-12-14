@@ -30,6 +30,7 @@ type Settings struct {
 	ArchiveSize            Size     `json:"archive.size"`
 	ArchiveRatio           int      `json:"archive.ratio"`
 	ArchiveRatioAfter      Size     `json:"archive.ratio_after"`
+	ArchiveWalkAbove       Size     `json:"archive.walk_above"`
 	ArchiveBombProbe       Size     `json:"archive.bomb_probe"`
 	ArchiveDecoderMemory   Size     `json:"archive.decoder_memory"`
 	APISyncMax             Size     `json:"api.sync_max"`
@@ -76,6 +77,7 @@ func Defaults() Settings {
 		ArchiveSize:          32 * gib,
 		ArchiveRatio:         1000,
 		ArchiveRatioAfter:    1 * gib,
+		ArchiveWalkAbove:     256 * mib,
 		ArchiveBombProbe:     64 * mib,
 		ArchiveDecoderMemory: 256 * mib,
 		APISyncMax:           256 * mib,

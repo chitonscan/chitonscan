@@ -1,14 +1,12 @@
 package pipeline
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
 
-	"github.com/chitonscan/chitonscan/internal/engine"
+	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/inspect"
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
@@ -38,19 +36,20 @@ type Split struct {
 	Overlap int64 `json:"overlap"`
 }
 
-// chunk is what a part that is a chunk covers: a range of the artefact.
-type chunk struct {
-	Offset int64 `json:"offset"`
-	Length int64 `json:"length"`
-}
+// chunk is a range of the artefact, or of a part of a walk's own.
+type chunk struct{ Offset, Length int64 }
 
-// Split is the split to record for an artefact that will be chunked, from the settings in force; nil for one scanned
-// whole or walked.
+// Split is the split to record for an artefact above the file limit, which is cut into chunks, or walked; nil for any
+// other. Prepare gives the split of an archive at or below the limit that is to be walked.
 func (p *Pipeline) Split(a Artefact) *Split {
 	s := p.settings()
-	if a.Reader.Size() <= int64(s.ScanMaxFileBytes) || !chunkable(a.Type) {
+	if a.Reader.Size() <= int64(s.ScanMaxFileBytes) || (!chunkable(a.Type) && walkKind(a.Type) == "") {
 		return nil
 	}
+	return splitOf(s)
+}
+
+func splitOf(s config.Settings) *Split {
 	return &Split{Stride: int64(s.ScanChunkSize), Overlap: int64(s.ScanChunkOverlap)}
 }
 
@@ -77,12 +76,8 @@ func emitChunks(a Artefact, emit func(queue.Part) error) error {
 		return err
 	}
 	for n, c := range all {
-		payload, err := json.Marshal(c)
-		if err != nil {
-			return fmt.Errorf("pipeline: chunk: %w", err)
-		}
-		if err := emit(queue.Part{N: n, Payload: payload}); err != nil {
-			return fmt.Errorf("pipeline: queueing chunk %d: %w", n, err)
+		if err := emitPart(emit, n, "", partPayload{Offset: c.Offset, Length: c.Length}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -102,42 +97,4 @@ func (e *exact) Read(p []byte) (int, error) {
 		err = io.ErrUnexpectedEOF
 	}
 	return n, err
-}
-
-// Part scans one part of a chunked scan. Walked scans, whose parts are bundles, are not built yet.
-func (p *Pipeline) Part(ctx context.Context, a Artefact, part queue.Part) (PartResult, error) {
-	if part.SHA256 != "" {
-		return PartResult{}, errors.New("pipeline: bundles come with walked scans")
-	}
-	var c chunk
-	if err := json.Unmarshal(part.Payload, &c); err != nil {
-		return PartResult{}, fmt.Errorf("pipeline: part %d: %w", part.N, err)
-	}
-	if c.Offset < 0 || c.Length <= 0 || c.Offset > a.Reader.Size()-c.Length {
-		return PartResult{}, fmt.Errorf("pipeline: part %d covers %d bytes at %d of %d", part.N, c.Length, c.Offset,
-			a.Reader.Size())
-	}
-	body, err := a.Reader.OpenRange(ctx, c.Offset, c.Length)
-	if err != nil {
-		return PartResult{}, fmt.Errorf("pipeline: opening a chunk of the artefact: %w", err)
-	}
-	defer func() { _ = body.Close() }()
-	reply, err := p.engine.Scan(ctx, &exact{r: body, left: c.Length})
-	var r PartResult
-	switch {
-	case errors.Is(err, engine.ErrSizeLimit):
-		r.reject(ReasonEngineLimit, "larger than clamd accepts")
-	case err != nil:
-		return PartResult{}, fmt.Errorf("pipeline: scan: %w", err)
-	case c.Offset > 0 && classify(reply) == classBroken:
-		// A later chunk starts in the middle of the file, so clamd finding it broken says nothing.
-		r.Detail.Discarded = []string{reply.Signature}
-	default:
-		r = whole(reply, a.Type, a.HasPassword)
-	}
-	for i := range r.Detail.Findings {
-		r.Detail.Findings[i].Location = []string{fmt.Sprintf("bytes=%d-%d", c.Offset, c.Offset+c.Length-1)}
-	}
-	r.Detail.SignatureVersion = a.SignatureVersion
-	return r, nil
 }

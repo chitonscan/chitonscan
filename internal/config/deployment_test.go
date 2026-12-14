@@ -30,7 +30,7 @@ net:
 oidc: {issuer: "https://idp.example", client_id: chitonscan, client_secret_file: /s/oidc, groups_claim: groups}
 admin: {password_file: /s/admin}
 archive: {rar_command: /opt/unrar}
-worker: {slots: 4}
+worker: {slots: 4, walk_checks: 8}
 ingress: {uploads_max: 8}
 log: {level: debug}
 `
@@ -73,6 +73,7 @@ func TestDeploymentDecoding(t *testing.T) {
 		"admin.password_file":     {d.Admin.PasswordFile, "/s/admin"},
 		"archive.rar_command":     {d.Archive.RARCommand, "/opt/unrar"},
 		"worker.slots":            {d.Worker.Slots, 4},
+		"worker.walk_checks":      {d.Worker.WalkChecks, 8},
 		"ingress.uploads_max":     {d.Ingress.UploadsMax, 8},
 		"log.level":               {d.Log.Level, "debug"},
 		"s3.url":                  {d.S3Target, S3URL{TLS: true, Host: "s3.example", Port: 9000, Bucket: "work", Prefix: "scans", Region: "eu-west-2", Addressing: "virtual", CA: "/s/s3-ca"}},
@@ -127,6 +128,7 @@ func TestDeploymentRefusals(t *testing.T) {
 		{"wrong type", RoleWorker, minimal + "worker: {slots: two}\n", "worker.slots"},
 		{"web needs admin", RoleWeb, minimal, "admin.password_file is required"},
 		{"zero slots", RoleWorker, minimal + "worker: {slots: 0}\n", "worker.slots must be at least 1"},
+		{"zero walk checks", RoleWorker, minimal + "worker: {walk_checks: 0}\n", "worker.walk_checks must be at least 1"},
 		{"bad level", RoleWorker, minimal + "log: {level: trace}\n", "log.level"},
 		{"bad port", RoleWorker, strings.Replace(minimal, "net: {", "net: {egress_ports: [0], ", 1), "net.egress_ports"},
 		{"bad range", RoleWorker, strings.Replace(minimal, "10.42.0.0/16", "10.42.0.0/33", 1), "net.cluster_ranges"},

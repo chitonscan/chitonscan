@@ -341,6 +341,49 @@ func TestSetPhase(t *testing.T) {
 	}
 }
 
+// made records n parts as queued, as emit does.
+func made(t *testing.T, rdb *redis.Client, scanID string, n int) {
+	t.Helper()
+	for i := range n {
+		if err := rdb.HSet(t.Context(), partMadeKey(scanID), strconv.Itoa(i), "").Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A walk fills more than one part at a time, so parts are queued out of number order, and one rejected part way leaves
+// numbers that were never queued. Either way the scan is decided once every queued part has a result, and not before.
+func TestPartsOutOfOrder(t *testing.T) {
+	rdb := testValkey(t)
+	c := NewClient(rdb)
+	ctx := t.Context()
+	for name, numbers := range map[string][]int{"out of order": {2, 0, 1}, "a number left out": {3, 0, 2}} {
+		id := strings.ReplaceAll(name, " ", "-")
+		reserve(t, c, id, "o")
+		activate(t, c, id)
+		// Chunks have no hash, and are counted as bundles are.
+		for i, n := range numbers {
+			if err := c.emit(ctx, id, Part{N: n, SHA256: []string{"", "h", "h"}[i]}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.PartDone(ctx, id, "walk", PartResult{}, true); err != nil {
+			t.Fatal(err)
+		}
+		for i, n := range numbers {
+			if o := mustJob(t, c, id).Outcome; o != "" {
+				t.Fatalf("%s: decided %q with %d of %d parts done", name, o, i, len(numbers))
+			}
+			if err := c.PartDone(ctx, id, strconv.Itoa(n), PartResult{}, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if o := mustJob(t, c, id).Outcome; o != OutcomeClean {
+			t.Errorf("%s: outcome %q, want clean", name, o)
+		}
+	}
+}
+
 func TestPartDone(t *testing.T) {
 	rdb := testValkey(t)
 	c := NewClient(rdb)
@@ -358,7 +401,7 @@ func TestPartDone(t *testing.T) {
 	start := func(id string, total int) {
 		reserve(t, c, id, "o")
 		activate(t, c, id)
-		rdb.HSet(ctx, partKey(id), "total", total)
+		made(t, rdb, id, total)
 	}
 
 	if err := c.PartDone(ctx, "none", "0", PartResult{}, false); !errors.Is(err, ErrNotFound) {
@@ -526,7 +569,7 @@ func TestRules(t *testing.T) {
 		case 4:
 			_ = c.SetPhase(ctx, id, PhaseChange{From: PhaseActive, To: PhaseAwaitingPassword})
 		case 5:
-			rdb.HSet(ctx, partKey(id), "total", 2)
+			made(t, rdb, id, 2)
 			_ = c.PartDone(ctx, id, strconv.Itoa(rng.IntN(2)), PartResult{Infected: rng.IntN(5) == 0}, rng.IntN(2) == 0)
 		case 6:
 			if j, _ := c.Job(ctx, id); j != nil && j.Outcome != "" && j.Phase != PhaseReserved && j.Phase != PhaseDone {
@@ -600,12 +643,12 @@ func TestParts(t *testing.T) {
 	if err := c.PartDone(ctx, "s", "0", PartResult{}, false); err != nil {
 		t.Fatal(err)
 	}
-	// The retry emits again from part 0: part 0 has a result and is not queued again, total is briefly 2 again.
+	// The retry emits again from part 0: part 0 has a result and is not queued again.
 	if err := walk("h0", "h1", "h2"); err != nil {
 		t.Fatal(err)
 	}
-	if got := rdb.HGet(ctx, partKey("s"), "total").Val(); got != "3" {
-		t.Errorf("total %s, want 3", got)
+	if got := rdb.HLen(ctx, partMadeKey("s")).Val(); got != 3 {
+		t.Errorf("%d parts recorded, want 3", got)
 	}
 	info, err := asynq.NewInspectorFromRedisClient(rdb).GetQueueInfo("part")
 	if err != nil || info.Size != 3 {
@@ -709,7 +752,7 @@ func TestWrapper(t *testing.T) {
 	// Giving up a part counts it failed.
 	reserve(t, c, "gp", "o")
 	activate(t, c, "gp")
-	rdb.HSet(ctx, partKey("gp"), "total", 1)
+	made(t, rdb, "gp", 1)
 	if err := c.PartDone(ctx, "gp", "walk", PartResult{}, true); err != nil {
 		t.Fatal(err)
 	}

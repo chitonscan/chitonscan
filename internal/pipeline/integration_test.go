@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
 	"github.com/chitonscan/chitonscan/internal/inspect"
 )
@@ -22,7 +23,7 @@ func TestRealWholeScan(t *testing.T) {
 	if socket == "" {
 		t.Skip("CHITOND_TEST_CLAMD is not set")
 	}
-	p := New(&fakeInspector{d: inspect.Detection{Type: "zip"}}, engine.New(socket, 1, 150*time.Second), &fakeHashes{}, nil)
+	p := New(&fakeInspector{d: inspect.Detection{Type: "zip"}}, engine.New(socket, 1, 150*time.Second), &fakeHashes{}, nil, 1, config.Defaults)
 
 	var packed bytes.Buffer
 	z := zip.NewWriter(&packed)
@@ -47,7 +48,7 @@ func TestRealWholeScan(t *testing.T) {
 		{"a clean file", []byte("an ordinary file\n"), false},
 	} {
 		got, err := p.Scan(t.Context(), Artefact{Reader: &memory{data: c.data}, Type: "zip"}, nil)
-		if err != nil || got.Infected != c.infected || got.Rejected {
+		if err != nil || got.Result.Infected != c.infected || got.Result.Rejected {
 			t.Errorf("%s: %+v, %v", c.name, got, err)
 		}
 	}

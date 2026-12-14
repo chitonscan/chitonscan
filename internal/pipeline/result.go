@@ -21,10 +21,11 @@ const (
 	CoverageChunkedEmbeddedSkipped = "chunked_embedded_skipped"
 )
 
-// How an artefact was scanned: in one piece, or in chunks.
+// How an artefact was scanned: in one piece, in chunks, or walked.
 const (
 	ModeWhole   = "whole"
 	ModeChunked = "chunked"
+	ModeArchive = "archive" // walked, with nothing cut into chunks
 )
 
 // wholeKey is the key a whole scan's result is kept under.
@@ -53,7 +54,7 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 		Outcome: job.Outcome, Reason: job.Reason, DetectedType: job.Format,
 		Size: job.Size, SHA256: job.SHA256,
 	}
-	var chunked, embeddedSkipped bool
+	var numbered, chunked, walked, inOne, embeddedSkipped bool
 	// The keys in order, the numbered parts by their number, so that the same parts give the same result.
 	for _, key := range slices.SortedFunc(maps.Keys(parts), byPart) {
 		part := parts[key]
@@ -72,12 +73,19 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 		if part.Rejected && part.Reason == job.Reason && out.Detail == "" {
 			out.Detail = d.Text
 		}
-		switch _, err := strconv.Atoi(key); {
-		case err == nil:
-			chunked, out.Mode = true, ModeChunked
-		case key == wholeKey:
-			out.Mode = ModeWhole
-		}
+		walked, chunked = walked || d.Walked, chunked || d.Chunk
+		_, err := strconv.Atoi(key)
+		numbered, inOne = numbered || err == nil, inOne || key == wholeKey
+	}
+	// A numbered part of a scan that is not walked is a chunk, whatever its result holds.
+	chunked = chunked || (numbered && !walked)
+	switch {
+	case chunked:
+		out.Mode = ModeChunked
+	case walked:
+		out.Mode = ModeArchive
+	case inOne:
+		out.Mode = ModeWhole
 	}
 	switch {
 	case chunked && embeddedSkipped:

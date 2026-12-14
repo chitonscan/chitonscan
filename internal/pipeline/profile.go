@@ -30,6 +30,7 @@ func Profile(s config.Settings, engineVersion, signatureVersion string, blocklis
 	write("archive.entries", s.ArchiveEntries)
 	write("archive.size", int64(s.ArchiveSize))
 	write("archive.ratio", s.ArchiveRatio)
+	write("archive.walk_above", int64(s.ArchiveWalkAbove))
 	write("scan.max_file_bytes", int64(s.ScanMaxFileBytes))
 	write("scan.chunk_size", int64(s.ScanChunkSize))
 	write("scan.chunk_overlap", int64(s.ScanChunkOverlap))

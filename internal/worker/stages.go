@@ -63,12 +63,13 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 		return w.decide(ctx, job.ID, queue.OutcomeRejected, prepared.Found.Reason)
 	}
 
-	if done, err := w.set(
-		ctx,
-		job.ID,
-		queue.Job{Stage: queue.StageScan, Task: queue.KindScan, Format: prepared.Type},
-	); done ||
-		err != nil {
+	next := queue.Job{Stage: queue.StageScan, Task: queue.KindScan, Format: prepared.Type}
+	if prepared.Split != nil { // an archive at or below the file limit that is to be walked
+		if next.Split, err = splitRecord(prepared.Split); err != nil {
+			return err
+		}
+	}
+	if done, err := w.set(ctx, job.ID, next); done || err != nil {
 		return err
 	}
 	if err := w.Records.SetRunning(ctx, job.ID); err != nil {
@@ -78,7 +79,8 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 }
 
 // Scan scans the artefact. A whole scan's result is its single part, which decides the scan; a chunked or walked scan
-// emits its parts through emit, and ends with the end of the walk.
+// emits its parts through emit, and ends with the end of the walk and what the walk itself found. A whole scan that
+// could not look at all of an archive is followed by its walk.
 func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part) error) error {
 	if err := w.Signatures.Ready(); err != nil {
 		return w.notYet(ctx, err)
@@ -90,25 +92,42 @@ func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part)
 	if done, err := w.split(ctx, job, &a); done || err != nil {
 		return err
 	}
-	r, err := w.Pipeline.Scan(ctx, a, emit)
+	scanned, err := w.Pipeline.Scan(ctx, a, emit)
 	if err != nil {
-		return w.fromPipeline(ctx, err, clamd{w})
+		return w.fromPipeline(ctx, err, w.scanners())
 	}
-	if r != nil {
-		q, err := r.Queue()
-		if err != nil {
+	if scanned.Walk != nil {
+		// What is kept beside the walk goes first: once the split is recorded, a retry goes straight to the walk.
+		if err := w.partDone(ctx, job.ID, keyWhole, scanned.Result, false); err != nil {
 			return err
 		}
-		return w.fromQueue(ctx, w.Queue.PartDone(ctx, job.ID, keyWhole, q, true))
+		if done, err := w.record(ctx, job.ID, scanned.Walk); done || err != nil {
+			return err
+		}
+		a.Split = scanned.Walk
+		if scanned, err = w.Pipeline.Scan(ctx, a, emit); err != nil {
+			return w.fromPipeline(ctx, err, w.scanners())
+		}
 	}
-	if err := w.Queue.PartDone(ctx, job.ID, keyWalk, queue.PartResult{}, true); err != nil {
-		return w.fromQueue(ctx, err)
+	if scanned.Single {
+		return w.partDone(ctx, job.ID, keyWhole, scanned.Result, true)
+	}
+	if err := w.partDone(ctx, job.ID, keyWalk, scanned.Result, true); err != nil {
+		return err
 	}
 	_, err = w.set(ctx, job.ID, queue.Job{Stage: queue.StageParts})
 	return err
 }
 
-// split sets how the artefact is cut into chunks, if it is: as the job record has it, or else as the settings give,
+func (w *Worker) partDone(ctx context.Context, scanID, key string, r pipeline.PartResult, endOfWalk bool) error {
+	q, err := r.Queue()
+	if err != nil {
+		return err
+	}
+	return w.fromQueue(ctx, w.Queue.PartDone(ctx, scanID, key, q, endOfWalk))
+}
+
+// split sets how the artefact is cut into parts, if it is: as the job record has it, or else as the settings give,
 // recorded before anything is cut, so that a retry cuts the same bytes. done is true when the scan was decided
 // meanwhile.
 func (w *Worker) split(ctx context.Context, job *queue.Job, a *pipeline.Artefact) (done bool, err error) {
@@ -121,11 +140,24 @@ func (w *Worker) split(ctx context.Context, job *queue.Job, a *pipeline.Artefact
 	if a.Split = w.Pipeline.Split(*a); a.Split == nil {
 		return false, nil
 	}
-	b, err := json.Marshal(a.Split)
+	return w.record(ctx, job.ID, a.Split)
+}
+
+// record writes the split to the job record.
+func (w *Worker) record(ctx context.Context, scanID string, s *pipeline.Split) (done bool, err error) {
+	record, err := splitRecord(s)
 	if err != nil {
-		return false, fmt.Errorf("worker: split: %w", err)
+		return false, err
 	}
-	return w.set(ctx, job.ID, queue.Job{Split: string(b)})
+	return w.set(ctx, scanID, queue.Job{Split: record})
+}
+
+func splitRecord(s *pipeline.Split) (string, error) {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return "", fmt.Errorf("worker: split: %w", err)
+	}
+	return string(b), nil
 }
 
 // Part scans one part; the queue keeps its result.
@@ -139,7 +171,7 @@ func (w *Worker) Part(ctx context.Context, job *queue.Job, p queue.Part) (queue.
 	}
 	r, err := w.Pipeline.Part(ctx, a, p)
 	if err != nil {
-		return queue.PartResult{}, w.fromPipeline(ctx, err, clamd{w})
+		return queue.PartResult{}, w.fromPipeline(ctx, err, w.scanners())
 	}
 	for _, reply := range r.Detail.Discarded {
 		detail := map[string]any{"signature": reply, "part": p.N}

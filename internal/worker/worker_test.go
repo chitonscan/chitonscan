@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"path/filepath"
 	"slices"
@@ -236,6 +237,78 @@ func TestScanWalkEnds(t *testing.T) {
 	}
 }
 
+// A whole scan that could not look at all of an archive keeps what it found, records the split, and walks.
+func TestScanWalksInstead(t *testing.T) {
+	e := newEnv(t)
+	job := e.f.active("s", []byte("x"))
+	e.f.jobs["s"].Stage = queue.StageScan
+	e.p.walk = &pipeline.Split{Stride: 40, Overlap: 8}
+	if err := e.w.Scan(t.Context(), job, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.f.calls) < 3 || e.f.calls[0] != "PartDone whole false" || !strings.HasPrefix(e.f.calls[1], "SetPhase") ||
+		e.f.calls[2] != "PartDone walk true" {
+		t.Errorf("calls %v", e.f.calls)
+	}
+	if got := e.f.job("s").Split; got != `{"stride":40,"overlap":8}` {
+		t.Errorf("split %q", got)
+	}
+	// A retry goes straight to the walk.
+	again := e.f.job("s")
+	e.f.calls = nil
+	if err := e.w.Scan(t.Context(), &again, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.f.calls) == 0 || e.f.calls[0] != "PartDone walk true" {
+		t.Errorf("a retry: %v", e.f.calls)
+	}
+}
+
+// The split of an archive that is to be walked is recorded with the stage.
+func TestPrepareRecordsSplit(t *testing.T) {
+	e := newEnv(t)
+	job := e.f.active("s", []byte("x"))
+	e.p.prepared = pipeline.Prepared{Type: "zip", Split: &pipeline.Split{Stride: 40, Overlap: 8}}
+	if err := e.w.Prepare(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.f.job("s"); got.Split != `{"stride":40,"overlap":8}` || got.Format != "zip" {
+		t.Errorf("job %+v", got)
+	}
+}
+
+// A part is read against the hash it was written with.
+func TestPartsHash(t *testing.T) {
+	e := newEnv(t)
+	parts := Parts{Store: e.f}
+	sum, err := parts.PutPart(t.Context(), "s", 0, strings.NewReader("what was written"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(want string) error {
+		body, err := parts.OpenPart(t.Context(), "s", 0, want)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = body.Close() }()
+		_, err = io.ReadAll(body)
+		return err
+	}
+	if err := read(sum); err != nil {
+		t.Error(err)
+	}
+	if err := read(strings.Repeat("0", 64)); !errors.Is(err, errPartChanged) {
+		t.Errorf("a changed part: %v", err)
+	}
+	body, err := parts.OpenPartRange(t.Context(), "s", 0, 5, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(body); err != nil || string(got) != "was" {
+		t.Errorf("a range: %q, %v", got, err)
+	}
+}
+
 func TestPart(t *testing.T) {
 	e := newEnv(t)
 	job := e.f.active("s", []byte("x"))
@@ -441,7 +514,7 @@ func TestHangingClamdCountsEachAttempt(t *testing.T) {
 	e.w.Engine = eng
 	e.w.Signatures = NewSignatures(eng)
 	e.w.Signatures.check(t.Context())
-	e.w.Pipeline = pipeline.New(nil, eng, nil, config.Defaults)
+	e.w.Pipeline = pipeline.New(nil, eng, nil, nil, 1, config.Defaults)
 	e.w.retryDelay = time.Hour // a not-yet-possible answer would wait, and the test would time out
 	job := e.f.active("s", []byte("stuck"))
 	for attempt := range config.MaxAttempts + 1 {
