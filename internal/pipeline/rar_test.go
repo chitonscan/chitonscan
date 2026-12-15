@@ -112,7 +112,7 @@ func TestPrepareRARWithoutCommand(t *testing.T) {
 	data := holding(inspect.FormatRAR, packedEntry{Name: "bad", Data: "EVIL"})
 	for command, rejected := range map[string]bool{"": true, rarCommand: false} {
 		s := config.Defaults()
-		p := New(&fakeInspector{d: inspect.Detection{Type: "rar"}}, &fakeEngine{}, &fakeHashes{}, nil, 1,
+		p := New(&fakeInspector{d: inspect.Detection{Type: "rar", Magic: "rar"}}, &fakeEngine{}, &fakeHashes{}, nil, 1,
 			func() config.Settings { return s }).WithRAR(command)
 		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}})
 		if err != nil || got.Decided != rejected || (rejected && got.Found.Reason != ReasonUnsupportedFormat) {

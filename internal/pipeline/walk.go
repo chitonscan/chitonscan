@@ -571,7 +571,9 @@ func (w *walker) check(c *checked, body io.Reader, size int64, location []string
 			c.found = append(c.found, finding(blocklistPrefix+list, KindMalware, location))
 		}
 		switch {
-		case w.p.unreadable(d.Type), !opened && slices.Contains(walkedOnly, d.Type):
+		// A type that only the model names is a guess, and bytes with no mark of a disk or installer, such as the zeros
+		// of a gap, can pass for one: the walk looks inside what the marks name, and this is not rejected for it.
+		case d.Magic != "" && (w.p.unreadable(d.Type) || !opened && slices.Contains(walkedOnly, d.Type)):
 			c.err = &rejection{ReasonUnsupportedFormat, d.Type}
 		case h.n > int64(w.s.ScanExecMaxBytes) && slices.Contains(executables, d.Type):
 			switch w.s.ScanExecPolicy {

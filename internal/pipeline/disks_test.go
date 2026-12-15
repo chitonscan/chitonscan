@@ -129,6 +129,23 @@ func TestWalkDiskRejected(t *testing.T) {
 	}
 }
 
+// A type that only the model names, of bytes with no mark of a disk, such as the zeros of a disk image's gaps, which the
+// model takes for a disc, does not reject the scan: the bytes are scanned as a file. Nor does one of a format clamd
+// does not open, in an entry.
+func TestWalkModelGuessNotRejected(t *testing.T) {
+	zeros := string(make([]byte, 4096))
+	guess := &byContent{guesses: map[string]string{"\x00\x00": sigISO}}
+	for _, typ := range []string{sigISO, sigUDF, sigGPT, sigMBR, sigFAT, sigExt, sigNTFS, sigHFS, sigVMDK, sigVHD, sigVHDX,
+		"rpm", "rar", "apfs", "xfs", "btrfs", "luks", "bitlocker", "lvm", "vmdkz"} {
+		guess.guesses["\x00\x00"] = typ
+		w := walkOf(t, sigZIP, zipOf(t, file{"gap.bin", zeros}, file{"b", "EVIL"}), setup{detect: guess})
+		if w.result.Rejected {
+			t.Errorf("%s: %+v", typ, w.result)
+		}
+		wantFindings(t, typ, w, "b Win.Evil-1")
+	}
+}
+
 // Btrfs's mark is past what the inspector names a type by.
 func TestPrepareBtrfs(t *testing.T) {
 	data := make([]byte, inspect.DiskMarksSize)
