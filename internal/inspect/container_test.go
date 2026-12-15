@@ -27,6 +27,24 @@ type script struct {
 	ListExit int    `json:",omitempty"` // or `l` ends with
 	Hang     string `json:",omitempty"` // the command that does nothing
 	Killed   bool   `json:",omitempty"` // `x` ends by a signal
+
+	// What the fake RAR command does, for a RAR: the file it is given starts with the mark, and then is this.
+	Files   map[string]string `json:",omitempty"` // it writes these, by path
+	RARExit int               `json:",omitempty"` // and ends with this
+	RARHang bool              `json:",omitempty"` // or writes them and does nothing more
+}
+
+// scriptOf reads a script from the file a fake is given, which may have bytes before it, and is the first value in it.
+func scriptOf(path string) (script, bool) {
+	b, err := os.ReadFile(path) //nolint:gosec // the test's own file
+	if err != nil {
+		return script{}, false
+	}
+	if i := bytes.IndexByte(b, '{'); i >= 0 {
+		b = b[i:]
+	}
+	var s script
+	return s, json.NewDecoder(bytes.NewReader(b)).Decode(&s) == nil
 }
 
 func fakeSevenZip() {
@@ -34,9 +52,8 @@ func fakeSevenZip() {
 		fmt.Println("\n7-Zip 99.01 (test) : Copyright\n\nUsage: 7z")
 		return
 	}
-	b, err := os.ReadFile(os.Args[len(os.Args)-1]) //nolint:gosec // the test's own file
-	var s script
-	if err != nil || json.Unmarshal(b, &s) != nil {
+	s, ok := scriptOf(os.Args[len(os.Args)-1])
+	if !ok {
 		os.Exit(2)
 	}
 	password, _ := io.ReadAll(os.Stdin)

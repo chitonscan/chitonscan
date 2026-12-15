@@ -120,6 +120,53 @@ jobs:
           --tmpfs /tmp -v "$PWD":/src:ro -w /src/cmd/inspect-exec
           chitonscan-inspector:ci /src/inspect-exec.test -test.v -test.count=1
 
+  # The RAR command, with RARLAB's `unrar` from Debian's non-free section in a test image on the inspector's. The shipped
+  # image does not hold it.
+  rar:
+    name: RAR command (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build the inspector image, and the test image on it
+        run: |
+          docker build -t chitonscan-inspector:ci -f deploy/inspector/Dockerfile .
+          docker build -t chitonscan-inspector:rar -f deploy/inspector/Dockerfile.rar-test .
+      - name: Start clamd with the test signatures
+        run: docker compose -f deploy/compose/compose.yaml up -d --wait --wait-timeout 300 clamd
+      - name: Build the tests
+        run: |
+          CGO_ENABLED=0 go test -c -tags inspector,rar -o inspect-rar.test ./internal/inspect
+          CGO_ENABLED=0 go test -c -tags integration,inspector,rar -o pipeline-rar.test ./internal/pipeline
+      # As the pod runs it. The first holds the command's own tests; the second scans a program with a RAR appended,
+      # through the inspector and clamd.
+      - name: The command's tests
+        run: >-
+          docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
+          --tmpfs /tmp -v "$PWD":/src:ro -w /src/internal/inspect
+          chitonscan-inspector:rar /src/inspect-rar.test -test.v -test.count=1 -test.run RAR
+      - name: A program with a RAR appended, scanned
+        run: >-
+          docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
+          --tmpfs /tmp -v "$PWD":/src:ro -v "$PWD/deploy/compose/run":/run/clamav
+          -e CHITOND_TEST_CLAMD=/run/clamav/clamd.sock -w /src/internal/pipeline
+          chitonscan-inspector:rar /src/pipeline-rar.test -test.v -test.count=1 -test.run AppendedRAR
+      - name: Logs
+        if: failure()
+        run: docker compose -f deploy/compose/compose.yaml logs clamd
+      - name: Stop clamd
+        if: always()
+        run: docker compose -f deploy/compose/compose.yaml down -v
+
   hashsets:
     name: hash sets (${{ matrix.arch }})
     needs: test

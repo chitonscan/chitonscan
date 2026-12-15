@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -340,7 +341,7 @@ func TestScanSplit(t *testing.T) {
 	if got := e.f.job("s").Split; got != `{"stride":40,"overlap":8}` || !strings.HasPrefix(e.f.calls[0], "SetPhase") {
 		t.Errorf("split %q, calls %v", got, e.f.calls)
 	}
-	if e.p.got.Split == nil || *e.p.got.Split != (pipeline.Split{Stride: 40, Overlap: 8}) {
+	if e.p.got.Split == nil || !reflect.DeepEqual(*e.p.got.Split, pipeline.Split{Stride: 40, Overlap: 8}) {
 		t.Errorf("artefact's split %+v", e.p.got.Split)
 	}
 
@@ -349,7 +350,7 @@ func TestScanSplit(t *testing.T) {
 	if err := e.w.Scan(t.Context(), &again, nil); err != nil {
 		t.Fatal(err)
 	}
-	if e.p.got.Split == nil || *e.p.got.Split != (pipeline.Split{Stride: 40, Overlap: 8}) {
+	if e.p.got.Split == nil || !reflect.DeepEqual(*e.p.got.Split, pipeline.Split{Stride: 40, Overlap: 8}) {
 		t.Errorf("a retry's split %+v", e.p.got.Split)
 	}
 

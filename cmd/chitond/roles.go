@@ -87,7 +87,8 @@ func workerRole(s shared, configDir string) (role, error) {
 
 	w := worker.New(worker.Deps{
 		Queue: queue.NewClient(s.valkey), Store: st, Records: records.New(s.pool),
-		Pipeline:  pipeline.New(inspector, eng, hashes, worker.Parts{Store: st}, s.dep.Worker.WalkChecks, settings),
+		Pipeline: pipeline.New(inspector, eng, hashes, worker.Parts{Store: st}, s.dep.Worker.WalkChecks, settings).
+			WithRAR(s.dep.Archive.RARCommand),
 		Inspector: inspector, Engine: eng, Signatures: signatures, Config: s.config.Current, Log: s.log,
 	})
 	// A stopping worker waits for its running tasks, which the pod's grace covers.

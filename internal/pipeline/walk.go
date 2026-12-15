@@ -107,7 +107,7 @@ func (p *Pipeline) walkAfter(ctx context.Context, a Artefact, kind string, next 
 // are numbered from next, after the chunks.
 func (p *Pipeline) walkAppended(ctx context.Context, a Artefact, next int,
 	emit func(queue.Part) error) (PartResult, error) {
-	return p.walkFrom(ctx, a, next, emit, func(w *walker) error { return w.appended(a.Reader, 1, nil) })
+	return p.walkFrom(ctx, a, next, emit, func(w *walker) error { return w.appended(a.Reader, 1, nil, a.Split.RAR) })
 }
 
 // walkFrom runs a walk, whose parts are numbered from next.
@@ -257,9 +257,10 @@ func isProgram(typ string) bool { return isOneOf(typ, programs) }
 // appendedSearch is how far into a program an appended 7-Zip archive may start.
 const appendedSearch = 1 << 20
 
-// appended walks the ZIP or 7-Zip archive appended to the program in r, at depth, at location; a program with neither
-// is left to its chunks. So are the bytes outside the archive, which the chunks cover.
-func (w *walker) appended(r Reader, depth int, location []string) error {
+// appended walks the ZIP, 7-Zip archive or RAR appended to the program in r, at depth, at location; a program with none
+// is left to its chunks. So are the bytes outside the archive, which the chunks cover. The RAR is looked for at the
+// marks given, which are the program's own, and only when there is a command for it.
+func (w *walker) appended(r Reader, depth int, location []string, marks []int64) error {
 	s := &source{at: newReaderAt(w.ctx, r)}
 	z, err := zip.NewReader(&budget{r: s, left: int64(w.l.entries)*directoryBytes + 1<<20}, r.Size())
 	fn := func(m member) error {
@@ -275,10 +276,19 @@ func (w *walker) appended(r Reader, depth int, location []string) error {
 		return err
 	case err != nil || len(z.File) == 0: // nothing that opens as a ZIP
 		head, err := readRange(w.ctx, r, 0, min(r.Size(), appendedSearch+int64(len(signature7z))))
-		if err != nil || !bytes.Contains(head, []byte(signature7z)) {
+		switch {
+		case err != nil:
 			return err
+		case bytes.Contains(head, []byte(signature7z)):
+			return w.opened(w.p.containerMembers(w.ctx, sigSevenZip, r, w.l, w.a.Password, false, fn))
+		case len(marks) > 0 && w.p.rar != "":
+			err := w.p.containerMembers(withOffsets(w.ctx, marks), sigRAR, r, w.l, w.a.Password, false, fn)
+			if errors.Is(err, errNotRAR) {
+				return nil // what no listing confirms is no RAR: it is only the program's bytes
+			}
+			return w.opened(err)
 		}
-		return w.opened(w.p.containerMembers(w.ctx, sigSevenZip, r, w.l, w.a.Password, false, fn))
+		return nil
 	}
 	opened, err := w.openZIP(r)
 	if err == nil {
@@ -337,7 +347,18 @@ func (w *walker) entry(m member, in string, depth int, location []string) error 
 			depth++
 		}
 		return w.nested(kind, body, depth, location)
+	case sigRAR:
+		if w.p.rar == "" {
+			return &rejection{ReasonUnsupportedFormat, kind}
+		}
+		if m.gap {
+			return w.file(body, m.size, depth, location)
+		}
+		return w.nested(kind, body, depth+1, location)
 	case sigNone:
+		if !m.gap && looksLikeProgram(head) {
+			return w.program(body, m.size, depth, location)
+		}
 		return w.file(body, m.size, depth, location)
 	case sigCompound:
 		if m.gap {
@@ -347,6 +368,56 @@ func (w *walker) entry(m member, in string, depth int, location []string) error 
 	default:
 		return &rejection{ReasonUnsupportedFormat, kind}
 	}
+}
+
+// looksLikeProgram reports a head that starts as a PE, ELF or Mach-O program.
+func looksLikeProgram(head []byte) bool {
+	for _, magic := range []string{"MZ", "\x7fELF", "\xfe\xed\xfa\xce", "\xfe\xed\xfa\xcf", "\xce\xfa\xed\xfe",
+		"\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe"} {
+		if bytes.HasPrefix(head, []byte(magic)) {
+			return true
+		}
+	}
+	return false
+}
+
+// program is an entry that starts as a program. One with a RAR appended is walked as the top-level one is: the program
+// is scanned as a file, and its RAR is walked with the command, or the entry is rejected for there being none. One that
+// is too large to be held is left to its own check.
+func (w *walker) program(body io.Reader, size int64, depth int, location []string) error {
+	held, err := readUpTo(body, w.p.walkBuffer+1)
+	if err != nil {
+		return err
+	}
+	whole := io.MultiReader(newBytes(held), body)
+	if int64(len(held)) > w.p.walkBuffer {
+		return w.file(whole, size, depth, location)
+	}
+	d, err := w.p.inspector.Detect(w.ctx, inspect.DetectInput{Size: int64(len(held)), Stream: newBytes(held),
+		EmbeddedMax: int64(w.s.ScanEmbeddedMaxBytes)})
+	if err != nil {
+		return fmt.Errorf("pipeline: type detection: %w", err)
+	}
+	if !isProgram(d.Type) || len(d.RAROffsets) == 0 {
+		return w.file(whole, size, depth, location)
+	}
+	r := memoryReader(held)
+	c := &checker{p: w.p, l: w.l, above: int64(w.s.ArchiveWalkAbove)}
+	switch err := c.listing(withOffsets(w.ctx, d.RAROffsets), inspect.FormatRAR, r, w.a.Password); {
+	case errors.Is(err, errNotRAR):
+		return w.file(whole, size, depth, location)
+	case err != nil && !errors.As(err, new(*corrupt)):
+		return err
+	case w.p.rar == "":
+		return &rejection{ReasonUnsupportedFormat, "a RAR appended to a program, and archive.rar_command is not set"}
+	}
+	if err := w.l.open(depth + 1); err != nil {
+		return err
+	}
+	if err := w.file(newBytes(held), int64(len(held)), depth, location); err != nil {
+		return err
+	}
+	return w.appended(r, depth+1, location, d.RAROffsets)
 }
 
 // compound is a compound document: an office document, which is a file like any other, or an MSI, which is walked.
@@ -441,7 +512,7 @@ func (w *walker) large(body io.Reader, depth int, location []string) error {
 	if err := w.l.open(depth + 1); err != nil {
 		return err
 	}
-	return w.appended(r, depth+1, location)
+	return w.appended(r, depth+1, location, nil)
 }
 
 // record is the next entry's place among the results.
@@ -500,7 +571,7 @@ func (w *walker) check(c *checked, body io.Reader, size int64, location []string
 			c.found = append(c.found, finding(blocklistPrefix+list, KindMalware, location))
 		}
 		switch {
-		case slices.Contains(unscannable, d.Type), !opened && slices.Contains(walkedOnly, d.Type):
+		case w.p.unreadable(d.Type), !opened && slices.Contains(walkedOnly, d.Type):
 			c.err = &rejection{ReasonUnsupportedFormat, d.Type}
 		case h.n > int64(w.s.ScanExecMaxBytes) && slices.Contains(executables, d.Type):
 			switch w.s.ScanExecPolicy {

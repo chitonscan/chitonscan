@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/chitonscan/chitonscan/internal/obs"
 )
@@ -40,6 +42,9 @@ const (
 	FormatHFS      = "HFS"
 )
 
+// FormatRAR is a RAR, which the operator's command extracts: it is opened through /rar, and is not one of formats.
+const FormatRAR = "rar"
+
 var formats = []string{Format7z, FormatZIP, FormatCAB, FormatCPIO, FormatAr, FormatSquashFS, FormatLZMA,
 	FormatCompound, FormatXar, FormatISO, FormatUDF, FormatVMDK, FormatVHD, FormatVHDX, FormatGPT, FormatMBR,
 	FormatFAT, FormatExt, FormatNTFS, FormatHFS}
@@ -56,6 +61,12 @@ type Container struct {
 	Format   string
 	Password obs.Secret
 	Limits   Limits
+	// For FormatRAR: the operator's command (an absolute path in the inspector), the limits of its runs, and the offsets
+	// of the Rar! marks of a program that has one appended; none for an artefact that is a RAR itself.
+	Command    string
+	RARTimeout time.Duration
+	RARScratch int64
+	Offsets    []int64
 }
 
 // Entry is one entry of a container.
@@ -63,6 +74,7 @@ type Entry struct {
 	Name      string `json:"-"`    // the bytes the container holds, but for line feeds, which become "_"
 	Size      int64  `json:"size"` // -1 when the container does not say
 	Dir       bool   `json:"dir,omitempty"`
+	Link      bool   `json:"link,omitempty"` // a symbolic link, which nothing extracts
 	Encrypted bool   `json:"encrypted,omitempty"`
 	CRC       uint32 `json:"crc,omitempty"` // CRC-32; 0 when the container gives none
 }
@@ -114,6 +126,7 @@ const (
 	ErrorMemory      = "memory"      // it needs more than the memory limit
 	ErrorEntries     = "entries"     // it holds more entries than the limit
 	ErrorSize        = "size"        // its entries expand to more than the limit
+	ErrorNoRAR       = "norar"       // none of the marks offered is a RAR that 7-Zip lists
 )
 
 // ContainerError is a fault of the container, or a limit it passes.
@@ -130,8 +143,9 @@ func (e *ContainerError) Error() string { return "inspect: container: " + e.Kind
 const (
 	passwordHeader   = "Chitonscan-Password" //nolint:gosec // the header's name
 	dictionaryHeader = "Chitonscan-Dictionary"
-	entryRecord      = "CHITON.entry" // the Entry, as JSON, on its first piece
-	moreRecord       = "CHITON.more"  // on every piece but its last
+	versionHeader    = "Chitonscan-Version" // the RAR command's, on every answer of /rar
+	entryRecord      = "CHITON.entry"       // the Entry, as JSON, on its first piece
+	moreRecord       = "CHITON.more"        // on every piece but its last
 )
 
 // trailer ends the answer, after the tar stream.
@@ -145,14 +159,29 @@ type trailer struct {
 // post sends a container to the inspector. A failure to read src is returned as src gave it, wrapped.
 func (c *Client) post(ctx context.Context, src io.Reader, job Container, list bool) (*http.Response, error) {
 	q := c.query()
-	q.Set("format", job.Format)
+	path := "/container"
+	if job.Format == FormatRAR {
+		path = "/rar"
+		q.Set("command", job.Command)
+		q.Set("rar_timeout", job.RARTimeout.String())
+		q.Set("rar_scratch", strconv.FormatInt(job.RARScratch, 10))
+		if len(job.Offsets) > 0 {
+			offsets := make([]string, len(job.Offsets))
+			for i, o := range job.Offsets {
+				offsets[i] = strconv.FormatInt(o, 10)
+			}
+			q.Set("offsets", strings.Join(offsets, ","))
+		}
+	} else {
+		q.Set("format", job.Format)
+	}
 	q.Set("entries", strconv.Itoa(job.Limits.Entries))
 	q.Set("size", strconv.FormatInt(job.Limits.Size, 10))
 	q.Set("memory", strconv.FormatInt(job.Limits.Memory, 10))
 	if list {
 		q.Set("list", "1")
 	}
-	u := url.URL{Scheme: "http", Host: "inspector", Path: "/container", RawQuery: q.Encode()}
+	u := url.URL{Scheme: "http", Host: "inspector", Path: path, RawQuery: q.Encode()}
 	source := &sourceReader{r: src}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), io.NopCloser(source))
 	if err != nil {
@@ -210,6 +239,7 @@ type Entries interface {
 // contents is Entries read from the inspector's answer.
 type contents struct {
 	dictionary int64
+	version    string // of the RAR command
 	layout     Layout
 
 	body    io.ReadCloser
@@ -233,8 +263,23 @@ func (c *Client) OpenContainer(ctx context.Context, src io.Reader, job Container
 		_ = resp.Body.Close()
 		return nil, errors.New("inspect: /container: the answer names no dictionary")
 	}
-	return &contents{dictionary: dictionary, body: resp.Body, tar: tar.NewReader(resp.Body)}, nil
+	ct := &contents{dictionary: dictionary, body: resp.Body, tar: tar.NewReader(resp.Body)}
+	if job.Format == FormatRAR {
+		if ct.version = resp.Header.Get(versionHeader); ct.version == "" {
+			_ = resp.Body.Close()
+			return nil, errors.New("inspect: /rar: the answer names no version of the command")
+		}
+	}
+	return ct, nil
 }
+
+// Versioned is what the entries of a RAR are: they say which version of the operator's command read them.
+type Versioned interface {
+	// Version is the first line the command prints when run with no arguments.
+	Version() string
+}
+
+func (c *contents) Version() string { return c.version }
 
 func (c *contents) Dictionary() int64 { return c.dictionary }
 func (c *contents) Layout() Layout    { return c.layout }

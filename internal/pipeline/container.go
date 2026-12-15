@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/inspect"
 	"github.com/chitonscan/chitonscan/internal/obs"
 )
@@ -24,6 +25,16 @@ var containerFormats = map[string]string{
 	sigMSI: inspect.FormatCompound, sigISO: inspect.FormatISO, sigUDF: inspect.FormatUDF, sigVMDK: inspect.FormatVMDK,
 	sigVHD: inspect.FormatVHD, sigVHDX: inspect.FormatVHDX, sigGPT: inspect.FormatGPT, sigMBR: inspect.FormatMBR,
 	sigFAT: inspect.FormatFAT, sigExt: inspect.FormatExt, sigNTFS: inspect.FormatNTFS, sigHFS: inspect.FormatHFS,
+	sigRAR: inspect.FormatRAR,
+}
+
+// offsetsKey is the context's key for the offsets of the Rar! marks of a program, which a RAR is opened from.
+type offsetsKey struct{}
+
+// withOffsets gives the RARs opened under ctx the offsets of a program's marks to look for the archive at: the
+// archive is then not the artefact itself but a tail of it.
+func withOffsets(ctx context.Context, offsets []int64) context.Context {
+	return context.WithValue(ctx, offsetsKey{}, offsets)
 }
 
 // layer is where a kind stands in a disk: an image holds a partition table, which holds filesystems. Zero for what is
@@ -47,11 +58,19 @@ func isDisk(kind string) bool {
 }
 
 // containerJob asks for what l still allows.
-func containerJob(format string, l *limits, password obs.Secret) inspect.Container {
-	return inspect.Container{Format: format, Password: password, Limits: inspect.Limits{
+func (p *Pipeline) containerJob(ctx context.Context, format string, l *limits, password obs.Secret) inspect.Container {
+	job := inspect.Container{Format: format, Password: password, Limits: inspect.Limits{
 		Entries: int(max(int64(l.entries)-l.counted, 0)), Size: l.size - l.expanded, Memory: l.memory - l.held,
 	}}
+	if format == inspect.FormatRAR {
+		job.Command, job.RARTimeout, job.RARScratch = p.rar, config.RARTimeout, config.RARScratch
+		job.Offsets, _ = ctx.Value(offsetsKey{}).([]int64)
+	}
+	return job
 }
+
+// errNotRAR is that none of the marks offered is a RAR that 7-Zip lists.
+var errNotRAR = errors.New("pipeline: no mark is a RAR")
 
 // containerFault is what an error of the inspector's reader means: a fault of the container, or a limit, is judged as
 // the worker's own would be. Anything else is the inspector's failure, and is kept in s, so that nothing takes it for a
@@ -75,6 +94,8 @@ func containerFault(err error, password obs.Secret, s *source) error {
 		return &bomb{limitEntries}
 	case inspect.ErrorSize:
 		return &bomb{limitSize}
+	case inspect.ErrorNoRAR:
+		return errNotRAR
 	}
 	return &corrupt{fault}
 }
@@ -96,7 +117,11 @@ func (p *Pipeline) openContainer(ctx context.Context, format string, r Reader, l
 		return nil, err
 	}
 	o := &reading{s: &source{r: body}, pass: password, share: stream{l: l}, body: body}
-	o.entries, err = p.inspector.OpenContainer(ctx, o.s, containerJob(format, l, password))
+	o.entries, err = p.inspector.OpenContainer(ctx, o.s, p.containerJob(ctx, format, l, password))
+	if v, ok := o.entries.(inspect.Versioned); ok && err == nil {
+		version := v.Version()
+		p.rarVersion.Store(&version)
+	}
 	if err == nil {
 		if err = o.share.need(o.entries.Dictionary()); err == nil {
 			return o, nil
@@ -224,7 +249,8 @@ func (p *Pipeline) viewMembers(ctx context.Context, format string, r Reader, l *
 		}
 	}
 	layout := o.entries.Layout()
-	if !gaps || format != inspect.Format7z && format != inspect.FormatXar || layout.Size <= 0 {
+	spans := format == inspect.Format7z || format == inspect.FormatXar || format == inspect.FormatRAR
+	if !gaps || !spans || layout.Size <= 0 {
 		return layout, nil
 	}
 	s := &source{at: newReaderAt(ctx, r)}

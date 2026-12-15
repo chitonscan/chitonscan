@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -45,6 +46,9 @@ type Supervisor struct {
 	cfg          Config
 	magic, model *pool
 	versions     atomic.Pointer[map[string]string] // nil until every tool has answered under the filter
+
+	rarMu       sync.Mutex
+	rarVersions map[string]string // of the RAR command, by path, asked of each once
 }
 
 // NewSupervisor makes the process non-dumpable, so that a tool cannot read or write its memory, and returns a
@@ -55,9 +59,10 @@ func NewSupervisor(cfg Config) (*Supervisor, error) {
 	}
 	magicArgs := append(append([]string{}, cfg.Self[1:]...), "magic")
 	return &Supervisor{
-		cfg:   cfg,
-		magic: &pool{launcher: cfg.Exec, dir: cfg.WorkDir, path: cfg.Self[0], args: magicArgs},
-		model: &pool{launcher: cfg.Exec, dir: cfg.WorkDir, path: cfg.Magika},
+		cfg:         cfg,
+		magic:       &pool{launcher: cfg.Exec, dir: cfg.WorkDir, path: cfg.Self[0], args: magicArgs},
+		model:       &pool{launcher: cfg.Exec, dir: cfg.WorkDir, path: cfg.Magika},
+		rarVersions: map[string]string{},
 	}, nil
 }
 
@@ -153,6 +158,7 @@ func (s *Supervisor) Handler() http.Handler {
 	}))
 	mux.HandleFunc("POST /embedded", ready(s.embedded))
 	mux.HandleFunc("POST /container", ready(s.container))
+	mux.HandleFunc("POST /rar", ready(s.rar))
 	return mux
 }
 

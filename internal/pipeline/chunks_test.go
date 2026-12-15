@@ -53,7 +53,7 @@ func TestSplit(t *testing.T) {
 	of := func(typ string, size int64) *Split {
 		return p.Split(Artefact{Type: typ, Reader: &memory{size: size}})
 	}
-	if got := of("pe", 101); got == nil || *got != (Split{Stride: 40, Overlap: 8, WalkAbove: int64(config.Defaults().ArchiveWalkAbove)}) {
+	if got := of("pe", 101); got == nil || !reflect.DeepEqual(*got, Split{Stride: 40, Overlap: 8, WalkAbove: int64(config.Defaults().ArchiveWalkAbove)}) {
 		t.Errorf("above the limit: %+v", got)
 	}
 	if got := of("docx", 101); got == nil { // an archive above the limit is walked, its large entries in chunks

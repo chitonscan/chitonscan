@@ -39,6 +39,8 @@ type Split struct {
 	WalkAbove int64 `json:"walkAbove,omitempty"`
 	// Scanned says that a whole scan has given clamd the artefact already.
 	Scanned bool `json:"scanned,omitempty"`
+	// RAR are the offsets of the Rar! marks of a program with a RAR appended, which the inspector finds the archive at.
+	RAR []int64 `json:"rar,omitempty"`
 }
 
 // chunk is a range of the artefact, or of a part of a walk's own.

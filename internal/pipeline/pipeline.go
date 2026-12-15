@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync/atomic"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
@@ -150,9 +151,29 @@ type Pipeline struct {
 	walkChecks int // worker.walk_checks
 	settings   func() config.Settings
 
+	// rar is archive.rar_command, the operator's command that extracts RARs; "" when none is set, and then no RAR is
+	// opened.
+	rar string
+	// rarVersion is the version of that command, as the inspector last reported it: it opens a RAR with it.
+	rarVersion atomic.Pointer[string]
+
 	// The walk's bounds, which tests lower.
 	bundleBytes, walkCheckMax, walkBuffer int64
 	bundleEntries                         int
+}
+
+// WithRAR sets archive.rar_command: the absolute path, in the inspector's image, of the command that extracts RARs.
+func (p *Pipeline) WithRAR(command string) *Pipeline {
+	p.rar = command
+	return p
+}
+
+// RARVersion is the version of the RAR command the last RAR was opened with; "" before one was.
+func (p *Pipeline) RARVersion() string {
+	if v := p.rarVersion.Load(); v != nil {
+		return *v
+	}
+	return ""
 }
 
 // New returns a Pipeline. A walk writes its parts to parts and checks up to walkChecks entries at once. settings

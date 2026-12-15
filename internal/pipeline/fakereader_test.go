@@ -56,7 +56,7 @@ type packedEntry struct {
 }
 
 var magics = map[string]string{
-	inspect.Format7z: signature7z, inspect.FormatCAB: "MSCF\x00\x00\x00\x00", inspect.FormatCPIO: "070701",
+	inspect.FormatRAR: "Rar!\x1a\x07\x01\x00", inspect.Format7z: signature7z, inspect.FormatCAB: "MSCF\x00\x00\x00\x00", inspect.FormatCPIO: "070701",
 	inspect.FormatAr: "!<arch>\ndebian-binary\n", inspect.FormatSquashFS: "hsqs",
 	inspect.FormatCompound: "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", inspect.FormatXar: "xar!",
 	inspect.FormatVMDK: "KDMV" + zeroRun(80), inspect.FormatVHD: "conectix", inspect.FormatVHDX: "vhdxfile",
@@ -148,6 +148,21 @@ func (f *fakeReader) read(src io.Reader, job inspect.Container) (unpacked, error
 		if (job.Format == inspect.FormatISO || job.Format == inspect.FormatUDF) && bytes.Contains(b, []byte(bridge)) {
 			magic = bridge // a disc with both sets of marks: each view reads what follows them
 		}
+		// A RAR in a program is looked for at the offsets given, as the inspector does: the first that holds one.
+		var base int64
+		if job.Format == inspect.FormatRAR && len(job.Offsets) > 0 {
+			found := false
+			for _, off := range job.Offsets {
+				if off >= 0 && off < int64(len(b)) && bytes.HasPrefix(b[off:], []byte(magic)) &&
+					json.NewDecoder(bytes.NewReader(b[off+int64(len(magic)):])).Decode(&packed{}) == nil { // as 7-Zip lists it
+					base, b, found = off, b[off:], true
+					break
+				}
+			}
+			if !found {
+				return u, &inspect.ContainerError{Kind: inspect.ErrorNoRAR}
+			}
+		}
 		at := bytes.Index(b, []byte(magic))
 		if at < 0 {
 			return u, corruptFault("no signature")
@@ -160,7 +175,7 @@ func (f *fakeReader) read(src io.Reader, job inspect.Container) (unpacked, error
 		if p.Closed && password != fakePassword {
 			return u, &inspect.ContainerError{Kind: inspect.ErrorPassword}
 		}
-		u.listing.Offset, u.listing.Size = int64(at), int64(len(magic))+d.InputOffset()
+		u.listing.Offset, u.listing.Size = base+int64(at), int64(len(magic))+d.InputOffset()
 		u.listing.Dictionary = p.Dictionary
 		for _, e := range p.Entries {
 			var fault error
