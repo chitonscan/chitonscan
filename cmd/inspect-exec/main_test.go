@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -15,6 +16,18 @@ import (
 func TestMain(m *testing.M) {
 	switch filepath.Base(os.Args[0]) {
 	case "inspect-exec":
+		main()
+	case "inspect-exec-busy":
+		// The program with another goroutine allocating, as a test binary has: that goroutine must not run once the
+		// limit is set.
+		go func() {
+			var keep [][]byte
+			for {
+				keep = append(keep[:0], make([]byte, 1<<20))
+				runtime.Gosched()
+			}
+		}()
+		runtime.Gosched()
 		main()
 	case "nofilter":
 		err := run(os.Args[1:], func() error { return errors.New("no filter here") })
