@@ -21,6 +21,10 @@ func execLimited(args []string, limit uint64) error {
 		return err
 	}
 	envv := []*byte{nil}
+	// One P, which this goroutine holds: no other goroutine can run, and so none can fail to map memory and write a
+	// fatal error, while the limit is set and execve has not yet replaced the process. The runtime's other threads are
+	// idle by then.
+	runtime.GOMAXPROCS(1)
 	debug.SetGCPercent(-1)
 	runtime.LockOSThread()
 	if err := syscall.Setrlimit(syscall.RLIMIT_AS, &syscall.Rlimit{Cur: limit, Max: limit}); err != nil {

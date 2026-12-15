@@ -30,3 +30,18 @@ func TestLimit(t *testing.T) {
 		}
 	}
 }
+
+// A goroutine that allocates while the limit is being set must not be able to run: it would fail to map memory and
+// write a fatal error to the tool's standard error, although the program goes on to execve.
+func TestLimitQuiet(t *testing.T) {
+	program := standIn(t, "inspect-exec-busy")
+	for range 50 {
+		cmd := exec.CommandContext(t.Context(), program, "-as=33554432", "/bin/sh", "-c", "ulimit -v") //nolint:gosec // the test binary
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil || strings.TrimSpace(string(out)) != "32768" || stderr.Len() != 0 {
+			t.Fatalf("%q, %q, %v", out, stderr.String(), err)
+		}
+	}
+}
