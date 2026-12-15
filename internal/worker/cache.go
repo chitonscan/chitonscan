@@ -22,9 +22,8 @@ type Inspector interface {
 	Versions() map[string]string
 }
 
-// blocklistVersion is the version of the administrators' lists loaded in the worker's clamd, which is 0 until the
-// blocklists are applied.
-const blocklistVersion = 0
+// Loaded is the version of the administrators' lists that clamd has loaded, as it last named it.
+type Loaded interface{ Loaded() int64 }
 
 // profile is the scan profile of this worker now: from its settings, the signatures and engine it has loaded, the
 // versions of its tools and the RAR command's. A command that cannot say its version is "unavailable", so that the
@@ -36,6 +35,10 @@ func (w *Worker) profile(ctx context.Context) string {
 	}
 	tools["rar"] = w.Pipeline.RARVersion(ctx)
 	v := w.Signatures.Version()
+	var blocklistVersion int64
+	if w.Blocklists != nil {
+		blocklistVersion = w.Blocklists.Loaded()
+	}
 	return pipeline.Profile(w.Config().Settings, v.Engine, v.Signature, blocklistVersion, tools)
 }
 

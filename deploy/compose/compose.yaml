@@ -62,6 +62,22 @@ services:
       interval: 5s
       retries: 60
 
+  # For the blocklist tests (internal/blocklist): its database directory is run/apply/db, which the tests write.
+  clamd-apply:
+    image: clamav/clamav-debian:1.5
+    user: root
+    entrypoint: ["sh", "-c"]
+    command:
+      - mkdir -p /apply/db && cp /signatures/* /apply/db/ && chmod 777 /apply /apply/db && exec clamd -c /etc/clamav/apply.conf
+    volumes:
+      - ./clamd/signatures:/signatures:ro
+      - ./clamd/clamd-apply.conf:/etc/clamav/apply.conf:ro
+      - ./run/apply:/apply
+    healthcheck:
+      test: ["CMD", "clamdscan", "--config-file=/etc/clamav/apply.conf", "--ping", "1"]
+      interval: 5s
+      retries: 60
+
   dex:
     image: ghcr.io/dexidp/dex:v2.41.1
     command: ["dex", "serve", "/etc/dex/config.yaml"]
@@ -151,7 +167,7 @@ services:
     volumes:
       - ${EXIT_DIR:-./run}:/etc/chitond:ro
       - clamd-config:/etc/clamd:ro
-      - clamd-db:/var/lib/clamav:ro
+      - clamd-db:/var/lib/clamav # the worker writes its blocklist file here
       - clamd-run:/run/clamd
       - inspector-run:/run/inspector
     ports: ["127.0.0.1:9092:9090"]

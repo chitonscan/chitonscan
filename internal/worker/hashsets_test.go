@@ -51,7 +51,7 @@ func TestSignaturesLoad(t *testing.T) {
 func TestHashSets(t *testing.T) {
 	const md5 = "44d88612fea8a8f36de82e1278abb02f"
 	dir := t.TempDir()
-	h := NewHashSets(dir, func() bool { return false })
+	h := NewHashSets(dir, func() bool { return false }, nil)
 	if _, _, ok := h.Engine(68, pipeline.Hashes{MD5: md5}); ok {
 		t.Error("found before any load")
 	}

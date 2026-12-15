@@ -59,6 +59,7 @@ jobs:
           CHITOND_TEST_VALKEY: 127.0.0.1:6379
           CHITOND_TEST_S3: http://127.0.0.1:8333
           CHITOND_TEST_CLAMD: ${{ github.workspace }}/deploy/compose/run/clamd.sock
+          CHITOND_TEST_CLAMD_APPLY: ${{ github.workspace }}/deploy/compose/run/apply
           CHITOND_TEST_OIDC: http://localhost:5556/dex
         run: go test -race -tags integration ./...
       - name: Logs
