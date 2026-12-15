@@ -132,7 +132,14 @@ func sample(t *testing.T, typ string) []byte {
 // prepare runs Prepare on size bytes detected as typ, or for an archive the worker reads on a real one.
 func prepare(t *testing.T, typ string, size int64, h *fakeHashes, change func(*config.Settings)) Prepared {
 	t.Helper()
-	p := pipelineWith(&fakeInspector{d: inspect.Detection{Type: typ}}, &fakeEngine{}, h, change)
+	return prepareAs(t, inspect.Detection{Type: typ, Magic: typ}, size, h, change)
+}
+
+// prepareAs is prepare for what the methods are given as answering.
+func prepareAs(t *testing.T, d inspect.Detection, size int64, h *fakeHashes, change func(*config.Settings)) Prepared {
+	t.Helper()
+	typ := d.Type
+	p := pipelineWith(&fakeInspector{d: d}, &fakeEngine{}, h, change)
 	data := []byte("content")
 	if real := sample(t, typ); real != nil {
 		data, size = real, 0
@@ -150,6 +157,20 @@ func signatures(r PartResult) []string {
 		out = append(out, f.Kind+" "+f.Severity+" "+f.Signature)
 	}
 	return out
+}
+
+// What the model alone takes for a format clamd does not open and nothing walks, with no mark of it, is a guess: the
+// artefact is not rejected for it, at any size.
+func TestModelGuessNotUnreadable(t *testing.T) {
+	max := int64(config.Defaults().ScanMaxFileBytes)
+	for _, typ := range []string{"rpm", "rar", "apfs", "xfs", "btrfs", "luks", "bitlocker", "lvm", "vmdkz"} {
+		for _, size := range []int64{100, max + 1} {
+			got := prepareAs(t, inspect.Detection{Type: typ, Model: typ}, size, &fakeHashes{}, nil)
+			if got.Found.Rejected && got.Found.Reason == ReasonUnsupportedFormat {
+				t.Errorf("%s of %d bytes: %+v", typ, size, got.Found)
+			}
+		}
+	}
 }
 
 // What clamd does not open and nothing walks is rejected, at any size.

@@ -61,11 +61,11 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 			return Prepared{}, err
 		}
 		if inspect.Disk(head) == inspect.DiskBtrfs {
-			d.Type, out.Type = inspect.DiskBtrfs, inspect.DiskBtrfs
+			d.Type, out.Type, d.Magic, out.Magic = inspect.DiskBtrfs, inspect.DiskBtrfs, inspect.DiskBtrfs, inspect.DiskBtrfs
 		}
 	}
 
-	reason, text := p.route(d.Type, size, int64(s.ScanMaxFileBytes))
+	reason, text := p.route(d.Type, d.Magic != "", size, int64(s.ScanMaxFileBytes))
 
 	large := size > int64(s.ScanMaxFileBytes)
 	chunked := reason == "" && large && chunkable(d.Type)
@@ -165,10 +165,12 @@ func (p *Pipeline) unreadable(typ string) bool {
 	return slices.Contains(unscannable, typ) && (typ != "rar" || p.rar == "")
 }
 
-// route says why an artefact of this type and size cannot be scanned; "" when it can be, whole or in chunks.
-func (p *Pipeline) route(typ string, size, maxFile int64) (reason, text string) {
+// route says why an artefact of this type and size cannot be scanned; "" when it can be, whole or in chunks. A type
+// that only the model names, with no mark of the format (marked is false), is a guess that does not reject the artefact
+// as unreadable: bytes with no marks can pass for one.
+func (p *Pipeline) route(typ string, marked bool, size, maxFile int64) (reason, text string) {
 	switch {
-	case p.unreadable(typ):
+	case marked && p.unreadable(typ):
 		return ReasonUnsupportedFormat, typ
 	case size > maxFile && isOneOf(typ, unchunkable):
 		return ReasonEngineLimit, "above scan.max_file_bytes, and cannot be scanned in chunks"

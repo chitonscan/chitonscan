@@ -90,9 +90,11 @@ func gzipOf(t *testing.T, data []byte) []byte {
 // byContent names a type from how the content starts. It is safe to ask from several goroutines, as a walk does.
 type byContent struct {
 	fakeReader
-	types map[string]string // prefix to type
-	delay bool              // answer out of order
-	err   error
+	types map[string]string // prefix to type, which the marks name as well
+	// guesses are prefixes to a type that only the model names.
+	guesses map[string]string
+	delay   bool // answer out of order
+	err     error
 }
 
 func (f *byContent) Detect(_ context.Context, in inspect.DetectInput) (inspect.Detection, error) {
@@ -122,7 +124,12 @@ func (f *byContent) Detect(_ context.Context, in inspect.DetectInput) (inspect.D
 	slices.Sort(d.RAROffsets)
 	for prefix, typ := range f.types {
 		if bytes.HasPrefix(b, []byte(prefix)) {
-			d.Type = typ
+			d.Type, d.Magic = typ, typ
+		}
+	}
+	for prefix, typ := range f.guesses {
+		if bytes.HasPrefix(b, []byte(prefix)) {
+			d.Type, d.Model = typ, typ
 		}
 	}
 	if bytes.HasPrefix(b, []byte("ODD")) {
