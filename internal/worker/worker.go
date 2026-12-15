@@ -75,7 +75,8 @@ type Deps struct {
 	Pipeline   Pipeline
 	Inspector  Inspector
 	Engine     Pinger
-	Cache      Cache // nil when there is none
+	Cache      Cache  // nil when there is none
+	Blocklists Loaded // nil when there is none; the version of the lists clamd has
 	Signatures *Signatures
 	Config     func() *config.Snapshot
 	Log        *slog.Logger

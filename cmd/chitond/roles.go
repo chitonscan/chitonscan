@@ -2,16 +2,20 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/chitonscan/chitonscan/internal/blocklist"
 	"github.com/chitonscan/chitonscan/internal/cache"
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/crypt"
+	"github.com/chitonscan/chitonscan/internal/db"
 	"github.com/chitonscan/chitonscan/internal/engine"
 	"github.com/chitonscan/chitonscan/internal/frontdoor"
 	"github.com/chitonscan/chitonscan/internal/identity"
@@ -82,7 +86,8 @@ func workerRole(s shared, configDir string) (role, error) {
 
 	eng := engine.New(config.ClamdSocket, s.dep.Worker.Slots, ceiling)
 	inspector := inspect.NewClient(config.InspectorSocket, config.InspectTimeout)
-	hashes := worker.NewHashSets(config.ClamdDBDir, func() bool { return settings().ScanPUA })
+	lists := blocklist.NewApplier(config.ClamdDBDir, eng, s.log)
+	hashes := worker.NewHashSets(config.ClamdDBDir, func() bool { return settings().ScanPUA }, lists)
 	signatures := worker.NewSignatures(eng)
 	signatures.Loads(hashes.Load, s.log)
 
@@ -95,7 +100,8 @@ func workerRole(s shared, configDir string) (role, error) {
 		WithRAR(s.dep.Archive.RARCommand)
 	w := worker.New(worker.Deps{
 		Queue: queue.NewClient(s.valkey), Store: st, Records: records.New(s.pool), Pipeline: pipe,
-		Inspector: inspector, Cache: verdicts, Engine: eng, Signatures: signatures, Config: s.config.Current, Log: s.log,
+		Inspector: inspector, Cache: verdicts, Blocklists: lists, Engine: eng, Signatures: signatures,
+		Config: s.config.Current, Log: s.log,
 	})
 	// A stopping worker waits for its running tasks, which the pod's grace covers.
 	tasks := queue.NewServer(s.valkey, w.Handlers(), s.dep.Worker.Slots, config.CallbackConcurrency, config.TaskTimeout,
@@ -112,9 +118,25 @@ func workerRole(s shared, configDir string) (role, error) {
 		return map[string]string{}
 	})
 
+	reads := blocklistReads{pool: s.pool, lists: lists, log: s.log}
+	s.config.OnChange(func(old, next *config.Snapshot) {
+		if old == nil || old.BlocklistVersion != next.BlocklistVersion {
+			go reads.read(context.Background())
+		}
+	})
+	s.server.AddStatus("blocklist", func() any {
+		out := map[string]any{"clamd": lists.Loaded()}
+		if failure := lists.Failure(); failure != "" {
+			out["failure"] = failure
+		}
+		return out
+	})
+
 	return role{
 		parts: []part{
 			tasks.Run,
+			func(ctx context.Context) error { reads.first(ctx); return nil },
+			lists.Run,
 			func(ctx context.Context) error {
 				c := settings()
 				err := st.CheckLifecycle(ctx, time.Duration(c.ScanMaxWait)+time.Duration(c.ScanTimeout))
@@ -142,7 +164,45 @@ func workerRole(s shared, configDir string) (role, error) {
 			// The RAR command's version is in the scan profile: the worker asks for it before it is ready, and waits for
 			// an answer only, a version or "unavailable", so a broken command cannot keep it unready.
 			pipe.RARVersion(ctx)
+			if !lists.Ready() {
+				return errors.New("the blocklists are not read yet")
+			}
 			return signatures.Ready() // clamd's latest answer, and the first hash set
 		},
 	}, nil
+}
+
+// blocklistReads reads the administrators' lists from PostgreSQL and offers them to the applier. One read runs at a
+// time, and each reads what is newest.
+type blocklistReads struct {
+	pool  *pgxpool.Pool
+	lists *blocklist.Applier
+	log   *slog.Logger
+	mu    sync.Mutex
+}
+
+// read reads the lists once; a read that fails is logged and the set before stays in use.
+func (b *blocklistReads) read(ctx context.Context) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	set, err := db.ReadBlocklist(ctx, b.pool)
+	if err != nil {
+		if ctx.Err() == nil {
+			b.log.Warn("reading the blocklists", "err", err)
+		}
+		return false
+	}
+	b.lists.Offer(set)
+	return true
+}
+
+// first reads the lists, again every few seconds until they have been read once: the worker is not ready before.
+func (b *blocklistReads) first(ctx context.Context) {
+	for !b.read(ctx) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
 }

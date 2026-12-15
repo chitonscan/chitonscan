@@ -7,16 +7,24 @@ import (
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 )
 
-// HashSets holds the hash sets in use, for pipeline. The administrators' lists come with the blocklist apply; until
-// then none is held.
+// Lists are the administrators' lists, as HashSets looks an artefact up in them.
+type Lists interface {
+	Lookup(size int64, sha256 string) (list string, ok bool)
+}
+
+// HashSets holds the hash sets in use, for pipeline.
 type HashSets struct {
 	dbDir  string
 	pua    func() bool
+	lists  Lists
 	engine atomic.Pointer[pipeline.EngineHashes]
 }
 
-// NewHashSets returns sets that are empty until Load. pua says whether the PUA signatures are read.
-func NewHashSets(dbDir string, pua func() bool) *HashSets { return &HashSets{dbDir: dbDir, pua: pua} }
+// NewHashSets returns sets that are empty until Load. pua says whether the PUA signatures are read, and lists, which
+// may be nil, holds the administrators' lists.
+func NewHashSets(dbDir string, pua func() bool, lists Lists) *HashSets {
+	return &HashSets{dbDir: dbDir, pua: pua, lists: lists}
+}
 
 // Load reads the engine's sets from the databases; on an error the sets in use stay.
 func (h *HashSets) Load(ctx context.Context) error {
@@ -38,4 +46,9 @@ func (h *HashSets) Engine(size int64, hashes pipeline.Hashes) (signature string,
 }
 
 // Blocklist looks an artefact up in the administrators' lists.
-func (h *HashSets) Blocklist(int64, string) (string, bool) { return "", false }
+func (h *HashSets) Blocklist(size int64, sha256 string) (string, bool) {
+	if h.lists == nil {
+		return "", false
+	}
+	return h.lists.Lookup(size, sha256)
+}

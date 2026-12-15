@@ -257,3 +257,40 @@ func TestFinishPuts(t *testing.T) {
 		t.Error("a scan of another profile was put")
 	}
 }
+
+type loaded struct{ v int64 }
+
+func (l *loaded) Loaded() int64 { return l.v }
+
+// The profile names the blocklist version clamd has loaded, and one that clamd could not name shares no profile with
+// version 0.
+func TestProfileHasTheLoadedBlocklist(t *testing.T) {
+	e := newEnv(t)
+	l := &loaded{v: 0}
+	e.w.Blocklists = l
+	zero := e.w.profile(t.Context())
+	l.v = 3
+	three := e.w.profile(t.Context())
+	l.v = -1
+	unknown := e.w.profile(t.Context())
+	if zero == three || zero == unknown || three == unknown {
+		t.Errorf("profiles %s %s %s", zero, three, unknown)
+	}
+}
+
+type lists map[string]string
+
+func (l lists) Lookup(size int64, sha string) (string, bool) { v, ok := l[sha]; return v, ok }
+
+func TestHashSetsUseTheLists(t *testing.T) {
+	h := NewHashSets(t.TempDir(), func() bool { return false }, lists{"ab": "bad"})
+	if list, ok := h.Blocklist(1, "ab"); !ok || list != "bad" {
+		t.Errorf("%q, %v", list, ok)
+	}
+	if _, ok := h.Blocklist(1, "cd"); ok {
+		t.Error("matched an unlisted hash")
+	}
+	if _, ok := NewHashSets(t.TempDir(), func() bool { return false }, nil).Blocklist(1, "ab"); ok {
+		t.Error("matched with no lists")
+	}
+}
