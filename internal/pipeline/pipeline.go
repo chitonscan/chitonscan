@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
+	"time"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
@@ -29,6 +30,8 @@ type Reader interface {
 type Inspector interface {
 	Detect(ctx context.Context, in inspect.DetectInput) (inspect.Detection, error)
 	Versions() map[string]string
+	// RARVersion is the version of the RAR command, which the inspector runs to ask.
+	RARVersion(ctx context.Context, command string, memory int64) (string, error)
 	// ListContainer and OpenContainer read the containers the worker does not parse.
 	ListContainer(ctx context.Context, src io.Reader, job inspect.Container) (inspect.Listing, error)
 	OpenContainer(ctx context.Context, src io.Reader, job inspect.Container) (inspect.Entries, error)
@@ -105,6 +108,10 @@ type Detail struct {
 	// result's mode and coverage.
 	Walked bool `json:"walked,omitempty"`
 	Chunk  bool `json:"chunk,omitempty"`
+	// Cached marks a verdict that came from the cache, with the coverage it was made with: the result's mode is
+	// cached, and its coverage is that one.
+	Cached   bool   `json:"cached,omitempty"`
+	Coverage string `json:"coverage,omitempty"`
 	// Discarded are clamd's replies that were set aside, for the timeline.
 	Discarded []string `json:"discarded,omitempty"`
 }
@@ -156,6 +163,7 @@ type Pipeline struct {
 	rar string
 	// rarVersion is the version of that command, as the inspector last reported it: it opens a RAR with it.
 	rarVersion atomic.Pointer[string]
+	rarFailed  atomic.Int64 // when it last could not be asked, in nanoseconds since the epoch
 
 	// The walk's bounds, which tests lower.
 	bundleBytes, walkCheckMax, walkBuffer int64
@@ -168,12 +176,40 @@ func (p *Pipeline) WithRAR(command string) *Pipeline {
 	return p
 }
 
-// RARVersion is the version of the RAR command the last RAR was opened with; "" before one was.
-func (p *Pipeline) RARVersion() string {
+// RARUnavailable is the RAR command's version in the scan profile while the inspector cannot give it: the command
+// is missing or broken. No other worker shares it, so a scan taken under it is not shared either.
+const RARUnavailable = "unavailable"
+
+// rarRetry is how long a worker leaves a command that gave no version before asking again.
+const rarRetry = 30 * time.Second
+
+// RARVersion is the version of the RAR command, for the scan profile: "none" with no command set, and RARUnavailable
+// while the command gives none. A version is asked of the inspector once and kept; a failure is kept for rarRetry, so
+// that a broken command is not run for every task.
+func (p *Pipeline) RARVersion(ctx context.Context) string {
+	if p.rar == "" {
+		return "none"
+	}
 	if v := p.rarVersion.Load(); v != nil {
 		return *v
 	}
-	return ""
+	if failed := p.rarFailed.Load(); failed != 0 && time.Since(time.Unix(0, failed)) < rarRetry {
+		return RARUnavailable
+	}
+	version, err := p.inspector.RARVersion(ctx, p.rar, int64(p.settings().ArchiveDecoderMemory))
+	if err != nil {
+		p.rarFailed.Store(time.Now().UnixNano())
+		return RARUnavailable
+	}
+	p.rarVersion.Store(&version)
+	return version
+}
+
+// Blocked reports whether the artefact is on an administrators' list, which a cached verdict made before the list
+// was loaded does not know of.
+func (p *Pipeline) Blocked(size int64, h Hashes) bool {
+	_, ok := p.hashes.Blocklist(size, h.SHA256)
+	return ok
 }
 
 // New returns a Pipeline. A walk writes its parts to parts and checks up to walkChecks entries at once. settings

@@ -40,6 +40,7 @@ type fake struct {
 	running   map[string]bool
 	received  time.Time
 	objects   map[string][]byte
+	profile   string // the profile that active scans were taken under
 }
 
 func newFake() *fake {
@@ -71,7 +72,7 @@ func (f *fake) active(id string, body []byte) *queue.Job {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	j := &queue.Job{ID: id, Phase: queue.PhaseActive, Stage: queue.StagePrepare, Task: queue.KindPrepare, Via: "api",
-		SHA256: "ab", Size: int64(len(body)), QueuedUntil: time.Now().Add(time.Hour).Unix()}
+		SHA256: "ab", Size: int64(len(body)), Profile: f.profile, QueuedUntil: time.Now().Add(time.Hour).Unix()}
 	f.jobs[id] = j
 	f.objects[originalKey(id)] = body
 	cp := *j
@@ -120,6 +121,9 @@ func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) erro
 	}
 	if s.Deadline != 0 {
 		j.Deadline = s.Deadline
+	}
+	if s.Profile != "" {
+		j.Profile = s.Profile
 	}
 	if s.Split != "" {
 		j.Split = s.Split
@@ -226,6 +230,21 @@ func (f *fake) Finished(_ context.Context, id string) error {
 	return nil
 }
 
+func (f *fake) SetNoCache(_ context.Context, id string) error {
+	if err := f.failure("SetNoCache"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j, ok := f.jobs[id]
+	if !ok {
+		return queue.ErrNotFound
+	}
+	j.NoCache = true
+	f.calls = append(f.calls, "SetNoCache")
+	return nil
+}
+
 func (f *fake) Complete(_ context.Context, id string) error {
 	if err := f.failure("Complete"); err != nil {
 		return err
@@ -326,6 +345,8 @@ type pinger struct{ err error }
 
 func (p *pinger) Ping(context.Context) error { return p.err }
 
+func (p *pinger) Versions() map[string]string { return map[string]string{"magic": "1"} }
+
 // versioner answers VERSION.
 type versioner struct {
 	v   engine.Version
@@ -344,6 +365,8 @@ type fakePipeline struct {
 	got      pipeline.Artefact
 	walk     *pipeline.Split    // a whole scan asks for a walk
 	real     *pipeline.Pipeline // for Result
+	blocked  bool               // the artefact is on a list
+	during   func()             // runs while a part is scanned
 }
 
 func (p *fakePipeline) Prepare(ctx context.Context, a pipeline.Artefact) (pipeline.Prepared, error) {
@@ -367,6 +390,9 @@ func (p *fakePipeline) Split(pipeline.Artefact) *pipeline.Split { return p.split
 
 func (p *fakePipeline) Scan(_ context.Context, a pipeline.Artefact, _ func(queue.Part) error) (pipeline.Scanned, error) {
 	p.got = a
+	if p.during != nil {
+		p.during()
+	}
 	if p.walk != nil && a.Split == nil {
 		return pipeline.Scanned{Walk: p.walk, Result: pipeline.PartResult{PUA: true}}, p.err
 	}
@@ -377,8 +403,15 @@ func (p *fakePipeline) Scan(_ context.Context, a pipeline.Artefact, _ func(queue
 }
 
 func (p *fakePipeline) Part(context.Context, pipeline.Artefact, queue.Part) (pipeline.PartResult, error) {
+	if p.during != nil {
+		p.during()
+	}
 	return p.part, p.err
 }
+
+func (p *fakePipeline) Blocked(int64, pipeline.Hashes) bool { return p.blocked }
+
+func (p *fakePipeline) RARVersion(context.Context) string { return "none" }
 
 func (p *fakePipeline) Result(ctx context.Context, job *queue.Job, parts map[string]queue.PartResult) (pipeline.Result, error) {
 	return p.real.Result(ctx, job, parts)
@@ -404,6 +437,7 @@ func newEnv(t *testing.T) *env {
 	e.w = New(Deps{Queue: f, Store: f, Records: recordsOf{f}, Pipeline: e.p, Inspector: e.inspector, Engine: e.clamd,
 		Signatures: sig, Config: func() *config.Snapshot { return snap }})
 	e.w.retryDelay = time.Millisecond
+	f.profile = e.w.profile(t.Context())
 	return e
 }
 

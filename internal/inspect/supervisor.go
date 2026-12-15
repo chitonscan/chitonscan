@@ -145,7 +145,12 @@ func (s *Supervisor) Handler() http.Handler {
 		}
 	}
 	mux.HandleFunc("GET /ping", ready(func(http.ResponseWriter, *http.Request) {}))
-	mux.HandleFunc("GET /versions", ready(func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /versions", ready(func(w http.ResponseWriter, r *http.Request) {
+		// With rar, the version of the operator's RAR command alone: what it prints, which asking runs it.
+		if command := r.URL.Query().Get("rar"); command != "" {
+			s.rarVersionOf(w, r, command)
+			return
+		}
 		s.answer(w, *s.versions.Load())
 	}))
 	mux.HandleFunc("POST /magic", ready(func(w http.ResponseWriter, r *http.Request) {

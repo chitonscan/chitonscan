@@ -26,6 +26,7 @@ const (
 	ModeWhole   = "whole"
 	ModeChunked = "chunked"
 	ModeArchive = "archive" // walked, with nothing cut into chunks
+	ModeCached  = "cached"  // a verdict the cache had
 )
 
 // wholeKey is the key a whole scan's result is kept under.
@@ -54,7 +55,8 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 		Outcome: job.Outcome, Reason: job.Reason, DetectedType: job.Format,
 		Size: job.Size, SHA256: job.SHA256,
 	}
-	var numbered, chunked, walked, inOne, embeddedSkipped bool
+	var numbered, chunked, walked, inOne, embeddedSkipped, cached bool
+	var coverage string
 	// The keys in order, the numbered parts by their number, so that the same parts give the same result.
 	for _, key := range slices.SortedFunc(maps.Keys(parts), byPart) {
 		part := parts[key]
@@ -74,6 +76,9 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 			out.Detail = d.Text
 		}
 		walked, chunked = walked || d.Walked, chunked || d.Chunk
+		if d.Cached {
+			cached, coverage = true, d.Coverage
+		}
 		_, err := strconv.Atoi(key)
 		numbered, inOne = numbered || err == nil, inOne || key == wholeKey
 	}
@@ -96,6 +101,9 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 		out.Coverage = CoverageEmbeddedSkipped
 	default:
 		out.Coverage = CoverageFull
+	}
+	if cached { // as it was found when it was made
+		out.Mode, out.Coverage = ModeCached, coverage
 	}
 	slices.Sort(out.CautionReasons)
 	out.CautionReasons = slices.Compact(out.CautionReasons)

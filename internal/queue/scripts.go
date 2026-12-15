@@ -19,6 +19,7 @@ var (
 	reserveScript  = loadScript("reserve")
 	releaseScript  = loadScript("release")
 	decideScript   = loadScript("decide")
+	noCacheScript  = loadScript("nocache")
 	setPhaseScript = loadScript("setPhase")
 	partDoneScript = loadScript("partDone")
 	completeScript = loadScript("complete")

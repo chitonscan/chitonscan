@@ -89,6 +89,19 @@ func (c *Client) Ping(ctx context.Context) error {
 	return nil
 }
 
+// RARVersion is the version of the RAR command at the path given, which the inspector runs once to ask.
+func (c *Client) RARVersion(ctx context.Context, command string, memory int64) (string, error) {
+	q := url.Values{"rar": {command}, "memory": {strconv.FormatInt(memory, 10)}}
+	var v map[string]string
+	if err := c.get(ctx, "/versions", q, nil, http.MethodGet, &v); err != nil {
+		return "", err
+	}
+	if v["rar"] == "" {
+		return "", errors.New("inspect: /versions: no version of the RAR command")
+	}
+	return v["rar"], nil
+}
+
 // Versions returns the tools' versions as the last successful Ping read them, for the scan profile.
 func (c *Client) Versions() map[string]string {
 	v := c.versions.Load()

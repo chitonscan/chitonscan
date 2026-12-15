@@ -118,10 +118,6 @@ func (p *Pipeline) openContainer(ctx context.Context, format string, r Reader, l
 	}
 	o := &reading{s: &source{r: body}, pass: password, share: stream{l: l}, body: body}
 	o.entries, err = p.inspector.OpenContainer(ctx, o.s, p.containerJob(ctx, format, l, password))
-	if v, ok := o.entries.(inspect.Versioned); ok && err == nil {
-		version := v.Version()
-		p.rarVersion.Store(&version)
-	}
 	if err == nil {
 		if err = o.share.need(o.entries.Dictionary()); err == nil {
 			return o, nil

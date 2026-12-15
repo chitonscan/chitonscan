@@ -246,3 +246,22 @@ func TestRARNeedsItsLimits(t *testing.T) {
 		}
 	}
 }
+
+// The command's version is asked on its own, for the scan profile, and the question is checked.
+func TestRARVersionAsked(t *testing.T) {
+	i := fakes(t, 10*time.Second)
+	command := standIn(t, shortDir(t), "fake-rar")
+	got, err := i.client.RARVersion(t.Context(), command, 1<<20)
+	if err != nil || got != "UNRAR 99.00 freeware (test)      Copyright" {
+		t.Errorf("%q, %v", got, err)
+	}
+	if _, err := i.client.RARVersion(t.Context(), "relative/unrar", 1<<20); err == nil {
+		t.Error("a relative command was run")
+	}
+	if _, err := i.client.RARVersion(t.Context(), command, -1); err == nil {
+		t.Error("a negative memory limit was accepted")
+	}
+	if _, err := i.client.RARVersion(t.Context(), "/nonexistent/unrar", 1<<20); err == nil {
+		t.Error("a missing command gave a version")
+	}
+}

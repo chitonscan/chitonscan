@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
@@ -503,6 +504,8 @@ func TestProfile(t *testing.T) {
 		"archive.entries":         func(s *config.Settings) { s.ArchiveEntries++ },
 		"archive.size":            func(s *config.Settings) { s.ArchiveSize++ },
 		"archive.ratio":           func(s *config.Settings) { s.ArchiveRatio++ },
+		"archive.ratio_after":     func(s *config.Settings) { s.ArchiveRatioAfter++ },
+		"archive.decoder_memory":  func(s *config.Settings) { s.ArchiveDecoderMemory++ },
 		"scan.max_file_bytes":     func(s *config.Settings) { s.ScanMaxFileBytes++ },
 		"scan.chunk_size":         func(s *config.Settings) { s.ScanChunkSize++ },
 		"scan.chunk_overlap":      func(s *config.Settings) { s.ScanChunkOverlap++ },
@@ -524,5 +527,46 @@ func TestProfile(t *testing.T) {
 	ordered := func(c ...string) string { return base(func(s *config.Settings) { s.ScanPUACategories = c }) }
 	if ordered("Tool", "Win") != ordered("Win", "Tool") {
 		t.Error("the order of the categories changes the profile")
+	}
+}
+
+// The RAR command's version is "none" with no command, and asked once with one.
+func TestRARVersion(t *testing.T) {
+	p := New(&fakeInspector{}, nil, nil, nil, 1, config.Defaults)
+	if v := p.RARVersion(t.Context()); v != "none" {
+		t.Errorf("%q", v)
+	}
+	p.WithRAR("/usr/bin/unrar")
+	for range 2 {
+		if v := p.RARVersion(t.Context()); v != "fake-rar 1" {
+			t.Errorf("%q", v)
+		}
+	}
+}
+
+// A command that gives no version is "unavailable", asked again only after the retry time, and never an error.
+func TestRARVersionBroken(t *testing.T) {
+	in := &fakeInspector{}
+	in.rarErr = errors.New("the command prints nothing")
+	p := New(in, nil, nil, nil, 1, config.Defaults).WithRAR("/usr/bin/unrar")
+	for range 3 {
+		if v := p.RARVersion(t.Context()); v != RARUnavailable {
+			t.Errorf("%q", v)
+		}
+	}
+	if in.rarAsked != 1 {
+		t.Errorf("asked %d times within the retry time", in.rarAsked)
+	}
+	p.rarFailed.Store(time.Now().Add(-2 * rarRetry).UnixNano())
+	in.rarErr = nil
+	if v := p.RARVersion(t.Context()); v != "fake-rar 1" || in.rarAsked != 2 {
+		t.Errorf("%q after %d asks", v, in.rarAsked)
+	}
+}
+
+func TestBlocked(t *testing.T) {
+	p := New(&fakeInspector{}, nil, &fakeHashes{list: "list"}, nil, 1, config.Defaults)
+	if !p.Blocked(1, Hashes{SHA256: "ab"}) {
+		t.Error("a listed hash was not blocked")
 	}
 }

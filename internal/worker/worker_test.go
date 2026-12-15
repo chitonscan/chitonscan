@@ -217,7 +217,8 @@ func TestScanWhole(t *testing.T) {
 	if e.p.got.Password == "" || e.p.got.Type != "zip" {
 		t.Errorf("artefact %+v", e.p.got)
 	}
-	if got := fmt.Sprint(e.f.calls); got != "[PartDone whole true]" {
+	// A password given for the scan means the verdict is not cached, whether or not it was needed.
+	if got := fmt.Sprint(e.f.calls); got != "[SetNoCache PartDone whole true]" {
 		t.Errorf("calls %s", got)
 	}
 	if j := e.f.job("s"); j.Outcome != queue.OutcomeInfected || !e.f.queued(queue.KindFinish, "s") {
@@ -517,6 +518,7 @@ func TestHangingClamdCountsEachAttempt(t *testing.T) {
 	e.w.Signatures.check(t.Context())
 	e.w.Pipeline = pipeline.New(nil, eng, nil, nil, 1, config.Defaults)
 	e.w.retryDelay = time.Hour // a not-yet-possible answer would wait, and the test would time out
+	e.f.profile = e.w.profile(t.Context())
 	job := e.f.active("s", []byte("stuck"))
 	for attempt := range config.MaxAttempts + 1 {
 		start := time.Now()
