@@ -44,6 +44,25 @@ docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-
   -v "$PWD":/src:ro -w /src/cmd/inspect-exec chitonscan-inspector /src/inspect-exec.test -test.v
 ```
 
+The RAR command's tests need `unrar`, which is RARLAB's freeware from Debian's non-free section. The shipped inspector
+image does not hold it, so they run in a test image built on the inspector's, with the `rar` tag. The second run scans a
+program with a RAR appended, through the inspector and a clamd with the test signatures, which the compose stack starts:
+
+```sh
+docker build -t chitonscan-inspector:rar -f deploy/inspector/Dockerfile.rar-test .   # on the image built above
+docker compose -f deploy/compose/compose.yaml up -d --wait clamd
+CGO_ENABLED=0 go test -c -tags inspector,rar -o inspect-rar.test ./internal/inspect
+CGO_ENABLED=0 go test -c -tags integration,inspector,rar -o pipeline-rar.test ./internal/pipeline
+docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
+  -v "$PWD":/src:ro -w /src/internal/inspect chitonscan-inspector:rar /src/inspect-rar.test -test.v -test.run RAR
+docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
+  -v "$PWD":/src:ro -v "$PWD/deploy/compose/run":/run/clamav -e CHITOND_TEST_CLAMD=/run/clamav/clamd.sock \
+  -w /src/internal/pipeline chitonscan-inspector:rar /src/pipeline-rar.test -test.v -test.run AppendedRAR
+docker compose -f deploy/compose/compose.yaml down -v
+```
+
+The archives these use are in `internal/inspect/testdata/rar`, with how they were made.
+
 The engine's hash sets are tested against ClamAV's real databases, inside the ClamAV image, which also reports how much
 memory the set takes:
 

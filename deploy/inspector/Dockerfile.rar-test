@@ -1,0 +1,10 @@
+# The inspector image with a RAR command added, for the tests of archive.rar_command. It is for tests only: the command
+# is RARLAB's freeware `unrar`, from Debian's non-free section, which the shipped image does not hold. An operator who
+# needs RARs supplies the command and mounts it into the pod, as docs/lld/inspect.md in chitonscan-design says.
+# Build after the inspector image: docker build -t chitonscan-inspector:rar -f deploy/inspector/Dockerfile.rar-test .
+ARG BASE=chitonscan-inspector:ci
+FROM ${BASE}
+USER root
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends unrar && rm -rf /var/lib/apt/lists/*
+USER 65532:65532

@@ -11,7 +11,7 @@ import (
 //
 // The limit is below what this process, a Go program, already has mapped, so that from the moment it is set nothing
 // more can be mapped here: everything execve needs is made first, and nothing after it allocates.
-func execLimited(args []string, limit uint64) error {
+func execLimited(args, env []string, limit uint64) error {
 	path, err := syscall.BytePtrFromString(args[0])
 	if err != nil {
 		return err
@@ -20,7 +20,10 @@ func execLimited(args []string, limit uint64) error {
 	if err != nil {
 		return err
 	}
-	envv := []*byte{nil}
+	envv, err := syscall.SlicePtrFromStrings(env)
+	if err != nil {
+		return err
+	}
 	// One P, which this goroutine holds: no other goroutine can run, and so none can fail to map memory and write a
 	// fatal error, while the limit is set and execve has not yet replaced the process. The runtime's other threads are
 	// idle by then.

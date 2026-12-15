@@ -62,6 +62,7 @@ type job struct {
 	password string
 	limits   Limits
 	idle     idle
+	file     string // the file to read, when it is not the body of the request
 }
 
 // containerRequest reads what a request asks.
@@ -71,18 +72,25 @@ func containerRequest(r *http.Request) (format, password string, limits Limits, 
 	if !slices.Contains(formats, format) {
 		return "", "", Limits{}, fmt.Errorf("inspect: a format of %q", format)
 	}
+	password, limits, err = limitsRequest(r)
+	return format, password, limits, err
+}
+
+// limitsRequest reads the limits and the password of a request.
+func limitsRequest(r *http.Request) (password string, limits Limits, err error) {
+	q := r.URL.Query()
 	entries, err1 := strconv.Atoi(q.Get("entries"))
 	size, err2 := strconv.ParseInt(q.Get("size"), 10, 64)
 	memory, err3 := strconv.ParseInt(q.Get("memory"), 10, 64)
 	if errors.Join(err1, err2, err3) != nil || entries < 0 || size < 0 || memory < 0 ||
 		memory > math.MaxInt64-sevenZipHeadroom {
-		return "", "", Limits{}, errors.New("inspect: a container needs its limits")
+		return "", Limits{}, errors.New("inspect: a container needs its limits")
 	}
 	b, err := base64.StdEncoding.DecodeString(r.Header.Get(passwordHeader))
 	if err != nil {
-		return "", "", Limits{}, errors.New("inspect: a password that is not base64")
+		return "", Limits{}, errors.New("inspect: a password that is not base64")
 	}
-	return format, string(b), Limits{Entries: entries, Size: size, Memory: memory}, nil
+	return string(b), Limits{Entries: entries, Size: size, Memory: memory}, nil
 }
 
 // container answers /container.
@@ -147,8 +155,13 @@ func (s *Supervisor) container(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// artefact is the file 7-Zip reads, in the job's scratch.
-func (j *job) artefact() string { return filepath.Join(j.dir, "container") }
+// artefact is the file 7-Zip reads, in the job's scratch: the body of the request or, once chosen, a RAR's tail.
+func (j *job) artefact() string {
+	if j.file != "" {
+		return j.file
+	}
+	return filepath.Join(j.dir, "container")
+}
 
 // store copies the request's body to scratch: 7-Zip reads files, not streams.
 func (j *job) store(body io.Reader) error {
@@ -317,7 +330,8 @@ func parseListing(r io.Reader, limits Limits) (l Listing, said []string, err err
 			return nil
 		}
 		e := Entry{Name: entry["Path"], Size: -1, Encrypted: entry["Encrypted"] == "+",
-			Dir: entry["Folder"] == "+" || strings.HasPrefix(entry["Attributes"], "D") || entry["Type"] == "directory"}
+			Dir:  entry["Folder"] == "+" || strings.HasPrefix(entry["Attributes"], "D") || entry["Type"] == "directory",
+			Link: entry["Symbolic Link"] != "" || strings.Contains(entry["Characteristics"], "Link:")}
 		if n, err := strconv.ParseInt(entry["Size"], 10, 64); err == nil && n >= 0 {
 			e.Size = n
 		}
@@ -401,6 +415,12 @@ func dictionary(method string) int64 {
 	var largest int64
 	for _, one := range strings.Fields(method) {
 		name, params, _ := strings.Cut(one, ":")
+		if isRARVersion(name) {
+			for _, p := range strings.Split(params, ":") {
+				largest = max(largest, rarDictionary(p))
+			}
+			continue
+		}
 		if name != "LZMA" && name != "LZMA2" && name != "PPMD" {
 			continue
 		}
@@ -554,4 +574,36 @@ func (j *job) entries(l Listing, send func(*tar.Header, []byte) error) error {
 		return &ContainerError{ErrorCorrupt, "its content is not of the sizes listed"}
 	}
 	return nil
+}
+
+// isRARVersion reports the first field of a RAR's method, such as "v6" in "v6:m0:128K".
+func isRARVersion(s string) bool {
+	if len(s) < 2 || s[0] != 'v' {
+		return false
+	}
+	_, err := strconv.Atoi(s[1:])
+	return err == nil
+}
+
+// rarDictionary is a RAR's dictionary as its method names it: a number and a capital unit, such as "128K" or "4G".
+func rarDictionary(s string) int64 {
+	if len(s) < 2 {
+		return 0
+	}
+	shift := 0
+	switch s[len(s)-1] {
+	case 'K':
+		shift = 10
+	case 'M':
+		shift = 20
+	case 'G':
+		shift = 30
+	default:
+		return 0
+	}
+	n, err := strconv.ParseInt(s[:len(s)-1], 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return min(n, math.MaxInt64>>shift) << shift
 }

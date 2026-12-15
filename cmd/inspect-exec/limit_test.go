@@ -45,3 +45,26 @@ func TestLimitQuiet(t *testing.T) {
 		}
 	}
 }
+
+// A tool has no environment, unless it is given the locale: for a password or a name outside ASCII.
+func TestEnvironment(t *testing.T) {
+	program := standIn(t, "inspect-exec")
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"none":                 {[]string{"/bin/sh"}, "[]"},
+		"the locale":           {[]string{"-utf8", "/bin/sh"}, "[C.UTF-8]"},
+		"the locale and limit": {[]string{"-utf8", "-as=33554432", "/bin/sh"}, "[C.UTF-8]"},
+		"the limit and locale": {[]string{"-as=33554432", "-utf8", "/bin/sh"}, "[C.UTF-8]"},
+		"the limit alone":      {[]string{"-as=33554432", "/bin/sh"}, "[]"},
+	} {
+		args := append(c.args, "-c", `echo "[$LC_ALL]"; env | wc -l`)                   //nolint:gocritic // a fresh slice each
+		out, err := exec.CommandContext(t.Context(), program, args...).CombinedOutput() //nolint:gosec // the test binary
+		lines := strings.Fields(strings.ReplaceAll(string(out), "\n", " "))
+		// sh may add PWD and the like: what matters is that LC_ALL is as asked and nothing else of ours came.
+		if err != nil || len(lines) == 0 || lines[0] != c.want {
+			t.Errorf("%s: %q, %v", name, out, err)
+		}
+	}
+}

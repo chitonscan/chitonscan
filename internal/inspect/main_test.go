@@ -23,7 +23,7 @@ func TestMain(m *testing.M) {
 	switch filepath.Base(os.Args[0]) {
 	case "inspect-exec": // without its filter, which is tested in cmd/inspect-exec
 		args := os.Args[1:]
-		if strings.HasPrefix(args[0], "-as=") { // the limit is tested in cmd/inspect-exec
+		for strings.HasPrefix(args[0], "-as=") || args[0] == "-utf8" { // tested in cmd/inspect-exec
 			args = args[1:]
 		}
 		// A tool here is this binary, which built with the race detector would otherwise sleep a second as it exits.
@@ -41,6 +41,8 @@ func TestMain(m *testing.M) {
 		fakeBinwalk()
 	case "fake-7z":
 		fakeSevenZip()
+	case "fake-rar":
+		fakeRAR()
 	case "probe":
 		probe()
 	default:

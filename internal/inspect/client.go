@@ -129,6 +129,11 @@ func (c *Client) Detect(ctx context.Context, in DetectInput) (Detection, error) 
 	d.Model = modelTypes[model.Type]
 
 	d.Embedded = embeddedType(found)
+	for _, s := range found {
+		if s.Name == "rar" && s.Offset > 0 {
+			d.RAROffsets = append(d.RAROffsets, s.Offset)
+		}
+	}
 	d.Type, d.Reasons = agree(d.Magic, d.Model, d.Embedded)
 	d.Reasons = append(d.Reasons, inspectFound(d.Type, size, found)...)
 	return d, nil

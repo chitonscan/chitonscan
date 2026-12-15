@@ -7,6 +7,10 @@ import "time"
 const (
 	// TaskTimeout is the task library's limit on one task, the longest scan.timeout allowed.
 	TaskTimeout = 24 * time.Hour
+	// RARTimeout is how long the operator's RAR command may run on one archive. It is a failure of the attempt.
+	RARTimeout = 30 * time.Minute
+	// RARScratch is the most the RAR command may write for one archive, in bytes; past it the archive is a bomb.
+	RARScratch = 8 << 30
 	// StopCheck is how often a running task checks its scan.
 	StopCheck = 5 * time.Second
 	// RetryDelay is the longest wait in a slot when a task cannot go on yet.

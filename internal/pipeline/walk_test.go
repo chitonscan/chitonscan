@@ -107,6 +107,19 @@ func (f *byContent) Detect(_ context.Context, in inspect.DetectInput) (inspect.D
 		time.Sleep(time.Duration(rand.IntN(300)) * time.Microsecond) //nolint:gosec // only a jitter
 	}
 	var d inspect.Detection
+	for _, mark := range []string{"Rar!\x1a\x07\x01\x00", "Rar!\x1a\x07\x00"} {
+		for at := 0; ; {
+			i := bytes.Index(b[at:], []byte(mark))
+			if i < 0 {
+				break
+			}
+			if at+i > 0 {
+				d.RAROffsets = append(d.RAROffsets, int64(at+i))
+			}
+			at += i + 1
+		}
+	}
+	slices.Sort(d.RAROffsets)
 	for prefix, typ := range f.types {
 		if bytes.HasPrefix(b, []byte(prefix)) {
 			d.Type = typ

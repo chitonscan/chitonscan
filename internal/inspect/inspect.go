@@ -42,6 +42,9 @@ type Detection struct {
 	Reasons                []string // caution reasons
 	// EmbeddedSkipped is an artefact too large for the embedded search. It is not a caution reason.
 	EmbeddedSkipped bool
+	// RAROffsets are the offsets of the Rar! marks the embedded search found past the start, in order: where a RAR
+	// appended to a program may begin, which only a listing confirms.
+	RAROffsets []int64
 }
 
 // Signature is one thing the embedded search found.

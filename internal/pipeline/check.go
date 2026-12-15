@@ -18,7 +18,7 @@ import (
 func walkKind(typ string) string {
 	for _, k := range []string{sigZIP, sigTAR, sigGZIP, sigBZIP2, sigXZ, sigZstd, sigZlib, sigSevenZip, sigCAB, sigCPIO,
 		sigDEB, sigSquashFS, sigLZMA, sigXAR, sigMSI, sigISO, sigUDF, sigVMDK, sigVHD, sigVHDX, sigGPT, sigMBR, sigFAT,
-		sigExt, sigNTFS, sigHFS} {
+		sigExt, sigNTFS, sigHFS, sigRAR} {
 		if inspect.IsA(typ, k) {
 			return k
 		}
@@ -79,7 +79,7 @@ func (c *checker) listing(ctx context.Context, format string, r Reader, password
 	}
 	defer func() { _ = body.Close() }()
 	s := &source{r: body}
-	listing, err := c.p.inspector.ListContainer(ctx, s, containerJob(format, c.l, password))
+	listing, err := c.p.inspector.ListContainer(ctx, s, c.p.containerJob(ctx, format, c.l, password))
 	if err != nil {
 		return containerFault(err, password, s)
 	}
@@ -145,6 +145,17 @@ func (c *checker) member(ctx context.Context, m member, depth int) error {
 	default: // what clamd does not open, and what cannot be read as a stream
 		return errWalk
 	case sigNone:
+		// A program with a RAR appended is not clamd's to open: it is walked, which confirms the RAR or not.
+		if looksLikeProgram(head) {
+			d, err := c.p.inspector.Detect(ctx, inspect.DetectInput{Size: m.size, Stream: body,
+				EmbeddedMax: int64(c.p.settings().ScanEmbeddedMaxBytes)})
+			if err != nil {
+				return fmt.Errorf("pipeline: type detection: %w", err)
+			}
+			if isProgram(d.Type) && len(d.RAROffsets) > 0 {
+				return errWalk
+			}
+		}
 	case sigTAR, sigGZIP, sigBZIP2, sigXZ:
 		if err := c.l.open(depth + 1); err != nil {
 			return err

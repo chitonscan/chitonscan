@@ -21,7 +21,7 @@ const blocklistPrefix = "Blocklist."
 var executables = []string{"pe", "elf", "macho", "msi", "deb", "rpm", "dmg", "apk"}
 
 // unscannable are the types that clamd does not open and nothing walks, so that a scan of one would not look inside
-// it.
+// it. A RAR is walked when archive.rar_command is set: see unreadable.
 var unscannable = []string{"rpm", "rar", inspect.DiskAPFS, inspect.DiskXFS, inspect.DiskBtrfs, inspect.DiskLUKS,
 	inspect.DiskBitLocker, inspect.DiskLVM, inspect.DiskVMDKZ}
 
@@ -65,7 +65,7 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 		}
 	}
 
-	reason, text := route(d.Type, size, int64(s.ScanMaxFileBytes))
+	reason, text := p.route(d.Type, size, int64(s.ScanMaxFileBytes))
 
 	large := size > int64(s.ScanMaxFileBytes)
 	chunked := reason == "" && large && chunkable(d.Type)
@@ -77,9 +77,29 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	if reason != "" {
 		kind = ""
 	}
+	// A program with a RAR appended is never left to clamd alone, which does not open what the RAR holds.
+	if reason == "" && isProgram(d.Type) && len(d.RAROffsets) > 0 {
+		confirmed, err := p.confirmAppendedRAR(ctx, a, s, d.RAROffsets)
+		if rej := rejected(err); rej != nil {
+			found.reject(rej.reason, rej.text)
+			out.Decided = true
+			return out, nil
+		}
+		if err != nil {
+			return Prepared{}, fmt.Errorf("pipeline: checking the appended RAR: %w", err)
+		}
+		switch {
+		case !confirmed:
+		case p.rar == "":
+			reason, text = ReasonUnsupportedFormat, "a RAR appended to a program, and archive.rar_command is not set"
+		default:
+			out.Split = splitOf(s)
+			out.Split.RAR = d.RAROffsets
+		}
+	}
 	// clamd checks the hashes of what it is given whole; for anything else they are checked here. Whether an archive at
 	// or below the limit is walked is not known until it has been looked into, after this.
-	if reason != "" || chunked || (kind != "" && large) {
+	if reason != "" || chunked || (kind != "" && large) || out.Split != nil {
 		p.engineHash(found, size, a.Hashes)
 	}
 	if list, ok := p.hashes.Blocklist(size, a.Hashes.SHA256); ok {
@@ -140,10 +160,15 @@ func (p *Pipeline) engineHash(found *PartResult, size int64, h Hashes) {
 	}
 }
 
+// unreadable reports a type that is not scanned and not walked: a RAR is walked when there is a command for it.
+func (p *Pipeline) unreadable(typ string) bool {
+	return slices.Contains(unscannable, typ) && (typ != "rar" || p.rar == "")
+}
+
 // route says why an artefact of this type and size cannot be scanned; "" when it can be, whole or in chunks.
-func route(typ string, size, maxFile int64) (reason, text string) {
+func (p *Pipeline) route(typ string, size, maxFile int64) (reason, text string) {
 	switch {
-	case slices.Contains(unscannable, typ):
+	case p.unreadable(typ):
 		return ReasonUnsupportedFormat, typ
 	case size > maxFile && isOneOf(typ, unchunkable):
 		return ReasonEngineLimit, "above scan.max_file_bytes, and cannot be scanned in chunks"
@@ -201,4 +226,20 @@ func readRange(ctx context.Context, r Reader, off, n int64) ([]byte, error) {
 		return nil, fmt.Errorf("pipeline: reading a range of the artefact: %w", err)
 	}
 	return b, nil
+}
+
+// confirmAppendedRAR reports whether one of the marks of a program is a RAR that the inspector's listing confirms. A
+// listing that stops with an error still confirms one; a mark that no listing confirms is not a RAR. Whether it is
+// walked is for the command to say, which may not be set: this only lists.
+func (p *Pipeline) confirmAppendedRAR(ctx context.Context, a Artefact, s config.Settings,
+	offsets []int64) (bool, error) {
+	c := &checker{p: p, l: newLimits(s, a.Reader.Size()), above: int64(s.ArchiveWalkAbove)}
+	err := c.listing(withOffsets(ctx, offsets), inspect.FormatRAR, a.Reader, a.Password)
+	switch {
+	case errors.Is(err, errNotRAR):
+		return false, nil
+	case errors.As(err, new(*corrupt)):
+		return true, nil // it is a RAR, but not one that can be read to the end: it is scanned as the file it is
+	}
+	return err == nil, err
 }
