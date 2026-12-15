@@ -31,15 +31,15 @@ import (
 var nextDB atomic.Int32
 
 // testValkey is a client of CHITOND_TEST_VALKEY (the compose stack's Valkey, password "valkey"), on a database of
-// its own, emptied before and after the test. The test is skipped when the variable is not set. Databases 1 to 14 are
-// this package's: 0 is frontdoor's and 15 worker's, whose tests run task servers at the same time.
+// its own, emptied before and after the test. The test is skipped when the variable is not set. Databases 1 to 13 are
+// this package's: 0 is frontdoor's, 14 cache's and 15 worker's, whose tests run task servers at the same time.
 func testValkey(t *testing.T) *redis.Client {
 	t.Helper()
 	addr := os.Getenv("CHITOND_TEST_VALKEY")
 	if addr == "" {
 		t.Skip("CHITOND_TEST_VALKEY is not set")
 	}
-	db := 1 + int(nextDB.Add(1))%14
+	db := 1 + int(nextDB.Add(1))%13
 	c := newValkey(&redis.Options{Addr: addr, Password: "valkey", DB: db})
 	if err := c.FlushDB(t.Context()).Err(); err != nil {
 		t.Fatal(err)
@@ -1058,5 +1058,32 @@ func TestMetrics(t *testing.T) {
 	}
 	if v := testutil.ToFloat64(obs.QueueOldestAge.WithLabelValues("prepare")); v < 0 {
 		t.Errorf("queue_oldest_age_seconds{prepare} = %v", v)
+	}
+}
+
+func TestSetNoCache(t *testing.T) {
+	c := NewClient(testValkey(t))
+	ctx := t.Context()
+	if err := c.SetNoCache(ctx, "none"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no record: %v", err)
+	}
+	reserve(t, c, "s1", "o")
+	if j := mustJob(t, c, "s1"); j.NoCache {
+		t.Fatal("nocache before it was set")
+	}
+	for range 2 {
+		if err := c.SetNoCache(ctx, "s1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if j := mustJob(t, c, "s1"); !j.NoCache {
+		t.Error("nocache not set")
+	}
+	// Whatever the scan's phase and outcome.
+	if err := c.Decide(ctx, "s1", OutcomeClean, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetNoCache(ctx, "s1"); err != nil {
+		t.Errorf("a decided scan: %v", err)
 	}
 }

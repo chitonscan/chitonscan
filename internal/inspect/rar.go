@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -549,6 +550,21 @@ func sendFile(out *tar.Writer, t *trailer, in io.Reader, e Entry, buf []byte) er
 			return err
 		}
 	}
+}
+
+// rarVersionOf answers GET /versions?rar=COMMAND&memory=BYTES: {"rar": the command's version}.
+func (s *Supervisor) rarVersionOf(w http.ResponseWriter, r *http.Request, command string) {
+	memory, err := strconv.ParseInt(r.URL.Query().Get("memory"), 10, 64)
+	if err != nil || memory < 0 || memory > math.MaxInt64-sevenZipHeadroom || !filepath.IsAbs(command) {
+		s.fail(w, r, http.StatusBadRequest, errors.New("inspect: the RAR command is not an absolute path, or has no limit"))
+		return
+	}
+	version, err := s.rarVersion(r.Context(), command, memory)
+	if err != nil {
+		s.fail(w, r, http.StatusInternalServerError, err)
+		return
+	}
+	s.answer(w, map[string]string{"rar": version})
 }
 
 // rarVersion is the version of the command: the first line that is not empty of what it prints with no arguments. It

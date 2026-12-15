@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/chitonscan/chitonscan/internal/cache"
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/db/dbtest"
 	"github.com/chitonscan/chitonscan/internal/engine"
@@ -93,7 +94,10 @@ func (textInspector) Detect(context.Context, inspect.DetectInput) (inspect.Detec
 	return inspect.Detection{Type: "text", Magic: "text"}, nil
 }
 func (textInspector) Versions() map[string]string { return map[string]string{} }
-func (textInspector) Ping(context.Context) error  { return nil }
+func (textInspector) RARVersion(context.Context, string, int64) (string, error) {
+	return "", errors.New("no RAR command")
+}
+func (textInspector) Ping(context.Context) error { return nil }
 func (textInspector) ListContainer(context.Context, io.Reader, inspect.Container) (inspect.Listing, error) {
 	return inspect.Listing{}, errors.New("not in these tests")
 }
@@ -170,6 +174,30 @@ type noHashes struct{}
 func (noHashes) Engine(int64, pipeline.Hashes) (string, bool, bool) { return "", false, false }
 func (noHashes) Blocklist(int64, string) (string, bool)             { return "", false }
 
+// completed waits for the scan's row to be completed and its job record done, and returns the row.
+func completed(t *testing.T, rows *records.Store, qc *queue.Client, id string) *records.Scan {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		row, err := rows.Get(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The row is completed first, and the job record last.
+		job, err := qc.Job(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.State == "completed" && job != nil && job.Phase == queue.PhaseDone {
+			return row
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not completed, state %s", id, row.State)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // Uploads, stored and queued as ingress does, end with their result in the row, through the real queue, store,
 // records and clamd.
 func TestUploadsToTheirResult(t *testing.T) {
@@ -204,6 +232,9 @@ func TestUploadsToTheirResult(t *testing.T) {
 	w := New(Deps{Queue: qc, Store: objects, Records: rows,
 		Pipeline:  pipeline.New(archiveInspector{}, eng, noHashes{}, Parts{Store: objects}, 2, settings),
 		Inspector: archiveInspector{}, Engine: eng, Signatures: sig,
+		Cache: cache.New(vk, func() cache.Settings {
+			return cache.Settings{Enabled: true, CleanTTL: time.Hour, InfectedTTL: time.Hour}
+		}),
 		Config: func() *config.Snapshot { return snap }, Log: log})
 	srv := queue.NewServer(vk, w.Handlers(), 2, 1, time.Second, log)
 	ctx, stop := context.WithCancel(context.Background())
@@ -217,6 +248,7 @@ func TestUploadsToTheirResult(t *testing.T) {
 	})
 
 	ingress := records.New(dbtest.Open(t, "chitond_ingress", database))
+	bodies := map[string]string{}
 	upload := func(body string) string {
 		t.Helper()
 		ctx := t.Context()
@@ -242,6 +274,7 @@ func TestUploadsToTheirResult(t *testing.T) {
 		if err := qc.Enqueue(ctx, queue.Task{Kind: queue.KindPrepare, ScanID: id}); err != nil {
 			t.Fatal(err)
 		}
+		bodies[id] = body
 		return id
 	}
 	infected, clean := upload(eicar), upload("an ordinary file\n")
@@ -272,26 +305,7 @@ func TestUploadsToTheirResult(t *testing.T) {
 		if walked, ok := formats[id]; ok {
 			mode, format = pipeline.ModeArchive, walked
 		}
-		var row *records.Scan
-		deadline := time.Now().Add(60 * time.Second)
-		for {
-			var err error
-			if row, err = rows.Get(t.Context(), id); err != nil {
-				t.Fatal(err)
-			}
-			// The row is completed first, and the job record last.
-			job, err := qc.Job(t.Context(), id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if row.State == "completed" && job != nil && job.Phase == queue.PhaseDone {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: not completed, state %s", want, row.State)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
+		row := completed(t, rows, qc, id)
 		if row.Outcome == nil || *row.Outcome != want || row.Mode == nil || *row.Mode != mode ||
 			row.Coverage == nil || *row.Coverage != coverage ||
 			row.DetectedType == nil || *row.DetectedType != format || row.SHA256 == nil || row.Size == nil {
@@ -315,6 +329,24 @@ func TestUploadsToTheirResult(t *testing.T) {
 		job, err := qc.Job(t.Context(), id)
 		if err != nil || job == nil || job.Phase != queue.PhaseDone || job.Format != format || job.Deadline == 0 {
 			t.Errorf("%s: job %+v, %v", want, job, err)
+		}
+	}
+
+	// The same content again is answered from the cache, as it was found: the same outcome, findings and coverage,
+	// with the mode cached; the detected type is the first scan's.
+	for _, first := range []string{infected, clean, infectedLarge, cleanLarge, walkedInfected, walkedZstd} {
+		was := completed(t, rows, qc, first)
+		again := completed(t, rows, qc, upload(bodies[first]))
+		if again.Outcome == nil || *again.Outcome != *was.Outcome || again.Mode == nil || *again.Mode != pipeline.ModeCached ||
+			again.Coverage == nil || *again.Coverage != *was.Coverage || again.DetectedType == nil ||
+			*again.DetectedType != *was.DetectedType || len(again.Findings) != len(was.Findings) {
+			t.Errorf("%s again: %+v, was %+v", *was.Outcome, again, was)
+		}
+		for n := range was.Findings {
+			if n < len(again.Findings) && (again.Findings[n].Signature != was.Findings[n].Signature ||
+				!slices.Equal(again.Findings[n].Location, was.Findings[n].Location)) {
+				t.Errorf("finding %d: %+v, was %+v", n, again.Findings[n], was.Findings[n])
+			}
 		}
 	}
 }

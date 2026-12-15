@@ -23,6 +23,9 @@ type fakeReader struct {
 	after   error                              // what is said once the last entry is read
 	change  func(n int, e *inspect.Entry) bool // false drops the entry
 	jobs    []inspect.Container
+
+	rarErr   error // the RAR command gives no version
+	rarAsked int   // how often it was asked
 }
 
 const fakePassword = "sec ret"
@@ -203,6 +206,14 @@ func (f *fakeReader) read(src io.Reader, job inspect.Container) (unpacked, error
 		return u, &inspect.ContainerError{Kind: inspect.ErrorMemory}
 	}
 	return u, nil
+}
+
+func (f *fakeReader) RARVersion(context.Context, string, int64) (string, error) {
+	f.rarAsked++
+	if f.rarErr != nil {
+		return "", f.rarErr
+	}
+	return "fake-rar 1", nil
 }
 
 func (f *fakeReader) ListContainer(_ context.Context, src io.Reader, job inspect.Container) (inspect.Listing, error) {

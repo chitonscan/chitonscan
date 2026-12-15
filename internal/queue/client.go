@@ -93,6 +93,13 @@ func (c *Client) Decide(ctx context.Context, scanID, outcome, reason string) err
 	return err
 }
 
+// SetNoCache marks the scan's verdict as one that must not be cached: ErrNotFound. It is safe to repeat, and at any
+// phase, since a task that sees its profile differ from the scan's, or a password used, may run beside the others.
+func (c *Client) SetNoCache(ctx context.Context, scanID string) error {
+	_, err := run(ctx, c.rdb, noCacheScript, []string{jobKey(scanID)})
+	return err
+}
+
 // PhaseChange is a move of the phase: reserved to active, or between active and awaiting_password; or no move, active
 // to active, which writes the fields of an active, undecided scan (its stage and task, its deadline, its format).
 type PhaseChange struct {

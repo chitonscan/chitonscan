@@ -2,7 +2,7 @@
 // It holds no logic about content (pipeline's) and no storage code (store's and records'). See docs/lld/worker.md in
 // chitonscan-design.
 //
-// Webhooks and references (fetching, expiresAt), the verdict cache, blocklists, placement, callbacks and the periodic
+// Webhooks and references (fetching, expiresAt), blocklists, placement, callbacks and the periodic
 // tasks are not built yet: M1's scans are uploads, in the working store, with no storage location.
 package worker
 
@@ -31,6 +31,8 @@ type Pipeline interface {
 	Scan(ctx context.Context, in pipeline.Artefact, emit func(queue.Part) error) (pipeline.Scanned, error)
 	Part(ctx context.Context, in pipeline.Artefact, p queue.Part) (pipeline.PartResult, error)
 	Result(ctx context.Context, job *queue.Job, results map[string]queue.PartResult) (pipeline.Result, error)
+	Blocked(size int64, h pipeline.Hashes) bool
+	RARVersion(ctx context.Context) string
 }
 
 // Queue is queue.Client.
@@ -43,6 +45,7 @@ type Queue interface {
 	PartResults(ctx context.Context, scanID string) (map[string]queue.PartResult, error)
 	Finished(ctx context.Context, scanID string) error
 	Complete(ctx context.Context, scanID string) error
+	SetNoCache(ctx context.Context, scanID string) error
 }
 
 // Store is the working bucket.
@@ -70,8 +73,9 @@ type Deps struct {
 	Store      Store
 	Records    Records
 	Pipeline   Pipeline
-	Inspector  Pinger
+	Inspector  Inspector
 	Engine     Pinger
+	Cache      Cache // nil when there is none
 	Signatures *Signatures
 	Config     func() *config.Snapshot
 	Log        *slog.Logger
@@ -241,5 +245,10 @@ func (w *Worker) artefact(ctx context.Context, job *queue.Job) (pipeline.Artefac
 		return a, w.fromQueue(ctx, err)
 	}
 	a.Password = pw
+	if pw != "" { // a verdict for content opened with a password is not for a sender without it
+		if err := w.noCache(ctx, job); err != nil {
+			return a, err
+		}
+	}
 	return a, nil
 }

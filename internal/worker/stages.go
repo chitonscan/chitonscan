@@ -43,6 +43,18 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 	if err != nil {
 		return err
 	}
+	// The scan is scanned under the profile of the worker that first takes it.
+	if job.Profile == "" {
+		job.Profile = w.profile(ctx)
+		if done, err := w.set(ctx, job.ID, queue.Job{Profile: job.Profile}); done || err != nil {
+			return err
+		}
+	} else if err := w.meetProfile(ctx, job); err != nil {
+		return err
+	}
+	if done, err := w.fromCache(ctx, job); done || err != nil {
+		return err
+	}
 	prepared, err := w.Pipeline.Prepare(ctx, a)
 	if err != nil {
 		return w.fromPipeline(ctx, err, w.Inspector)
@@ -89,12 +101,19 @@ func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part)
 	if err != nil {
 		return err
 	}
+	if err := w.meetProfile(ctx, job); err != nil {
+		return err
+	}
 	if done, err := w.split(ctx, job, &a); done || err != nil {
 		return err
 	}
 	scanned, err := w.Pipeline.Scan(ctx, a, emit)
 	if err != nil {
 		return w.fromPipeline(ctx, err, w.scanners())
+	}
+	// The profile at the end of the scan, before anything it found can decide the scan, so that finish sees nocache.
+	if err := w.meetProfile(ctx, job); err != nil {
+		return err
 	}
 	if scanned.Walk != nil {
 		// What is kept beside the walk goes first: once the split is recorded, a retry goes straight to the walk.
@@ -107,6 +126,9 @@ func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part)
 		a.Split = scanned.Walk
 		if scanned, err = w.Pipeline.Scan(ctx, a, emit); err != nil {
 			return w.fromPipeline(ctx, err, w.scanners())
+		}
+		if err := w.meetProfile(ctx, job); err != nil {
+			return err
 		}
 	}
 	if scanned.Single {
@@ -169,9 +191,15 @@ func (w *Worker) Part(ctx context.Context, job *queue.Job, p queue.Part) (queue.
 	if err != nil {
 		return queue.PartResult{}, err
 	}
+	if err := w.meetProfile(ctx, job); err != nil {
+		return queue.PartResult{}, err
+	}
 	r, err := w.Pipeline.Part(ctx, a, p)
 	if err != nil {
 		return queue.PartResult{}, w.fromPipeline(ctx, err, w.scanners())
+	}
+	if err := w.meetProfile(ctx, job); err != nil {
+		return queue.PartResult{}, err
 	}
 	for _, reply := range r.Detail.Discarded {
 		detail := map[string]any{"signature": reply, "part": p.N}
@@ -203,6 +231,7 @@ func (w *Worker) Finish(ctx context.Context, job *queue.Job) error {
 		CautionReasons: res.CautionReasons, Findings: findings,
 	}
 	setArtefact(&c, job)
+	w.toCache(ctx, job, res)
 	return w.complete(ctx, job, c)
 }
 

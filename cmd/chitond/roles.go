@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/chitonscan/chitonscan/internal/cache"
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/crypt"
 	"github.com/chitonscan/chitonscan/internal/engine"
@@ -85,11 +86,16 @@ func workerRole(s shared, configDir string) (role, error) {
 	signatures := worker.NewSignatures(eng)
 	signatures.Loads(hashes.Load, s.log)
 
+	verdicts := cache.New(s.valkey, func() cache.Settings {
+		c := s.config.Current().Settings
+		return cache.Settings{Enabled: c.CacheEnabled, CleanTTL: time.Duration(c.CacheCleanTTL),
+			InfectedTTL: time.Duration(c.CacheInfectedTTL)}
+	})
+	pipe := pipeline.New(inspector, eng, hashes, worker.Parts{Store: st}, s.dep.Worker.WalkChecks, settings).
+		WithRAR(s.dep.Archive.RARCommand)
 	w := worker.New(worker.Deps{
-		Queue: queue.NewClient(s.valkey), Store: st, Records: records.New(s.pool),
-		Pipeline: pipeline.New(inspector, eng, hashes, worker.Parts{Store: st}, s.dep.Worker.WalkChecks, settings).
-			WithRAR(s.dep.Archive.RARCommand),
-		Inspector: inspector, Engine: eng, Signatures: signatures, Config: s.config.Current, Log: s.log,
+		Queue: queue.NewClient(s.valkey), Store: st, Records: records.New(s.pool), Pipeline: pipe,
+		Inspector: inspector, Cache: verdicts, Engine: eng, Signatures: signatures, Config: s.config.Current, Log: s.log,
 	})
 	// A stopping worker waits for its running tasks, which the pod's grace covers.
 	tasks := queue.NewServer(s.valkey, w.Handlers(), s.dep.Worker.Slots, config.CallbackConcurrency, config.TaskTimeout,
@@ -133,6 +139,9 @@ func workerRole(s shared, configDir string) (role, error) {
 			if err := inspector.Ping(ctx); err != nil {
 				return err
 			}
+			// The RAR command's version is in the scan profile: the worker asks for it before it is ready, and waits for
+			// an answer only, a version or "unavailable", so a broken command cannot keep it unready.
+			pipe.RARVersion(ctx)
 			return signatures.Ready() // clamd's latest answer, and the first hash set
 		},
 	}, nil
