@@ -224,18 +224,12 @@ func (c *Client) Complete(ctx context.Context, scanID string) error {
 	return err
 }
 
-// emit queues part p of a scan, as Scan's emit: nothing if the part already has a result. The part is recorded in
-// part:…:made, with a bundle's SHA-256, the first time; a later attempt whose hash differs decides the scan
-// part_failed. The scan's total is the number of parts recorded there, so parts may be queued in any order.
+// emit queues part p of a scan, as Scan's emit. The part is recorded in part:…:made, with its SHA-256, the first time;
+// a later attempt whose hash differs decides the scan part_failed, whether or not the part already has a result: a
+// result of other content says nothing about what this attempt would put in the part. A part with a result is not
+// queued again. The scan's total is the number of parts recorded there, so parts may be queued in any order.
 func (c *Client) emit(ctx context.Context, scanID string, p Part) error {
 	n := strconv.Itoa(p.N)
-	done, err := c.rdb.HExists(ctx, partDoneKey(scanID), n).Result()
-	if err != nil {
-		return fmt.Errorf("queue: emit: %w", err)
-	}
-	if done {
-		return nil
-	}
 	set, err := c.rdb.HSetNX(ctx, partMadeKey(scanID), n, p.SHA256).Result()
 	if err != nil {
 		return fmt.Errorf("queue: emit: %w", err)
@@ -248,6 +242,13 @@ func (c *Client) emit(ctx context.Context, scanID string, p Part) error {
 		if made != p.SHA256 {
 			return c.partChanged(ctx, scanID, p.N)
 		}
+	}
+	done, err := c.rdb.HExists(ctx, partDoneKey(scanID), n).Result()
+	if err != nil {
+		return fmt.Errorf("queue: emit: %w", err)
+	}
+	if done {
+		return nil
 	}
 	payload, err := json.Marshal(p)
 	if err != nil {

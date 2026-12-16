@@ -26,7 +26,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -407,7 +406,6 @@ func bundles(t *testing.T, eicar []byte) []byte {
 
 // walkInterrupted kills the worker while it walks an archive, and starts another: the scan ends with its result, which
 // it does only if the second walk makes the bundles the first had made, since the queue fails a scan whose part differs.
-// The queue compares only a part that has no result yet, so clamd is paused until the worker is dead.
 func (c corpus) walkInterrupted(t *testing.T, eicar []byte) {
 	t.Helper()
 	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379", Password: "valkey"})
@@ -418,7 +416,6 @@ func (c corpus) walkInterrupted(t *testing.T, eicar []byte) {
 	if err := c.pool.QueryRow(t.Context(), "SELECT count(*) FROM scans").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	c.s.run(t, "pause", "exit-clamd")
 	var out bytes.Buffer
 	cmd := c.sc.command(t, path, &out)
 	if err := cmd.Start(); err != nil {
@@ -446,16 +443,7 @@ func (c corpus) walkInterrupted(t *testing.T, eicar []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A part's result is under its number; the hash holds the scan's other results too.
-	results, err := rdb.HKeys(t.Context(), "chiton:part:"+id+":done").Result()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slices.ContainsFunc(results, func(k string) bool { _, err := strconv.Atoi(k); return err == nil }) {
-		t.Errorf("bundles had a result when the worker was killed, and those are not compared: %v", results)
-	}
 	c.s.run(t, "unpause", "seaweedfs")
-	c.s.run(t, "unpause", "exit-clamd")
 	// The most parts seen from now until the scan ends, after which they are removed.
 	ctx, stop := context.WithCancel(t.Context())
 	most := make(chan int64, 1)
