@@ -99,7 +99,7 @@ func exitFiles(t *testing.T, dir string) (keyFile, certFile string, client *http
 		"valkey":         "valkey",
 		"s3":             `{"accessKey":"chitonscan","secretKey":"chitonscan-test-secret"}`,
 		"admin-password": "not used: the test resets it",
-		"apply.yaml":     "settings:\n  api.sync_max: 1M\n",
+		"apply.yaml":     m2Settings,
 	}
 	for _, role := range []string{"migrate", "ingress", "worker", "web"} {
 		files[role+".url"] = "postgres://chitond_" + role + ":" + role + "@postgres:5432/chitonscan?sslmode=disable\n"
@@ -344,6 +344,10 @@ func TestExitDeployed(t *testing.T) {
 		var out bytes.Buffer
 		sc.check(t, c.name, sc.command(t, path, &out, c.flags...).Run(), &out, c.want)
 	}
+
+	// M2: the corpus, an interrupted walk and the blocklists. It restarts the worker.
+	exitM2(t, corpus{t: t, s: s, sc: sc, dir: files, pool: dbtest.Open(t, "chitond_web", "chitonscan"), client: client,
+		logs: output}, eicar)
 
 	// A scan survives the worker: clamd is paused to hold it mid-way, the worker is killed, another is started.
 	s.run(t, "pause", "exit-clamd")
