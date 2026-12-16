@@ -100,7 +100,8 @@ var defaultDeny = func() []string {
 	v4 := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
 		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"}
 	deny := slices.Clone(v4)
-	deny = append(deny, "::/128", "::1/128", "fe80::/10", "ff00::/8", "fc00::/7", "64:ff9b::/96", "2002::/16")
+	deny = append(deny, "::/128", "::1/128", "fe80::/10", "ff00::/8", "fc00::/7", "64:ff9b::/96", "64:ff9b:1::/48",
+		"2002::/16")
 	for _, p := range v4 {
 		pr := netip.MustParsePrefix(p)
 		deny = append(deny, netip.PrefixFrom(netip.AddrFrom16(pr.Addr().As16()), pr.Bits()+96).String())
