@@ -60,6 +60,7 @@ type Deployment struct {
 		EgressPorts     []int    `json:"egress_ports"`
 		AllowHTTP       bool     `json:"allow_http"`
 		AllowIPLiterals bool     `json:"allow_ip_literals"`
+		CA              string   `json:"ca"` // file; trusted as well as the system roots
 	} `json:"net"`
 	OIDC struct {
 		Issuer           string `json:"issuer"`
@@ -93,12 +94,14 @@ type Deployment struct {
 }
 
 // defaultDeny is net.deny's default: loopback, link-local, unspecified, multicast, broadcast and every private and
-// shared range, with the IPv4-mapped forms of the IPv4 ones.
+// shared range, with the IPv4-mapped forms of the IPv4 ones, and the NAT64 and 6to4 ranges, whose addresses reach the
+// IPv4 address inside them.
 var defaultDeny = func() []string {
 	v4 := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
 		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"}
 	deny := slices.Clone(v4)
-	deny = append(deny, "::/128", "::1/128", "fe80::/10", "ff00::/8", "fc00::/7")
+	deny = append(deny, "::/128", "::1/128", "fe80::/10", "ff00::/8", "fc00::/7", "64:ff9b::/96", "64:ff9b:1::/48",
+		"2002::/16")
 	for _, p := range v4 {
 		pr := netip.MustParsePrefix(p)
 		deny = append(deny, netip.PrefixFrom(netip.AddrFrom16(pr.Addr().As16()), pr.Bits()+96).String())
@@ -246,6 +249,7 @@ func (d *Deployment) checkFiles(role Role) error {
 		files = append(files, []struct{ key, path string }{
 			{"valkey.password_file", d.Valkey.PasswordFile},
 			{"valkey.ca", d.Valkey.CA},
+			{"net.ca", d.Net.CA},
 			{"s3.credentials_file", d.S3.CredentialsFile},
 			{"s3.url's ca", d.S3Target.CA},
 			{"tls.cert_file", d.TLS.CertFile},

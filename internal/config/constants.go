@@ -29,6 +29,12 @@ const (
 	StopDelay = 5 * time.Second
 	// DrainTimeout is how long a stopping ingress then gives the requests that are not uploads.
 	DrainTimeout = 10 * time.Second
+	// FetchAttempts is how many times one task asks an artefact's host, and FetchTimeout how long each attempt waits
+	// for the response headers.
+	FetchAttempts = 3
+	FetchTimeout  = 30 * time.Second
+	// FetchIdleTimeout is how long a download may wait for more of the body before the attempt has failed.
+	FetchIdleTimeout = 5 * time.Minute
 	// Listen is the API or UI listener.
 	Listen = ":8080"
 	// InspectTimeout is how long an inspector call making no progress may take.

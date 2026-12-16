@@ -27,6 +27,7 @@ net:
   egress_ports: [443]
   allow_http: true
   allow_ip_literals: true
+  ca: /s/net-ca
 oidc: {issuer: "https://idp.example", client_id: chitonscan, client_secret_file: /s/oidc, groups_claim: groups}
 admin: {password_file: /s/admin}
 archive: {rar_command: /opt/unrar}
@@ -66,6 +67,7 @@ func TestDeploymentDecoding(t *testing.T) {
 		"net.egress_ports":        {d.Net.EgressPorts, []int{443}},
 		"net.allow_http":          {d.Net.AllowHTTP, true},
 		"net.allow_ip_literals":   {d.Net.AllowIPLiterals, true},
+		"net.ca":                  {d.Net.CA, "/s/net-ca"},
 		"oidc.issuer":             {d.OIDC.Issuer, "https://idp.example"},
 		"oidc.client_id":          {d.OIDC.ClientID, "chitonscan"},
 		"oidc.client_secret_file": {d.OIDC.ClientSecretFile, "/s/oidc"},
@@ -247,6 +249,10 @@ func TestFilesReadable(t *testing.T) {
 	write(strings.Replace(yaml, "valkey: {", "valkey: {ca: "+file("valkey-ca")+", ", 1))
 	if _, err := LoadDeployment(cfg, RoleWorker, log); err == nil || !strings.Contains(err.Error(), "valkey.ca") {
 		t.Errorf("missing valkey ca: error %v", err)
+	}
+	write(strings.Replace(yaml, "net: {", "net: {ca: "+file("net-ca")+", ", 1))
+	if _, err := LoadDeployment(cfg, RoleWorker, log); err == nil || !strings.Contains(err.Error(), "net.ca") {
+		t.Errorf("missing net ca: error %v", err)
 	}
 	write(strings.Replace(yaml, "/work", "/work?ca="+file("s3-ca"), 1))
 	if _, err := LoadDeployment(cfg, RoleWorker, log); err == nil || !strings.Contains(err.Error(), "s3.url's ca") {
