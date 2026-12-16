@@ -31,15 +31,15 @@ import (
 var nextDB atomic.Int32
 
 // testValkey is a client of CHITOND_TEST_VALKEY (the compose stack's Valkey, password "valkey"), on a database of
-// its own, emptied before and after the test. The test is skipped when the variable is not set. Databases 1 to 13 are
-// this package's: 0 is frontdoor's, 14 cache's and 15 worker's, whose tests run task servers at the same time.
+// its own, emptied before and after the test. The test is skipped when the variable is not set. Databases 1 to 12 are
+// this package's: 0 is frontdoor's, 13 pipeline's, 14 cache's and 15 worker's, whose tests run at the same time.
 func testValkey(t *testing.T) *redis.Client {
 	t.Helper()
 	addr := os.Getenv("CHITOND_TEST_VALKEY")
 	if addr == "" {
 		t.Skip("CHITOND_TEST_VALKEY is not set")
 	}
-	db := 1 + int(nextDB.Add(1))%13
+	db := 1 + int(nextDB.Add(1))%12
 	c := newValkey(&redis.Options{Addr: addr, Password: "valkey", DB: db})
 	if err := c.FlushDB(t.Context()).Err(); err != nil {
 		t.Fatal(err)
@@ -677,6 +677,22 @@ func TestParts(t *testing.T) {
 	}
 	if !queued(t, rdb, "finish", "d:finish") {
 		t.Error("finish is queued")
+	}
+
+	// So does one under a number that already has a result.
+	reserve(t, c, "f", "o")
+	activate(t, c, "f")
+	if err := c.emit(ctx, "f", Part{N: 0, SHA256: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PartDone(ctx, "f", "0", PartResult{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.emit(ctx, "f", Part{N: 0, SHA256: "b"}); !errors.Is(err, ErrPartChanged) {
+		t.Errorf("different bundle of a finished part: %v", err)
+	}
+	if j := mustJob(t, c, "f"); j.Outcome != OutcomeFailed || j.Reason != "part_failed" {
+		t.Errorf("after a different bundle of a finished part: %q %q", j.Outcome, j.Reason)
 	}
 }
 
