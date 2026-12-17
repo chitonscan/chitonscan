@@ -7,12 +7,14 @@ import (
 	"crypto/sha256"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/netguard"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
 	"github.com/chitonscan/chitonscan/internal/store"
@@ -31,6 +33,7 @@ type fake struct {
 	rows      map[string]*records.Scan
 	objects   map[string][]byte
 	waiters   map[string][]chan struct{}
+	idem      map[string]string // owner and job id to scan id
 
 	// onEnqueue plays the worker: it runs when a prepare task is queued.
 	onEnqueue func(f *fake, id string)
@@ -50,6 +53,7 @@ func newFake() *fake {
 		},
 		fail: map[string]error{}, jobs: map[string]*queue.Job{}, passwords: map[string]string{},
 		rows: map[string]*records.Scan{}, objects: map[string][]byte{}, waiters: map[string][]chan struct{}{},
+		idem: map[string]string{},
 	}
 }
 
@@ -111,10 +115,34 @@ func (f *fake) Reserve(_ context.Context, r queue.Reservation) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.JobID != "" {
+		key := r.Owner + "/" + r.JobID
+		if id, ok := f.idem[key]; ok {
+			if f.jobs[id].Phase == queue.PhaseReserved {
+				return queue.ErrInProgress
+			}
+			return &queue.DuplicateError{ScanID: id}
+		}
+		f.idem[key] = r.ScanID
+	}
 	j := r.Record
 	j.Phase, j.Owner = queue.PhaseReserved, r.Owner
 	f.jobs[r.ScanID] = &j
 	return nil
+}
+
+// CheckURL is netguard's, with two hosts it refuses.
+func (f *fake) CheckURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || u.Scheme != "https" || u.Hostname() == "":
+		return nil, netguard.ErrBadAddress
+	case u.Hostname() == "bad.example":
+		return nil, netguard.ErrBadAddress
+	case u.Hostname() == "blocked.example":
+		return nil, netguard.ErrHostNotAllowed
+	}
+	return u, nil
 }
 
 func (f *fake) Release(ctx context.Context, id string) error {
@@ -137,6 +165,11 @@ func (f *fake) Release(ctx context.Context, id string) error {
 	}
 	delete(f.jobs, id)
 	delete(f.passwords, id)
+	for k, v := range f.idem {
+		if v == id {
+			delete(f.idem, k)
+		}
+	}
 	return nil
 }
 

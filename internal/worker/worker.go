@@ -2,8 +2,8 @@
 // It holds no logic about content (pipeline's) and no storage code (store's and records'). See docs/lld/worker.md in
 // chitonscan-design.
 //
-// Webhooks and references (fetching, expiresAt), blocklists, placement, callbacks and the periodic
-// tasks are not built yet: M1's scans are uploads, in the working store, with no storage location.
+// References, placement and the periodic tasks are not built yet: scans are uploads and webhooks, in the working
+// store, with no storage location.
 package worker
 
 import (
@@ -17,6 +17,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/db"
 	"github.com/chitonscan/chitonscan/internal/engine"
+	"github.com/chitonscan/chitonscan/internal/notify"
 	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
@@ -48,8 +49,20 @@ type Queue interface {
 	SetNoCache(ctx context.Context, scanID string) error
 }
 
+// Fetcher is fetch: an artefact's body, given to sink. It fails with a *fetch.Error when the artefact cannot be
+// retrieved; an error that is sink's own is returned as it is.
+type Fetcher interface {
+	Fetch(ctx context.Context, rawURL string, token obs.Secret, sink func(io.Reader) error) error
+}
+
+// Notifier is notify: one attempt at a callback.
+type Notifier interface {
+	Send(ctx context.Context, scanID string, p notify.Payload) (notify.Result, time.Duration, error)
+}
+
 // Store is the working bucket.
 type Store interface {
+	Put(ctx context.Context, key string, r io.Reader, max int64) (store.Hashes, error)
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	GetRange(ctx context.Context, key string, off, n int64) (io.ReadCloser, error)
 	DeleteScan(ctx context.Context, scanID string, keepOriginal bool) error
@@ -60,6 +73,8 @@ type Records interface {
 	SetRunning(ctx context.Context, scanID string) error
 	Event(ctx context.Context, scanID, event string, detail any) error
 	Complete(ctx context.Context, scanID string, c records.Completion) (receivedAt time.Time, err error)
+	Get(ctx context.Context, scanID string) (*records.Scan, error)
+	SetCallback(ctx context.Context, scanID, state string, until *time.Time) error
 }
 
 // Pinger is the inspector, or clamd: whether it answers.
@@ -75,6 +90,8 @@ type Deps struct {
 	Pipeline   Pipeline
 	Inspector  Inspector
 	Engine     Pinger
+	Fetcher    Fetcher
+	Notifier   Notifier
 	Cache      Cache  // nil when there is none
 	Blocklists Loaded // nil when there is none; the version of the lists clamd has
 	Signatures *Signatures
@@ -99,7 +116,8 @@ func New(d Deps) *Worker {
 
 // Handlers are the stages, for queue.Server.
 func (w *Worker) Handlers() queue.Handlers {
-	return queue.Handlers{Prepare: w.Prepare, Scan: w.Scan, Part: w.Part, Finish: w.Finish, FinishGaveUp: w.FinishGaveUp}
+	return queue.Handlers{Prepare: w.Prepare, Scan: w.Scan, Part: w.Part, Finish: w.Finish, FinishGaveUp: w.FinishGaveUp,
+		Callback: w.Callback}
 }
 
 // Errors are sorted by the dependency that gave them. One that is down, or not ready, is not yet possible: the task

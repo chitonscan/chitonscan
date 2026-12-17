@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
+	"github.com/chitonscan/chitonscan/internal/notify"
 	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
@@ -37,6 +39,8 @@ type fake struct {
 	passwords map[string]string
 	tasks     []string // kind:scan
 	rows      map[string]records.Completion
+	scans     map[string]*records.Scan   // the rows as Get gives them
+	payloads  map[string]json.RawMessage // kind:scan
 	running   map[string]bool
 	received  time.Time
 	objects   map[string][]byte
@@ -45,7 +49,8 @@ type fake struct {
 
 func newFake() *fake {
 	return &fake{fail: map[string]error{}, jobs: map[string]*queue.Job{}, parts: map[string]map[string]queue.PartResult{},
-		passwords: map[string]string{}, rows: map[string]records.Completion{}, running: map[string]bool{},
+		passwords: map[string]string{}, rows: map[string]records.Completion{}, scans: map[string]*records.Scan{},
+		payloads: map[string]json.RawMessage{}, running: map[string]bool{},
 		received: time.Now().Add(-time.Minute), objects: map[string][]byte{}}
 }
 
@@ -109,6 +114,9 @@ func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) erro
 	if ch.From != queue.PhaseActive || ch.To != queue.PhaseActive || j.Phase != ch.From {
 		return queue.ErrPhase
 	}
+	if ch.SHA256 != "" {
+		j.SHA256, j.SHA1, j.MD5, j.Size = ch.SHA256, ch.SHA1, ch.MD5, ch.Size
+	}
 	s := ch.Set
 	if s.Stage != "" {
 		j.Stage = s.Stage
@@ -139,6 +147,7 @@ func (f *fake) Enqueue(_ context.Context, t queue.Task) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tasks = append(f.tasks, t.Kind+":"+t.ScanID)
+	f.payloads[t.Kind+":"+t.ScanID] = t.Payload
 	return nil
 }
 
@@ -258,13 +267,16 @@ func (f *fake) Complete(_ context.Context, id string) error {
 
 // Store.
 
-func (f *fake) Put(_ context.Context, key string, r io.Reader, _ int64) (store.Hashes, error) {
+func (f *fake) Put(_ context.Context, key string, r io.Reader, max int64) (store.Hashes, error) {
 	if err := f.failure("Put"); err != nil {
 		return store.Hashes{}, err
 	}
-	b, err := io.ReadAll(r)
+	b, err := io.ReadAll(io.LimitReader(r, max+1))
 	if err != nil {
 		return store.Hashes{}, err
+	}
+	if int64(len(b)) > max {
+		return store.Hashes{}, store.ErrTooLarge
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -333,7 +345,87 @@ func (r recordsOf) Complete(_ context.Context, id string, c records.Completion) 
 	}
 	r.rows[id] = c
 	r.calls = append(r.calls, "RecordsComplete")
+	state, at := "none", time.Now()
+	if c.CallbackPending {
+		state = "pending"
+	}
+	scan := &records.Scan{ID: id, State: "completed", Outcome: &c.Outcome, Size: c.Size, Caution: c.Caution,
+		CautionReasons: c.CautionReasons, CallbackState: &state, CallbackUntil: c.CallbackUntil, CompletedAt: &at,
+		Findings: c.Findings}
+	for dst, src := range map[**string]string{&scan.Reason: c.Reason, &scan.SHA256: c.SHA256,
+		&scan.Coverage: c.Coverage, &scan.SignatureVersion: c.SignatureVersion} {
+		if src != "" {
+			v := src
+			*dst = &v
+		}
+	}
+	if j := r.jobs[id]; j != nil && j.JobID != "" {
+		scan.CallerJobID = &j.JobID
+	}
+	r.scans[id] = scan
 	return r.received, nil
+}
+
+func (r recordsOf) Get(_ context.Context, id string) (*records.Scan, error) {
+	if err := r.failure("Get"); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.scans[id]
+	if s == nil {
+		return nil, records.ErrNotFound
+	}
+	c := *s
+	return &c, nil
+}
+
+func (r recordsOf) SetCallback(_ context.Context, id, state string, _ *time.Time) error {
+	if err := r.failure("SetCallback"); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.scans[id] == nil {
+		return records.ErrNotFound
+	}
+	r.scans[id].CallbackState = &state
+	r.calls = append(r.calls, "SetCallback "+state)
+	return nil
+}
+
+// fetcher serves body for every address, or fails; it keeps what it was asked.
+type fetcher struct {
+	body  []byte
+	err   error // returned before the sink is called
+	urls  []string
+	token []string
+}
+
+func (f *fetcher) Fetch(_ context.Context, rawURL string, token obs.Secret, sink func(io.Reader) error) error {
+	f.urls, f.token = append(f.urls, rawURL), append(f.token, string(token))
+	if f.err != nil {
+		return f.err
+	}
+	return sink(bytes.NewReader(f.body))
+}
+
+// notifier gives its answers in turn, the last for ever, and keeps what it was asked.
+type notifier struct {
+	answers []sent
+	got     []notify.Payload
+}
+
+type sent struct {
+	result notify.Result
+	after  time.Duration
+	err    error
+}
+
+func (n *notifier) Send(_ context.Context, _ string, p notify.Payload) (notify.Result, time.Duration, error) {
+	n.got = append(n.got, p)
+	a := n.answers[min(len(n.got), len(n.answers))-1]
+	return a.result, a.after, a.err
 }
 
 func (r recordsOf) SetRunning(ctx context.Context, id string) error {
@@ -423,6 +515,8 @@ type env struct {
 	p         *fakePipeline
 	inspector *pinger
 	clamd     *pinger
+	fetch     *fetcher
+	notify    *notifier
 	w         *Worker
 }
 
@@ -434,7 +528,8 @@ func newEnv(t *testing.T) *env {
 	sig := NewSignatures(&versioner{v: engine.Version{Engine: "1.5.5", Signature: "daily-1"}})
 	sig.check(t.Context())
 	snap := &config.Snapshot{Settings: config.Defaults()}
-	e.w = New(Deps{Queue: f, Store: f, Records: recordsOf{f}, Pipeline: e.p, Inspector: e.inspector, Engine: e.clamd,
+	e.fetch, e.notify = &fetcher{}, &notifier{answers: []sent{{result: notify.Delivered}}}
+	e.w = New(Deps{Queue: f, Store: f, Records: recordsOf{f}, Fetcher: e.fetch, Notifier: e.notify, Pipeline: e.p, Inspector: e.inspector, Engine: e.clamd,
 		Signatures: sig, Config: func() *config.Snapshot { return snap }})
 	e.w.retryDelay = time.Millisecond
 	f.profile = e.w.profile(t.Context())

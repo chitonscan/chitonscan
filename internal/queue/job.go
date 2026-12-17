@@ -2,7 +2,9 @@ package queue
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -64,7 +66,7 @@ type Job struct {
 	Format      string `redis:"format"`
 	Split       string `redis:"split"`
 	Profile     string `redis:"profile"`
-	Webhook     string `redis:"webhook"`
+	WebhookJSON string `redis:"webhook"`
 	NoCache     bool   `redis:"nocache"`
 	Outcome     string `redis:"outcome"`
 	Reason      string `redis:"reason"`
@@ -74,6 +76,44 @@ type Job struct {
 	WaitUntil   int64  `redis:"waitUntil"`
 	ExpiresAt   int64  `redis:"expiresAt"`
 	JobID       string `redis:"jobId"` // a webhook's jobId, so release can remove its idem: key
+}
+
+// Webhook is what the job record's webhook field holds: where the artefact is and what to fetch it with, where the
+// callback goes, and the token whose key signs it. It is written by ingress and read by the worker, and never logged.
+type Webhook struct {
+	URL         string `json:"url,omitempty"` // empty for a reference, which no scan can be yet
+	Token       string `json:"token,omitempty"`
+	CallbackURL string `json:"callbackUrl"`
+	KeyID       string `json:"keyId"`
+}
+
+// LogValue and String keep the addresses and the credential out of a log, whoever formats the value.
+func (Webhook) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
+func (Webhook) String() string { return "[redacted]" }
+
+// GoString is what %#v prints.
+func (Webhook) GoString() string { return "[redacted]" }
+
+// Encode is the value of the job record's webhook field.
+func (w Webhook) Encode() (string, error) {
+	b, err := json.Marshal(w)
+	if err != nil {
+		return "", fmt.Errorf("queue: webhook record: %w", err)
+	}
+	return string(b), nil
+}
+
+// Webhook decodes the job record's webhook field; nil when the scan is not a webhook.
+func (j *Job) Webhook() (*Webhook, error) {
+	if j.WebhookJSON == "" {
+		return nil, nil
+	}
+	var w Webhook
+	if err := json.Unmarshal([]byte(j.WebhookJSON), &w); err != nil {
+		return nil, fmt.Errorf("queue: the job record's webhook: %w", err)
+	}
+	return &w, nil
 }
 
 // Job reads the job record; nil, nil when there is none.

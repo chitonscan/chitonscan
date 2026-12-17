@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chitonscan.io/schemas/webhook-request.schema.json",
+  "title": "Webhook request",
+  "description": "The body of POST /v1/webhook. A scan by reference (storage and path) is refused until a storage location can exist.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "callbackUrl",
+    "expiresAt"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "artefactUrl"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "artifactUrl"
+            ]
+          },
+          {
+            "required": [
+              "storage"
+            ]
+          },
+          {
+            "required": [
+              "path"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "required": [
+        "artifactUrl"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "artefactUrl"
+            ]
+          },
+          {
+            "required": [
+              "storage"
+            ]
+          },
+          {
+            "required": [
+              "path"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "required": [
+        "storage",
+        "path"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "artefactUrl"
+            ]
+          },
+          {
+            "required": [
+              "artifactUrl"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "properties": {
+    "jobId": {
+      "description": "The caller's id for the job; a repeat within 24 hours starts nothing.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+    },
+    "artefactUrl": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "artifactUrl": {
+      "description": "An alias of artefactUrl.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "callbackUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "token": {
+      "description": "The artefact host's credential: sent to its origin only, as a bearer token.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 8192
+    },
+    "expiresAt": {
+      "description": "How long the artefact may be fetched.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "group": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "archivePassword": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 1024
+    },
+    "storage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

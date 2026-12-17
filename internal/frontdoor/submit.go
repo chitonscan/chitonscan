@@ -41,6 +41,14 @@ type upload struct {
 	boundary string // empty for a stream
 	name     string // the name parameter
 	async    bool
+	webhook  *webhookJob // set for a webhook, which has no body to store
+}
+
+// webhookJob is what a webhook adds to its reservation and its row.
+type webhookJob struct {
+	jobID     string
+	expiresAt time.Time
+	record    string // the job record's webhook field
 }
 
 // parse reads the query parameters and the content type, and refuses what this principal may not ask for.
@@ -56,6 +64,11 @@ func parse(r *http.Request, p identity.Principal) (upload, error) {
 	}
 	if !validName(u.name) {
 		return u, refuseWith(codeSchema, "name is at most 255 characters, none of them a control character")
+	}
+	// A scan by reference needs a storage location, and none can exist yet.
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err == nil && mediaType == "application/json" {
+		return u, refuse(codeStorageNotOffered)
 	}
 	// A session's upload is delivered to a storage location; a token's is not.
 	switch session, storage := p.Kind == identity.KindSession, q.Has("storage"); {
@@ -174,13 +187,23 @@ func (s *Server) reserve(ctx context.Context, p identity.Principal, owner identi
 		via = viaUI
 	}
 	now := time.Now()
-	err = s.Queue.Reserve(ctx, queue.Reservation{
+	res := queue.Reservation{
 		ScanID: id.String(), Owner: ownerID, QueueLimit: settings.AdmissionQueueLimit,
 		OwnerShare: settings.AdmissionOwnerShare,
 		Record: queue.Job{Group: owner.Group, Submitter: submitter, Via: via,
 			QueuedUntil: now.Add(time.Duration(settings.ScanMaxWait)).Unix()},
-	})
+	}
+	if hook := u.webhook; hook != nil {
+		via, res.JobID = viaWebhook, hook.jobID
+		res.Record.Via, res.Record.WebhookJSON, res.Record.ExpiresAt = via, hook.record, hook.expiresAt.Unix()
+	}
+	err = s.Queue.Reserve(ctx, res)
+	var duplicate *queue.DuplicateError
 	switch {
+	case errors.As(err, &duplicate):
+		return nil, &duplicateScan{id: duplicate.ScanID}
+	case errors.Is(err, queue.ErrInProgress):
+		return nil, refuse(codeInProgress)
 	case errors.Is(err, queue.ErrQueueFull):
 		return nil, refuse(codeQueueFull)
 	case errors.Is(err, queue.ErrOwnerShare):
@@ -192,6 +215,9 @@ func (s *Server) reserve(ctx context.Context, p identity.Principal, owner identi
 		ID: id.String(), GroupID: nonEmpty(owner.Group), Via: via, State: "received", UserID: nonEmpty(owner.ID),
 		TokenID: nonEmpty(p.TokenID), Submitter: p.Name, FileName: nonEmpty(u.name), Placement: placementNone,
 		ReceivedAt: now.UTC(),
+	}
+	if u.webhook != nil {
+		row.CallerJobID = nonEmpty(u.webhook.jobID)
 	}
 	return row, nil
 }

@@ -42,7 +42,7 @@ func newEnv(t *testing.T) *env {
 	e.settings.ScanMaxTotalBytes = testMax
 	e.settings.APISyncMax = 1 << 10
 	e.settings.APISyncWait = config.Duration(100 * time.Millisecond)
-	e.s = New(Deps{Auth: e.fake, Queue: e.fake, Records: e.fake, Store: e.fake, UploadsMax: 2,
+	e.s = New(Deps{Auth: e.fake, Queue: e.fake, Records: e.fake, Store: e.fake, Addresses: e.fake, UploadsMax: 2,
 		Config: func() *config.Snapshot { return &config.Snapshot{Settings: e.settings} }})
 	return e
 }
@@ -153,7 +153,7 @@ func schema(t *testing.T, name string) *jsonschema.Schema {
 	t.Helper()
 	c := jsonschema.NewCompiler()
 	c.AssertFormat()
-	for _, f := range []string{"callback", "problem", "scan-result"} {
+	for _, f := range []string{"callback", "problem", "scan-result", "webhook-request"} {
 		b, err := os.ReadFile("../../schemas/" + f + ".schema.json") //nolint:gosec // the repository's own files
 		if err != nil {
 			t.Fatal(err)
@@ -454,7 +454,7 @@ func TestRefusalsLeaveNothing(t *testing.T) {
 		{"long name", stream("alice", "?name="+strings.Repeat("a", 256), small), nil, 400, codeSchema},
 		{"name with a NUL", stream("alice", "?name=a%00b", small), nil, 400, codeSchema},
 		{"storage from a token", stream("alice", "?storage=x", small), nil, 400, codeStorageNotAllowed},
-		{"content type", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "application/json", body: []byte("{}")}, nil, 415, codeUnsupportedMediaType},
+		{"content type", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "application/json", body: []byte("{}")}, nil, 403, codeStorageNotOffered},
 		{"no boundary", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "multipart/form-data", body: small}, nil, 415, codeUnsupportedMediaType},
 		{"group required", stream("alice", "", small), map[string]error{"CanSubmit": identity.ErrGroupRequired}, 400, codeGroupRequired},
 		{"group forbidden", stream("alice", "", small), map[string]error{"CanSubmit": identity.ErrGroupForbidden}, 403, codeGroupForbidden},
@@ -701,7 +701,6 @@ func TestSessions(t *testing.T) {
 func TestUnservedPaths(t *testing.T) {
 	e := newEnv(t)
 	for _, r := range []request{
-		{method: "POST", path: "/v1/webhook", who: "alice"},
 		{method: "GET", path: "/v1/scans", who: "alice"},
 		{method: "POST", path: "/v1/scans/019389a6-6e8f-7c3a-9a35-5f0d2c1b7e44/password", who: "alice"},
 		{method: "GET", path: "/"},

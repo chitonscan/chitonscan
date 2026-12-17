@@ -17,9 +17,12 @@ import (
 	"github.com/chitonscan/chitonscan/internal/crypt"
 	"github.com/chitonscan/chitonscan/internal/db"
 	"github.com/chitonscan/chitonscan/internal/engine"
+	"github.com/chitonscan/chitonscan/internal/fetch"
 	"github.com/chitonscan/chitonscan/internal/frontdoor"
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/inspect"
+	"github.com/chitonscan/chitonscan/internal/netguard"
+	"github.com/chitonscan/chitonscan/internal/notify"
 	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
@@ -47,7 +50,12 @@ func ingressRole(s shared) (role, error) {
 	if err != nil {
 		return role{}, err
 	}
+	guard, err := netguard.New(s.dep)
+	if err != nil {
+		return role{}, err
+	}
 	front := frontdoor.New(frontdoor.Deps{
+		Addresses: guard,
 		Auth: identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: crypt.New(s.dep.Encryption.KeyFile),
 			Role: config.RoleIngress, Config: s.config.Current, Log: s.log}),
 		Queue:      queue.NewClient(s.valkey),
@@ -98,8 +106,15 @@ func workerRole(s shared, configDir string) (role, error) {
 	})
 	pipe := pipeline.New(inspector, eng, hashes, worker.Parts{Store: st}, s.dep.Worker.WalkChecks, settings).
 		WithRAR(s.dep.Archive.RARCommand)
+	guard, err := netguard.New(s.dep)
+	if err != nil {
+		return role{}, err
+	}
+	callbacks := identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: crypt.New(s.dep.Encryption.KeyFile),
+		Role: config.RoleWorker, Config: s.config.Current, Log: s.log})
 	w := worker.New(worker.Deps{
 		Queue: queue.NewClient(s.valkey), Store: st, Records: records.New(s.pool), Pipeline: pipe,
+		Fetcher: fetch.New(guard), Notifier: notify.New(guard, callbacks),
 		Inspector: inspector, Cache: verdicts, Blocklists: lists, Engine: eng, Signatures: signatures,
 		Config: s.config.Current, Log: s.log,
 	})

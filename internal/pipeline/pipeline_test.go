@@ -591,3 +591,31 @@ func TestBlocked(t *testing.T) {
 		t.Error("a listed hash was not blocked")
 	}
 }
+
+// A failed part's detail is the result's when its reason is the scan's, as a rejected part's is.
+func TestResultDetailOfAFailedPart(t *testing.T) {
+	p := pipelineWith(&fakeInspector{}, &fakeEngine{}, &fakeHashes{}, nil)
+	kept := func(r PartResult) queue.PartResult {
+		q, err := r.Queue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	fetchFailed := kept(PartResult{Failed: true, Reason: queue.ReasonFetchFailed, Detail: Detail{Text: "HTTP 404"}})
+	other := kept(PartResult{Failed: true, Reason: queue.ReasonPartFailed, Detail: Detail{Text: "something else"}})
+	for name, c := range map[string]struct {
+		reason string
+		parts  map[string]queue.PartResult
+		want   string
+	}{
+		"the scan's reason":   {queue.ReasonFetchFailed, map[string]queue.PartResult{"prepare": fetchFailed}, "HTTP 404"},
+		"another reason":      {queue.ReasonFetchFailed, map[string]queue.PartResult{"prepare": other}, ""},
+		"a different failure": {queue.ReasonExpired, map[string]queue.PartResult{"prepare": fetchFailed}, ""},
+	} {
+		got, err := p.Result(t.Context(), &queue.Job{Outcome: queue.OutcomeFailed, Reason: c.reason}, c.parts)
+		if err != nil || got.Detail != c.want {
+			t.Errorf("%s: detail %q, %v; want %q", name, got.Detail, err, c.want)
+		}
+	}
+}
