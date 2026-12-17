@@ -1395,3 +1395,18 @@ func TestAdmission(t *testing.T) {
 		t.Errorf("full again: %v", err)
 	}
 }
+
+// A queue that has gone, or has not been made yet, reads zero: the gauge is not left at the value it last had.
+func TestQueueMetricsOfAGoneQueue(t *testing.T) {
+	rdb := testValkey(t)
+	in := asynq.NewInspectorFromRedisClient(rdb)
+	obs.QueueDepth.WithLabelValues("callback").Set(7)
+	obs.QueueOldestAge.WithLabelValues("callback").Set(7)
+	refreshQueueMetrics(in)
+	if v := testutil.ToFloat64(obs.QueueDepth.WithLabelValues("callback")); v != 0 {
+		t.Errorf("queue_depth{callback} = %v with no such queue", v)
+	}
+	if v := testutil.ToFloat64(obs.QueueOldestAge.WithLabelValues("callback")); v != 0 {
+		t.Errorf("queue_oldest_age_seconds{callback} = %v with no such queue", v)
+	}
+}
