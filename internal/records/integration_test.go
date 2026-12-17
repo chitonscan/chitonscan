@@ -608,3 +608,61 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// TestPendingCallbacks: only completed scans whose callback is pending, older than the time given, oldest first; the
+// query reads the partial index.
+func TestPendingCallbacks(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	until := now().Add(time.Hour)
+	pending := func() *Scan {
+		s := admitted(nil, nil, now().Add(-time.Hour))
+		must(t, e.ingress.Insert(ctx, s))
+		must(t, e.ingress.SetResume(ctx, s.ID, "https://hooks.example/x"))
+		must(t, errOf(e.worker.Complete(ctx, s.ID, Completion{Outcome: "clean", CallbackPending: true, CallbackUntil: &until})))
+		return s
+	}
+	first, second := pending(), pending()
+	delivered, fresh := pending(), pending()
+	must(t, e.worker.SetCallback(ctx, delivered.ID, "delivered", nil))
+	none := admitted(nil, nil, now().Add(-time.Hour))
+	must(t, e.ingress.Insert(ctx, none))
+	must(t, errOf(e.worker.Complete(ctx, none.ID, Completion{Outcome: "clean"})))
+	running := admitted(nil, nil, now().Add(-time.Hour))
+	must(t, e.ingress.Insert(ctx, running))
+	e.sql(t, fmt.Sprintf(`UPDATE scans SET completed_at = now() - interval '10 minutes' WHERE id IN ('%s', '%s', '%s')`,
+		second.ID, delivered.ID, none.ID),
+		fmt.Sprintf(`UPDATE scans SET completed_at = now() - interval '20 minutes' WHERE id = '%s'`, first.ID),
+		fmt.Sprintf(`UPDATE scans SET callback_state = 'pending' WHERE id = '%s'`, running.ID))
+
+	got, err := e.worker.PendingCallbacks(ctx, now().Add(-2*time.Minute))
+	must(t, err)
+	if len(got) != 2 || got[0].ID != first.ID || got[1].ID != second.ID || got[0].Findings != nil ||
+		got[0].Resume == nil || *got[0].Resume != "https://hooks.example/x" {
+		t.Errorf("PendingCallbacks: %+v, want the two old pending ones, oldest first", got)
+	}
+	_ = fresh // completed now: too recent
+
+	// The plan reads the partial index, once the planner may not scan the table instead.
+	var plan strings.Builder
+	conn, err := pgx.Connect(ctx, dbtest.ConnString(t, "chitond_worker", e.name))
+	must(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	tx, err := conn.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SET LOCAL enable_seqscan = off")
+	must(t, err)
+	rows, err := tx.Query(ctx, `EXPLAIN SELECT id FROM scans WHERE callback_state = 'pending' AND state = 'completed'
+		AND completed_at < now() ORDER BY completed_at`)
+	must(t, err)
+	for rows.Next() {
+		var line string
+		must(t, rows.Scan(&line))
+		plan.WriteString(line + "\n")
+	}
+	must(t, rows.Err())
+	if !strings.Contains(plan.String(), "scans_callback_pending") {
+		t.Errorf("the plan does not read the partial index:\n%s", plan.String())
+	}
+}

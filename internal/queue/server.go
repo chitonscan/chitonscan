@@ -198,7 +198,11 @@ func (s *Server) run(ctx context.Context, t Task, retried int) error {
 		if retried >= config.MaxAttempts {
 			return errGaveUp
 		}
-		return s.h.Periodic[t.Kind](ctx)
+		run, ok := s.h.Periodic[t.Kind]
+		if !ok {
+			return fmt.Errorf("queue: no handler for the periodic task %s", t.Kind) // counts, and is given up
+		}
+		return run(ctx)
 	}
 
 	// 1. No record.

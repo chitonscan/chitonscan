@@ -40,7 +40,7 @@ func TestUnavailable(t *testing.T) {
 }
 
 func TestNewestMigration(t *testing.T) {
-	if got := newestMigration(); got != 2 {
-		t.Errorf("newest migration %d, want 2", got)
+	if got := newestMigration(); got != 3 {
+		t.Errorf("newest migration %d, want 3", got)
 	}
 }

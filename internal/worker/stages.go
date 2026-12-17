@@ -290,7 +290,7 @@ func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Complet
 		return w.fromQueue(ctx, err)
 	}
 	if job.Via == viaWebhook {
-		if err := w.queueCallback(ctx, job); err != nil {
+		if err := w.queueWebhookCallback(ctx, job); err != nil {
 			return err
 		}
 	}

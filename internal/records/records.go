@@ -183,6 +183,21 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 	return out, nil
 }
 
+// PendingCallbacks is the completed scans whose callback is still pending and that were completed before olderThan,
+// oldest first, without findings. It reads the partial index scans_callback_pending.
+func (s *Store) PendingCallbacks(ctx context.Context, olderThan time.Time) ([]Scan, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+columns+` FROM scans WHERE callback_state = 'pending'
+		AND state = 'completed' AND completed_at < $1 ORDER BY completed_at`, olderThan)
+	if err != nil {
+		return nil, fmt.Errorf("records: pending callbacks: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[Scan])
+	if err != nil {
+		return nil, fmt.Errorf("records: pending callbacks: %w", err)
+	}
+	return out, nil
+}
+
 // Unfinished is the scans that are not completed and were received before olderThan, oldest first, without findings.
 func (s *Store) Unfinished(ctx context.Context, olderThan time.Time) ([]Scan, error) {
 	rows, err := s.pool.Query(ctx, "SELECT "+columns+` FROM scans WHERE state <> 'completed' AND received_at < $1

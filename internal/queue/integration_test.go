@@ -937,7 +937,7 @@ func TestPeriodic(t *testing.T) {
 	at := time.Date(2026, 12, 11, 3, 17, 0, 0, time.UTC)
 	var wg sync.WaitGroup
 	for range 8 { // eight workers at the same minute
-		wg.Go(func() { NewClient(rdb).queuePeriod(ctx, at, quiet()) })
+		wg.Go(func() { NewClient(rdb).queuePeriod(ctx, at, allKinds, quiet()) })
 	}
 	wg.Wait()
 	count := func(kind string) int {
@@ -957,14 +957,14 @@ func TestPeriodic(t *testing.T) {
 	}
 
 	// A late worker, still in the same period, does not run it again.
-	NewClient(rdb).queuePeriod(ctx, at.Add(40*time.Second), quiet())
+	NewClient(rdb).queuePeriod(ctx, at.Add(40*time.Second), allKinds, quiet())
 	time.Sleep(500 * time.Millisecond)
 	if count("lost") != 1 || count("storage") != 1 || count("retention") != 1 {
 		t.Errorf("ran %v", rec.got())
 	}
 
 	// The next minute is a new period; retention is not, until the next day.
-	NewClient(rdb).queuePeriod(ctx, at.Add(time.Minute), quiet())
+	NewClient(rdb).queuePeriod(ctx, at.Add(time.Minute), allKinds, quiet())
 	eventually(t, "the next minute", func() bool { return count("lost") == 2 && count("storage") == 2 })
 	if count("retention") != 1 {
 		t.Errorf("retention ran %d times", count("retention"))
@@ -1133,5 +1133,167 @@ func TestCallbackRetry(t *testing.T) {
 		if info.Retried != 1 {
 			t.Errorf("%s: retried %d", id, info.Retried)
 		}
+	}
+}
+
+// TestTaskQueued: a task to run is queued; none, one completed and one set aside are not, and can be queued again.
+func TestTaskQueued(t *testing.T) {
+	rdb := testValkey(t)
+	ctx := t.Context()
+	release := make(chan struct{})
+	var ranDone atomic.Int32
+	h := Handlers{Callback: func(ctx context.Context, scanID string, _ json.RawMessage) error {
+		switch scanID {
+		case "done":
+			ranDone.Add(1)
+		case "retry":
+			return &RetryError{After: time.Hour, Err: errors.New("cause")}
+		case "busy":
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return nil
+	}}
+	s := NewServer(rdb, h, 1, 2, time.Second, quiet())
+	c := s.c
+	in := asynq.NewInspectorFromRedisClient(rdb)
+	queued := func(id string) bool {
+		t.Helper()
+		ok, err := c.TaskQueued(ctx, KindCallback, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	state := func(id string) asynq.TaskState {
+		info, err := in.GetTaskInfo("callback", id+":callback")
+		if err != nil {
+			return 0
+		}
+		return info.State
+	}
+
+	if queued("none") {
+		t.Error("no task")
+	}
+	// Pending and scheduled, before any server runs.
+	must(t, c.Enqueue(ctx, Task{Kind: KindCallback, ScanID: "pending"}))
+	must(t, c.enqueue(ctx, Task{Kind: KindCallback, ScanID: "later"}, asynq.ProcessIn(time.Hour)))
+	if !queued("pending") || !queued("later") {
+		t.Errorf("pending %v, scheduled %v", queued("pending"), queued("later"))
+	}
+	// Set aside: not queued, and the question leaves it; Enqueue does nothing for its id, and Requeue frees it first.
+	must(t, c.Enqueue(ctx, Task{Kind: KindCallback, ScanID: "aside"}))
+	if err := in.ArchiveTask("callback", "aside:callback"); err != nil {
+		t.Fatal(err)
+	}
+	if queued("aside") || state("aside") != asynq.TaskStateArchived {
+		t.Errorf("a task set aside: queued %v, state %v", queued("aside"), state("aside"))
+	}
+	must(t, c.Enqueue(ctx, Task{Kind: KindCallback, ScanID: "aside"}))
+	if state("aside") != asynq.TaskStateArchived {
+		t.Errorf("Enqueue changed it: %v", state("aside"))
+	}
+	must(t, c.Requeue(ctx, Task{Kind: KindCallback, ScanID: "aside"}))
+	if state("aside") != asynq.TaskStatePending || !queued("aside") {
+		t.Errorf("Requeue: %v", state("aside"))
+	}
+	// One still to run is left as it is.
+	must(t, c.Requeue(ctx, Task{Kind: KindCallback, ScanID: "later"}))
+	if state("later") != asynq.TaskStateScheduled {
+		t.Errorf("Requeue of a scheduled task: %v", state("later"))
+	}
+	must(t, in.DeleteTask("callback", "aside:callback"))
+	must(t, in.DeleteTask("callback", "pending:callback"))
+
+	// Running, retrying and completed, with a server.
+	must(t, c.Enqueue(ctx, Task{Kind: KindCallback, ScanID: "busy"}))
+	must(t, c.Enqueue(ctx, Task{Kind: KindCallback, ScanID: "retry"}))
+	must(t, c.enqueue(ctx, Task{Kind: KindCallback, ScanID: "done"}, asynq.Retention(time.Hour)))
+	runServer(t, s)
+	eventually(t, "the three states", func() bool {
+		return state("busy") == asynq.TaskStateActive && state("retry") == asynq.TaskStateRetry &&
+			state("done") == asynq.TaskStateCompleted
+	})
+	if !queued("busy") || !queued("retry") {
+		t.Errorf("running %v, retrying %v", queued("busy"), queued("retry"))
+	}
+	if queued("done") {
+		t.Error("a completed task")
+	}
+	must(t, c.Requeue(ctx, Task{Kind: KindCallback, ScanID: "done"}))
+	eventually(t, "the completed task queued again and run again", func() bool { return ranDone.Load() == 2 })
+	close(release)
+
+	if _, err := c.TaskQueued(ctx, "nonsense", "x"); err == nil {
+		t.Error("an unknown kind")
+	}
+}
+
+// TestAdmitted: Admitted lists what Reserve added, with when; Unadmit removes a scan from both sets, leaving the rest.
+func TestAdmitted(t *testing.T) {
+	rdb := testValkey(t)
+	ctx := t.Context()
+	c := NewClient(rdb)
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	for i, id := range []string{"a", "b", "c"} {
+		c.now = func() time.Time { return at.Add(time.Duration(i) * time.Minute) }
+		must(t, c.Reserve(ctx, Reservation{ScanID: id, Owner: "g-1", QueueLimit: 10, OwnerShare: 100}))
+	}
+	got, err := c.Admitted(ctx)
+	must(t, err)
+	if len(got) != 3 || got[0].ScanID != "a" || !got[0].At.Equal(at) || got[2].ScanID != "c" || !got[2].At.Equal(at.Add(2*time.Minute)) {
+		t.Errorf("Admitted %+v", got)
+	}
+	must(t, c.Unadmit(ctx, "b", "g-1"))
+	must(t, c.Unadmit(ctx, "b", "g-1"))
+	must(t, c.Unadmit(ctx, "c", ""))
+	all, _ := rdb.ZRange(ctx, admAllKey, 0, -1).Result()
+	owner, _ := rdb.ZRange(ctx, admOwnerKey("g-1"), 0, -1).Result()
+	if !slices.Equal(all, []string{"a"}) || !slices.Equal(owner, []string{"a", "c"}) {
+		t.Errorf("adm:all %v, adm:owner %v", all, owner)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// allKinds is every periodic kind.
+var allKinds = []string{KindLost, KindRetention, KindStorage}
+
+// TestPeriodicKinds: only the kinds given are queued, so none for which there is no handler; a task of a kind with
+// none is an error, and counts towards giving up.
+func TestPeriodicKinds(t *testing.T) {
+	rdb := testValkey(t)
+	ctx := t.Context()
+	at := time.Date(2026, 12, 11, 3, 17, 0, 0, time.UTC)
+	NewClient(rdb).queuePeriod(ctx, at, []string{KindLost, KindRetention}, quiet())
+	for id, want := range map[string]bool{"lost:2026-12-11T03:17Z": true, "retention:2026-12-11": true,
+		"storage:2026-12-11T03:17Z": false} {
+		if got := queued(t, rdb, "maintenance", id); got != want {
+			t.Errorf("%s queued: %v, want %v", id, got, want)
+		}
+	}
+	NewClient(rdb).queuePeriod(ctx, at.Add(24*time.Hour), []string{KindLost}, quiet())
+	if queued(t, rdb, "maintenance", "retention:2026-12-12") {
+		t.Error("retention is queued with no handler for it")
+	}
+	NewClient(rdb).queuePeriod(ctx, at.Add(time.Minute), []string{KindStorage}, quiet())
+	if queued(t, rdb, "maintenance", "lost:2026-12-11T03:18Z") || !queued(t, rdb, "maintenance", "storage:2026-12-11T03:18Z") {
+		t.Error("only the kinds given")
+	}
+
+	s := NewServer(rdb, Handlers{Periodic: map[string]func(context.Context) error{}}, 1, 1, time.Second, quiet())
+	if err := s.run(ctx, Task{Kind: KindStorage, Period: "x"}, 0); err == nil || errors.Is(err, errGaveUp) {
+		t.Errorf("a periodic task with no handler: %v", err)
+	}
+	if err := s.run(ctx, Task{Kind: KindStorage, Period: "x"}, config.MaxAttempts); !errors.Is(err, errGaveUp) {
+		t.Errorf("given up: %v", err)
 	}
 }

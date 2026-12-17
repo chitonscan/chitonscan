@@ -47,6 +47,13 @@ type Queue interface {
 	Finished(ctx context.Context, scanID string) error
 	Complete(ctx context.Context, scanID string) error
 	SetNoCache(ctx context.Context, scanID string) error
+	// For the lost-scan check.
+	Job(ctx context.Context, scanID string) (*queue.Job, error)
+	Release(ctx context.Context, scanID string) error
+	TaskQueued(ctx context.Context, kind, scanID string) (bool, error)
+	Requeue(ctx context.Context, t queue.Task) error
+	Admitted(ctx context.Context) ([]queue.Admission, error)
+	Unadmit(ctx context.Context, scanID, owner string) error
 }
 
 // Fetcher is fetch: an artefact's body, given to sink. It fails with a *fetch.Error when the artefact cannot be
@@ -75,6 +82,12 @@ type Records interface {
 	Complete(ctx context.Context, scanID string, c records.Completion) (receivedAt time.Time, err error)
 	Get(ctx context.Context, scanID string) (*records.Scan, error)
 	SetCallback(ctx context.Context, scanID, state string, until *time.Time) error
+	// For the lost-scan check and retention.
+	Unfinished(ctx context.Context, olderThan time.Time) ([]records.Scan, error)
+	PendingCallbacks(ctx context.Context, olderThan time.Time) ([]records.Scan, error)
+	Delete(ctx context.Context, scanID string) error
+	SetResume(ctx context.Context, scanID, callbackURL string) error
+	Retain(ctx context.Context, before time.Time) (deleted int, err error)
 }
 
 // Pinger is the inspector, or clamd: whether it answers.
@@ -117,7 +130,9 @@ func New(d Deps) *Worker {
 // Handlers are the stages, for queue.Server.
 func (w *Worker) Handlers() queue.Handlers {
 	return queue.Handlers{Prepare: w.Prepare, Scan: w.Scan, Part: w.Part, Finish: w.Finish, FinishGaveUp: w.FinishGaveUp,
-		Callback: w.Callback}
+		Callback: w.Callback, Periodic: map[string]func(context.Context) error{
+			queue.KindLost: w.Lost, queue.KindRetention: w.Retention,
+		}}
 }
 
 // Errors are sorted by the dependency that gave them. One that is down, or not ready, is not yet possible: the task

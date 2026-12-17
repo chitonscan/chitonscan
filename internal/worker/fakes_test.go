@@ -2,12 +2,14 @@ package worker
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,17 +36,19 @@ type fake struct {
 	fail  map[string]error // by method name
 	calls []string         // the calls that changed something, in order
 
-	jobs      map[string]*queue.Job
-	parts     map[string]map[string]queue.PartResult
-	passwords map[string]string
-	tasks     []string // kind:scan
-	rows      map[string]records.Completion
-	scans     map[string]*records.Scan   // the rows as Get gives them
-	payloads  map[string]json.RawMessage // kind:scan
-	running   map[string]bool
-	received  time.Time
-	objects   map[string][]byte
-	profile   string // the profile that active scans were taken under
+	jobs       map[string]*queue.Job
+	parts      map[string]map[string]queue.PartResult
+	passwords  map[string]string
+	tasks      []string // kind:scan
+	rows       map[string]records.Completion
+	scans      map[string]*records.Scan   // the rows as Get gives them
+	payloads   map[string]json.RawMessage // kind:scan
+	admitted   []queue.Admission
+	unfinished []records.Scan
+	running    map[string]bool
+	received   time.Time
+	objects    map[string][]byte
+	profile    string // the profile that active scans were taken under
 }
 
 func newFake() *fake {
@@ -362,6 +366,12 @@ func (r recordsOf) Complete(_ context.Context, id string, c records.Completion) 
 	if j := r.jobs[id]; j != nil && j.JobID != "" {
 		scan.CallerJobID = &j.JobID
 	}
+	if j := r.jobs[id]; j != nil && j.Submitter != "" {
+		scan.TokenID = &j.Submitter
+	}
+	if prev := r.scans[id]; prev != nil {
+		scan.Resume, scan.Via, scan.TokenID = prev.Resume, prev.Via, cmp.Or(scan.TokenID, prev.TokenID)
+	}
 	r.scans[id] = scan
 	return r.received, nil
 }
@@ -378,6 +388,132 @@ func (r recordsOf) Get(_ context.Context, id string) (*records.Scan, error) {
 	}
 	c := *s
 	return &c, nil
+}
+
+func (r recordsOf) Unfinished(_ context.Context, olderThan time.Time) ([]records.Scan, error) {
+	if err := r.failure("Unfinished"); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []records.Scan
+	for _, s := range r.unfinished {
+		if s.ReceivedAt.Before(olderThan) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func (r recordsOf) PendingCallbacks(_ context.Context, olderThan time.Time) ([]records.Scan, error) {
+	if err := r.failure("PendingCallbacks"); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []records.Scan
+	for _, s := range r.scans {
+		if s.CallbackState != nil && *s.CallbackState == callbackPending && s.CompletedAt != nil &&
+			s.CompletedAt.Before(olderThan) {
+			out = append(out, *s)
+		}
+	}
+	slices.SortFunc(out, func(a, b records.Scan) int { return a.CompletedAt.Compare(*b.CompletedAt) })
+	return out, nil
+}
+
+func (r recordsOf) Delete(_ context.Context, id string) error {
+	if err := r.failure("Delete"); err != nil {
+		return err
+	}
+	r.record("Delete " + id)
+	return nil
+}
+
+func (r recordsOf) SetResume(_ context.Context, id, address string) error {
+	if err := r.failure("SetResume"); err != nil {
+		return err
+	}
+	r.record("SetResume " + id + " " + address)
+	return nil
+}
+
+func (r recordsOf) Retain(_ context.Context, before time.Time) (int, error) {
+	if err := r.failure("Retain"); err != nil {
+		return 0, err
+	}
+	r.record("Retain " + before.UTC().Format(time.RFC3339))
+	return 3, nil
+}
+
+// Queue, for the lost-scan check.
+
+func (f *fake) Job(_ context.Context, id string) (*queue.Job, error) {
+	if err := f.failure("Job"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j, ok := f.jobs[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *j
+	return &cp, nil
+}
+
+func (f *fake) Release(_ context.Context, id string) error {
+	if err := f.failure("Release"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j, ok := f.jobs[id]
+	switch {
+	case !ok:
+		return queue.ErrNotFound
+	case j.Outcome != "":
+		return queue.ErrAlreadyDecided
+	case j.Phase != queue.PhaseReserved:
+		return queue.ErrPhase
+	}
+	delete(f.jobs, id)
+	f.calls = append(f.calls, "Release "+id)
+	return nil
+}
+
+func (f *fake) TaskQueued(_ context.Context, kind, id string) (bool, error) {
+	if err := f.failure("TaskQueued"); err != nil {
+		return false, err
+	}
+	return f.queued(kind, id), nil
+}
+
+func (f *fake) Requeue(ctx context.Context, t queue.Task) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, "Requeue "+t.Kind+":"+t.ScanID)
+	f.mu.Unlock()
+	return f.Enqueue(ctx, t)
+}
+
+func (f *fake) Admitted(context.Context) ([]queue.Admission, error) {
+	if err := f.failure("Admitted"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.admitted), nil
+}
+
+func (f *fake) Unadmit(_ context.Context, id, owner string) error {
+	if err := f.failure("Unadmit"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.admitted = slices.DeleteFunc(f.admitted, func(a queue.Admission) bool { return a.ScanID == id })
+	f.calls = append(f.calls, "Unadmit "+id+" "+owner)
+	return nil
 }
 
 func (r recordsOf) SetCallback(_ context.Context, id, state string, _ *time.Time) error {

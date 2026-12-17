@@ -105,9 +105,8 @@ type callbackFinding struct {
 	Location  []string `json:"location"`
 }
 
-// queueCallback queues the callback of a webhook scan whose row is completed, with the body its row gives, so that a
-// repeated finish sends the same one. A callback already delivered or failed is not queued again.
-func (w *Worker) queueCallback(ctx context.Context, job *queue.Job) error {
+// queueWebhookCallback queues the callback of a webhook scan that finish has completed, to the job record's address.
+func (w *Worker) queueWebhookCallback(ctx context.Context, job *queue.Job) error {
 	hook, err := job.Webhook()
 	switch {
 	case err != nil:
@@ -115,12 +114,30 @@ func (w *Worker) queueCallback(ctx context.Context, job *queue.Job) error {
 	case hook == nil:
 		return fmt.Errorf("worker: scan %s has no callback address", job.ID)
 	}
-	row, err := w.Records.Get(ctx, job.ID)
+	return w.queueCallback(ctx, job.ID, hook.CallbackURL, false)
+}
+
+// queueCallback queues the callback of a scan whose row is completed: every callback, from finish, from a lost scan
+// and from a lost callback, is built here from the row, so each sends the same body under the same webhook-id. The
+// address is the one given, or the row's resume when none is; the key is the row's token. A callback already delivered
+// or failed is not queued again. again is for a callback whose task has gone: Requeue frees its id first.
+func (w *Worker) queueCallback(ctx context.Context, scanID, address string, again bool) error {
+	row, err := w.Records.Get(ctx, scanID)
 	if err != nil {
 		return w.fromDB(ctx, err)
 	}
 	if row.CallbackState == nil || *row.CallbackState != callbackPending || row.Outcome == nil || row.CompletedAt == nil {
 		return nil
+	}
+	if address == "" && row.Resume != nil {
+		address = *row.Resume
+	}
+	if address == "" {
+		return fmt.Errorf("worker: scan %s has no callback address", scanID)
+	}
+	tokenID := ""
+	if row.TokenID != nil {
+		tokenID = *row.TokenID
 	}
 	body := callbackBody{
 		ScanID: row.ID, JobID: row.CallerJobID, Outcome: *row.Outcome, Reason: row.Reason,
@@ -137,11 +154,15 @@ func (w *Worker) queueCallback(ctx context.Context, job *queue.Job) error {
 	if err != nil {
 		return fmt.Errorf("worker: the callback body: %w", err)
 	}
-	payload, err := json.Marshal(notify.Payload{URL: hook.CallbackURL, TokenID: hook.KeyID, Body: b})
+	payload, err := json.Marshal(notify.Payload{URL: address, TokenID: tokenID, Body: b})
 	if err != nil {
 		return fmt.Errorf("worker: the callback task: %w", err)
 	}
-	return w.enqueue(ctx, queue.Task{Kind: queue.KindCallback, ScanID: job.ID, Payload: payload})
+	task := queue.Task{Kind: queue.KindCallback, ScanID: scanID, Payload: payload}
+	if again { // the callback's task is completed or set aside: its id is freed first
+		return w.fromQueue(ctx, w.Queue.Requeue(ctx, task))
+	}
+	return w.enqueue(ctx, task)
 }
 
 // Callback makes one attempt at a scan's callback, and settles it in the scan's row once it is delivered, refused or
