@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,6 +11,28 @@ import (
 	"github.com/chitonscan/chitonscan/internal/audit"
 	"github.com/chitonscan/chitonscan/internal/token"
 )
+
+// CallbackSecret returns the secret the token's callbacks are signed with, or that the token is revoked. An expired
+// token still signs; a token that no longer exists counts as revoked. The worker runs it.
+func (s *Service) CallbackSecret(ctx context.Context, tokenID string) (secret string, revoked bool, err error) {
+	var enc []byte
+	var revokedAt *time.Time
+	err = s.pool.QueryRow(ctx, `SELECT callback_secret, revoked_at FROM api_tokens WHERE id = $1`, tokenID).
+		Scan(&enc, &revokedAt)
+	switch {
+	case pgNoRows(err):
+		return "", true, nil
+	case err != nil:
+		return "", false, unavailable(err)
+	case revokedAt != nil:
+		return "", true, nil
+	}
+	plain, err := s.crypt.Decrypt(enc)
+	if err != nil {
+		return "", false, fmt.Errorf("identity: the callback secret of a token: %w", err)
+	}
+	return string(plain), false, nil
+}
 
 // CreatePersonalToken makes a personal token for the user, with its callback signing secret, and records
 // token.create in the same transaction. It returns both values, which are shown once. The expiry must be in the

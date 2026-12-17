@@ -1103,3 +1103,35 @@ func TestSetNoCache(t *testing.T) {
 		t.Errorf("a decided scan: %v", err)
 	}
 }
+
+// A callback that asks to be tried again is scheduled for when it says, and the wait never passes Until.
+func TestCallbackRetry(t *testing.T) {
+	rdb := testValkey(t)
+	h := Handlers{Callback: func(_ context.Context, scanID string, _ json.RawMessage) error {
+		r := &RetryError{After: 3 * time.Hour, Err: errors.New("cause")}
+		if scanID == "until" {
+			r.Until = time.Now().Add(20 * time.Minute)
+		}
+		return r
+	}}
+	s := NewServer(rdb, h, 1, 2, time.Second, quiet())
+	runServer(t, s)
+	in := asynq.NewInspectorFromRedisClient(rdb)
+	for id, want := range map[string]time.Duration{"after": 3 * time.Hour, "until": 20 * time.Minute} {
+		if err := s.c.Enqueue(t.Context(), Task{Kind: KindCallback, ScanID: id}); err != nil {
+			t.Fatal(err)
+		}
+		var info *asynq.TaskInfo
+		eventually(t, "the retry of "+id, func() bool {
+			var err error
+			info, err = in.GetTaskInfo("callback", id+":callback")
+			return err == nil && info.State == asynq.TaskStateRetry
+		})
+		if d := time.Until(info.NextProcessAt); d > want || d < want-time.Minute {
+			t.Errorf("%s: next in %v, want %v", id, d, want)
+		}
+		if info.Retried != 1 {
+			t.Errorf("%s: retried %d", id, info.Retried)
+		}
+	}
+}

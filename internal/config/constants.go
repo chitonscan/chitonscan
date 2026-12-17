@@ -35,6 +35,8 @@ const (
 	FetchTimeout  = 30 * time.Second
 	// FetchIdleTimeout is how long a download may wait for more of the body before the attempt has failed.
 	FetchIdleTimeout = 5 * time.Minute
+	// CallbackTimeout is how long one callback attempt may take.
+	CallbackTimeout = 30 * time.Second
 	// Listen is the API or UI listener.
 	Listen = ":8080"
 	// InspectTimeout is how long an inspector call making no progress may take.
