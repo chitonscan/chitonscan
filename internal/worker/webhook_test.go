@@ -35,7 +35,7 @@ func (f *fake) webhook(id string) *queue.Job {
 		CallbackURL: callbackURL, KeyID: "token-1"}.Encode()
 	j := &queue.Job{ID: id, Phase: queue.PhaseActive, Stage: queue.StagePrepare, Task: queue.KindPrepare, Via: "webhook",
 		Profile: f.profile, QueuedUntil: time.Now().Add(time.Hour).Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		WebhookJSON: hook, JobID: "build-1"}
+		WebhookJSON: hook, JobID: "build-1", Submitter: "token-1"}
 	f.jobs[id] = j
 	cp := *j
 	return &cp
@@ -239,8 +239,8 @@ func TestFinishQueuesTheCallback(t *testing.T) {
 	if got := strings.Join(e.f.calls, ","); got != "RecordsComplete,Finished,DeleteScan,Complete,Finished,DeleteScan,Complete" {
 		t.Errorf("order: %s", got)
 	}
-	if !e.f.queued(queue.KindCallback, "s") {
-		t.Fatal("the callback is not queued")
+	if !e.f.queued(queue.KindCallback, "s") || len(e.f.called("Requeue")) != 0 {
+		t.Fatal("the callback is not queued, or queued as one that had gone")
 	}
 	var p notify.Payload
 	if err := json.Unmarshal(e.f.payloads["callback:s"], &p); err != nil {

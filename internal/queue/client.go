@@ -21,12 +21,14 @@ import (
 type Client struct {
 	rdb *redis.Client
 	aq  *asynq.Client
+	in  *asynq.Inspector
 	now func() time.Time
 }
 
 // NewClient uses rdb, the shared client from NewValkey, for its own calls and for asynq's.
 func NewClient(rdb *redis.Client) *Client {
-	return &Client{rdb: rdb, aq: asynq.NewClientFromRedisClient(rdb), now: time.Now}
+	return &Client{rdb: rdb, aq: asynq.NewClientFromRedisClient(rdb), in: asynq.NewInspectorFromRedisClient(rdb),
+		now: time.Now}
 }
 
 // Reservation is what reserve needs to admit a scan.

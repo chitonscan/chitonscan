@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -150,6 +152,10 @@ func workerRole(s shared, configDir string) (role, error) {
 	return role{
 		parts: []part{
 			tasks.Run,
+			func(ctx context.Context) error {
+				queue.RunPeriodic(ctx, queue.NewClient(s.valkey), slices.Collect(maps.Keys(w.Handlers().Periodic)), time.Now, s.log)
+				return nil
+			},
 			func(ctx context.Context) error { reads.first(ctx); return nil },
 			lists.Run,
 			func(ctx context.Context) error {
