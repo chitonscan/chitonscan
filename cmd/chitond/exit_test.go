@@ -10,6 +10,7 @@ package main_test
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -44,11 +45,12 @@ const (
 
 // stack is the compose project.
 type stack struct {
-	dir string // EXIT_DIR
+	dir     string // EXIT_DIR
+	project string // the compose project, chitonscan-exit when empty
 }
 
 func (s stack) command(ctx context.Context, args ...string) *exec.Cmd {
-	all := append([]string{"compose", "-p", "chitonscan-exit", "-f", "../../deploy/compose/compose.yaml",
+	all := append([]string{"compose", "-p", cmp.Or(s.project, "chitonscan-exit"), "-f", "../../deploy/compose/compose.yaml",
 		"--profile", "exit", "--profile", "exit-commands"}, args...)
 	cmd := exec.CommandContext(ctx, "docker", all...) //nolint:gosec // the test's own arguments
 	cmd.Env = append(os.Environ(), "EXIT_DIR="+s.dir)
@@ -90,6 +92,13 @@ func (s stack) stop(t *testing.T, service string) int {
 // exitFiles writes the files the containers read, and returns the encryption key's and the certificate's paths.
 func exitFiles(t *testing.T, dir string) (keyFile, certFile string, client *http.Client) {
 	t.Helper()
+	return exitFilesWith(t, dir, m2Settings, "net: {cluster_ranges: [10.42.0.0/16]}\n")
+}
+
+// exitFilesWith is exitFiles with the settings config apply is given, and the net section of the ingress and the
+// worker.
+func exitFilesWith(t *testing.T, dir, settings, netYAML string) (keyFile, certFile string, client *http.Client) {
+	t.Helper()
 	certFile, _, roots := certificate(t, dir)
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
@@ -99,7 +108,7 @@ func exitFiles(t *testing.T, dir string) (keyFile, certFile string, client *http
 		"valkey":         "valkey",
 		"s3":             `{"accessKey":"chitonscan","secretKey":"chitonscan-test-secret"}`,
 		"admin-password": "not used: the test resets it",
-		"apply.yaml":     m2Settings,
+		"apply.yaml":     settings,
 	}
 	for _, role := range []string{"migrate", "ingress", "worker", "web"} {
 		files[role+".url"] = "postgres://chitond_" + role + ":" + role + "@postgres:5432/chitonscan?sslmode=disable\n"
@@ -109,8 +118,7 @@ func exitFiles(t *testing.T, dir string) (keyFile, certFile string, client *http
 s3: {url: "http://seaweedfs:8333/work", credentials_file: /etc/chitond/s3}
 tls: {cert_file: /etc/chitond/tls.crt, key_file: /etc/chitond/tls.key}
 web: {public_url: "` + apiURL + `"}
-net: {cluster_ranges: [10.42.0.0/16]}
-admin: {password_file: /etc/chitond/admin-password}
+` + netYAML + `admin: {password_file: /etc/chitond/admin-password}
 `
 		}
 		files[role+".yaml"] = yaml
