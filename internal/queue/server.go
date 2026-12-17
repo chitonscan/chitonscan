@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"strconv"
 	"sync"
@@ -38,6 +39,24 @@ type Handlers struct {
 // ErrNotYet is returned by a handler that cannot go on yet: a dependency it needs is down, or the worker is stopping.
 // The task goes back to be taken again after config.RetryDelay, without using a retry.
 var ErrNotYet = errors.New("queue: not yet possible")
+
+// RetryError is returned by the callback handler to have its task tried again. The wait backs off exponentially from
+// 1 s to an hour, with full jitter; it is at least After, and never passes Until when that is set.
+type RetryError struct {
+	After time.Duration
+	Until time.Time
+	Err   error
+}
+
+func (e *RetryError) Error() string { return fmt.Sprintf("queue: to be retried: %v", e.Err) }
+
+func (e *RetryError) Unwrap() error { return e.Err }
+
+// The callback backoff: the first wait is up to retryFirst, doubling to retryMost.
+const (
+	retryFirst = time.Second
+	retryMost  = time.Hour
+)
 
 // errGaveUp marks a task given up at config.MaxAttempts; the server archives it ("set aside").
 var errGaveUp = errors.New("queue: given up")
@@ -88,14 +107,9 @@ func (s *Server) Run(ctx context.Context) error {
 			TaskCheckInterval: config.TaskCheck,
 			ShutdownTimeout:   s.grace,
 			IsFailure:         func(err error) bool { return !errors.Is(err, ErrNotYet) },
-			RetryDelayFunc: func(n int, err error, t *asynq.Task) time.Duration {
-				if errors.Is(err, ErrNotYet) {
-					return s.retryDelay
-				}
-				return asynq.DefaultRetryDelayFunc(n, err, t)
-			},
-			Logger:   asynqLogger{s.log},
-			LogLevel: asynq.WarnLevel,
+			RetryDelayFunc:    s.delay,
+			Logger:            asynqLogger{s.log},
+			LogLevel:          asynq.WarnLevel,
 		}
 	}
 	scanning := asynq.NewServerFromRedisClient(s.c.rdb, cfg(s.slots, scanningQueues))
@@ -117,6 +131,26 @@ func (s *Server) Run(ctx context.Context) error {
 	wg.Go(other.Shutdown)
 	wg.Wait()
 	return nil
+}
+
+// delay is how long a task that returned err waits, after retried retries, before it is taken again.
+func (s *Server) delay(retried int, err error, t *asynq.Task) time.Duration {
+	if errors.Is(err, ErrNotYet) {
+		return s.retryDelay
+	}
+	var r *RetryError
+	if !errors.As(err, &r) {
+		return asynq.DefaultRetryDelayFunc(retried, err, t)
+	}
+	most := retryMost
+	if retried < 12 { // 2^12 s is past retryMost, and a far larger count would overflow
+		most = retryFirst << retried
+	}
+	d := max(rand.N(most), r.After) //nolint:gosec // jitter, not a secret
+	if !r.Until.IsZero() {
+		d = max(min(d, time.Until(r.Until)), 0)
+	}
+	return d
 }
 
 // process is every task's way in from asynq.

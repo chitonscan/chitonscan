@@ -1316,3 +1316,38 @@ func TestUnavailable(t *testing.T) {
 		t.Errorf("CanSubmit: %v", err)
 	}
 }
+
+// The worker reads the secret a token's callbacks are signed with: an expired token's still signs, a revoked or
+// deleted one's does not.
+func TestCallbackSecret(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	alice := e.user(t, uniq("alice"))
+	_, whsec, err := e.web.CreatePersonalToken(ctx, alice, "test", e.now().Add(time.Hour))
+	must(t, err)
+	var id string
+	e.one(t, "SELECT id FROM api_tokens", &id)
+	worker := New(Deps{Pool: dbtest.Open(t, "chitond_worker", e.name), Valkey: e.vk, Crypt: e.crypt,
+		Role: config.RoleWorker, Config: func() *config.Snapshot { return e.snap }, Now: e.now})
+
+	check := func(what, wantSecret string, wantRevoked bool) {
+		t.Helper()
+		secret, revoked, err := worker.CallbackSecret(ctx, id)
+		if secret != wantSecret || revoked != wantRevoked || err != nil {
+			t.Errorf("%s: a secret of %d bytes, revoked %v, %v", what, len(secret), revoked, err)
+		}
+	}
+	check("a live token", whsec, false)
+	e.sql(t, "UPDATE api_tokens SET expires_at = now() - interval '1 day'")
+	check("an expired token", whsec, false)
+	e.sql(t, "UPDATE api_tokens SET revoked_at = now()")
+	check("a revoked token", "", true)
+	e.sql(t, "DELETE FROM api_tokens")
+	check("a deleted token", "", true)
+
+	// PostgreSQL out of reach is an error, never an answer about the token.
+	worker.pool.Close()
+	if _, revoked, err := worker.CallbackSecret(ctx, id); !errors.Is(err, ErrUnavailable) || revoked {
+		t.Errorf("no database: revoked %v, %v", revoked, err)
+	}
+}
