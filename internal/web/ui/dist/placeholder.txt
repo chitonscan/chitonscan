@@ -1,0 +1,2 @@
+The single-page application is built into this directory by the image build (4.4). Until then a Go build embeds only this
+file, so the UI routes answer 503 and /ui/api and /auth are not affected.

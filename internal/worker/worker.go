@@ -45,6 +45,8 @@ type Queue interface {
 	PartDone(ctx context.Context, scanID, key string, r queue.PartResult, endOfWalk bool) error
 	PartResults(ctx context.Context, scanID string) (map[string]queue.PartResult, error)
 	Finished(ctx context.Context, scanID string) error
+	Publish(ctx context.Context, userID string, job *queue.Job, e queue.Event)
+	WriteHeartbeat(ctx context.Context, h queue.Heartbeat) error
 	Complete(ctx context.Context, scanID string) error
 	SetNoCache(ctx context.Context, scanID string) error
 	// For the lost-scan check.

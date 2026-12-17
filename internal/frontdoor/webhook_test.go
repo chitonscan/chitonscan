@@ -14,6 +14,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/chitonscan/chitonscan/internal/obs"
+	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
 
@@ -112,38 +113,38 @@ func TestWebhookRefusals(t *testing.T) {
 		code   string
 		schema bool // whether the schema refuses it too
 	}{
-		{"a session", "session", (*env).ok, 403, codePermissionInsufficient, false},
-		{"no credentials", "", (*env).ok, 401, codeMissingCredentials, false},
-		{"not JSON", "alice", raw(`{"callbackUrl":`), 400, codeInvalidJSON, true},
-		{"empty", "alice", raw(``), 400, codeInvalidJSON, true},
-		{"data after", "alice", func(e *env) []byte { return append(e.ok(), []byte(` {}`)...) }, 400, codeInvalidJSON, true},
-		{"an array", "alice", raw(`[]`), 400, codeSchema, true},
-		{"an unknown field", "alice", with(map[string]any{"callback": hookCallback}), 400, codeSchema, true},
-		{"a name in another case", "alice", with(map[string]any{"callbackURL": hookCallback}), 400, codeSchema, true},
-		{"a wrong type", "alice", with(map[string]any{"jobId": 7}), 400, codeSchema, true},
-		{"no callbackUrl", "alice", with(map[string]any{"callbackUrl": nil}), 400, codeSchema, true},
-		{"no expiresAt", "alice", with(map[string]any{"expiresAt": nil}), 400, codeSchema, true},
-		{"no artefact", "alice", with(map[string]any{"artefactUrl": nil}), 400, codeSchema, true},
-		{"both spellings", "alice", with(map[string]any{"artifactUrl": hookArtefact}), 400, codeSchema, true},
-		{"a URL and a storage", "alice", with(map[string]any{"storage": "builds", "path": "x"}), 400, codeSchema, true},
-		{"a storage without a path", "alice", with(map[string]any{"artefactUrl": nil, "storage": "builds"}), 400, codeSchema, true},
-		{"not a time", "alice", with(map[string]any{"expiresAt": "tomorrow"}), 400, codeSchema, true},
-		{"an empty address", "alice", with(map[string]any{"callbackUrl": ""}), 400, codeSchema, true},
-		{"a long artefact address", "alice", with(map[string]any{"artefactUrl": "https://x.example/" + long}), 400, codeSchema, true},
-		{"a long callback address", "alice", with(map[string]any{"callbackUrl": "https://x.example/" + long}), 400, codeSchema, true},
-		{"a long token", "alice", with(map[string]any{"token": strings.Repeat("t", maxToken+1)}), 400, codeSchema, true},
-		{"a long password", "alice", with(map[string]any{"archivePassword": strings.Repeat("p", maxPassword+1)}), 400, codeSchema, true},
-		{"a bad job id", "alice", with(map[string]any{"jobId": "has a space"}), 400, codeSchema, true},
-		{"a long job id", "alice", with(map[string]any{"jobId": strings.Repeat("j", 129)}), 400, codeSchema, true},
-		{"an empty job id", "alice", with(map[string]any{"jobId": ""}), 400, codeSchema, true},
-		{"a reference", "alice", with(map[string]any{"artefactUrl": nil, "storage": "builds", "path": "x"}), 403, codeStorageNotOffered, false},
-		{"a bad artefact address", "alice", with(map[string]any{"artefactUrl": "https://bad.example/x?sig=artefact-secret"}), 400, codeBadAddress, false},
-		{"a bad callback address", "alice", with(map[string]any{"callbackUrl": "http://repo.example/x?sig=callback-secret"}), 400, codeBadAddress, false},
-		{"a host not allowed", "alice", with(map[string]any{"artefactUrl": "https://blocked.example/x"}), 400, codeHostNotAllowed, false},
-		{"a callback host not allowed", "alice", with(map[string]any{"callbackUrl": "https://blocked.example/x"}), 400, codeHostNotAllowed, false},
-		{"already expired", "alice", with(map[string]any{"expiresAt": time.Now().Add(-time.Second).UTC().Format(time.RFC3339)}), 400, codeExpired, false},
-		{"too far ahead", "alice", with(map[string]any{"expiresAt": time.Now().Add(25 * time.Hour).UTC().Format(time.RFC3339)}), 400, codeBadExpiry, false},
-		{"too large", "alice", func(*env) []byte { return append([]byte(`{"jobId":"`), bytes.Repeat([]byte("x"), maxWebhookBody)...) }, 413, codeTooLarge, false},
+		{"a session", "session", (*env).ok, 403, problem.PermissionInsufficient, false},
+		{"no credentials", "", (*env).ok, 401, problem.MissingCredentials, false},
+		{"not JSON", "alice", raw(`{"callbackUrl":`), 400, problem.InvalidJSON, true},
+		{"empty", "alice", raw(``), 400, problem.InvalidJSON, true},
+		{"data after", "alice", func(e *env) []byte { return append(e.ok(), []byte(` {}`)...) }, 400, problem.InvalidJSON, true},
+		{"an array", "alice", raw(`[]`), 400, problem.Schema, true},
+		{"an unknown field", "alice", with(map[string]any{"callback": hookCallback}), 400, problem.Schema, true},
+		{"a name in another case", "alice", with(map[string]any{"callbackURL": hookCallback}), 400, problem.Schema, true},
+		{"a wrong type", "alice", with(map[string]any{"jobId": 7}), 400, problem.Schema, true},
+		{"no callbackUrl", "alice", with(map[string]any{"callbackUrl": nil}), 400, problem.Schema, true},
+		{"no expiresAt", "alice", with(map[string]any{"expiresAt": nil}), 400, problem.Schema, true},
+		{"no artefact", "alice", with(map[string]any{"artefactUrl": nil}), 400, problem.Schema, true},
+		{"both spellings", "alice", with(map[string]any{"artifactUrl": hookArtefact}), 400, problem.Schema, true},
+		{"a URL and a storage", "alice", with(map[string]any{"storage": "builds", "path": "x"}), 400, problem.Schema, true},
+		{"a storage without a path", "alice", with(map[string]any{"artefactUrl": nil, "storage": "builds"}), 400, problem.Schema, true},
+		{"not a time", "alice", with(map[string]any{"expiresAt": "tomorrow"}), 400, problem.Schema, true},
+		{"an empty address", "alice", with(map[string]any{"callbackUrl": ""}), 400, problem.Schema, true},
+		{"a long artefact address", "alice", with(map[string]any{"artefactUrl": "https://x.example/" + long}), 400, problem.Schema, true},
+		{"a long callback address", "alice", with(map[string]any{"callbackUrl": "https://x.example/" + long}), 400, problem.Schema, true},
+		{"a long token", "alice", with(map[string]any{"token": strings.Repeat("t", maxToken+1)}), 400, problem.Schema, true},
+		{"a long password", "alice", with(map[string]any{"archivePassword": strings.Repeat("p", maxPassword+1)}), 400, problem.Schema, true},
+		{"a bad job id", "alice", with(map[string]any{"jobId": "has a space"}), 400, problem.Schema, true},
+		{"a long job id", "alice", with(map[string]any{"jobId": strings.Repeat("j", 129)}), 400, problem.Schema, true},
+		{"an empty job id", "alice", with(map[string]any{"jobId": ""}), 400, problem.Schema, true},
+		{"a reference", "alice", with(map[string]any{"artefactUrl": nil, "storage": "builds", "path": "x"}), 403, problem.StorageNotOffered, false},
+		{"a bad artefact address", "alice", with(map[string]any{"artefactUrl": "https://bad.example/x?sig=artefact-secret"}), 400, problem.BadAddress, false},
+		{"a bad callback address", "alice", with(map[string]any{"callbackUrl": "http://repo.example/x?sig=callback-secret"}), 400, problem.BadAddress, false},
+		{"a host not allowed", "alice", with(map[string]any{"artefactUrl": "https://blocked.example/x"}), 400, problem.HostNotAllowed, false},
+		{"a callback host not allowed", "alice", with(map[string]any{"callbackUrl": "https://blocked.example/x"}), 400, problem.HostNotAllowed, false},
+		{"already expired", "alice", with(map[string]any{"expiresAt": time.Now().Add(-time.Second).UTC().Format(time.RFC3339)}), 400, problem.Expired, false},
+		{"too far ahead", "alice", with(map[string]any{"expiresAt": time.Now().Add(25 * time.Hour).UTC().Format(time.RFC3339)}), 400, problem.BadExpiry, false},
+		{"too large", "alice", func(*env) []byte { return append([]byte(`{"jobId":"`), bytes.Repeat([]byte("x"), maxWebhookBody)...) }, 413, problem.TooLarge, false},
 	} {
 		e := newEnv(t)
 		refused := obs.RequestsRefused.WithLabelValues("webhook", tc.code)
@@ -164,9 +165,9 @@ func TestWebhookRefusals(t *testing.T) {
 		if testutil.ToFloat64(refused) != n+1 {
 			t.Errorf("%s: requests_refused_total{via=webhook, code=%s}", tc.name, tc.code)
 		}
-		if tc.who == "alice" && tc.status <= 413 && tc.code != codeTooLarge {
+		if tc.who == "alice" && tc.status <= 413 && tc.code != problem.TooLarge {
 			// The schema is the contract: what the code calls a schema error it refuses too, and what it takes it takes.
-			if invalid := e.schemaRefuses(t, body); invalid != tc.schema && (tc.code == codeSchema || tc.code == codeInvalidJSON) {
+			if invalid := e.schemaRefuses(t, body); invalid != tc.schema && (tc.code == problem.Schema || tc.code == problem.InvalidJSON) {
 				t.Errorf("%s: the schema refuses it: %v, want %v", tc.name, invalid, tc.schema)
 			}
 		}
@@ -247,7 +248,7 @@ func TestWebhookRepeatedJobID(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := e.hook(t, "alice", e.body(map[string]any{"jobId": "job-2"}))
-	if a.status != http.StatusServiceUnavailable || a.code(t) != codeInProgress || a.header.Get("Retry-After") == "" {
+	if a.status != http.StatusServiceUnavailable || a.code(t) != problem.InProgress || a.header.Get("Retry-After") == "" {
 		t.Errorf("in progress: %d %s", a.status, a.body)
 	}
 	// A released scan's job id is free again.
@@ -268,13 +269,13 @@ func TestWebhookFailures(t *testing.T) {
 		code         string
 		left         [4]int // what is kept
 	}{
-		{"valkey down at admission", "Reserve", unreachable, 503, codeDependencyUnavailable, [4]int{}},
-		{"the queue is full", "Reserve", queue.ErrQueueFull, 503, codeQueueFull, [4]int{}},
-		{"the owner's share is full", "Reserve", queue.ErrOwnerShare, 429, codeOwnerShare, [4]int{}},
-		{"PostgreSQL down", "Insert", unreachable, 503, codeDependencyUnavailable, [4]int{}},
-		{"the password is not stored", "StorePassword", unreachable, 503, codeDependencyUnavailable, [4]int{}},
-		{"the scan is not activated", "SetPhase", unreachable, 503, codeDependencyUnavailable, [4]int{}},
-		{"the authorisation is not read", "CanSubmit", unreachable, 503, codeDependencyUnavailable, [4]int{}},
+		{"valkey down at admission", "Reserve", unreachable, 503, problem.DependencyUnavailable, [4]int{}},
+		{"the queue is full", "Reserve", queue.ErrQueueFull, 503, problem.QueueFull, [4]int{}},
+		{"the owner's share is full", "Reserve", queue.ErrOwnerShare, 429, problem.OwnerShare, [4]int{}},
+		{"PostgreSQL down", "Insert", unreachable, 503, problem.DependencyUnavailable, [4]int{}},
+		{"the password is not stored", "StorePassword", unreachable, 503, problem.DependencyUnavailable, [4]int{}},
+		{"the scan is not activated", "SetPhase", unreachable, 503, problem.DependencyUnavailable, [4]int{}},
+		{"the authorisation is not read", "CanSubmit", unreachable, 503, problem.DependencyUnavailable, [4]int{}},
 	} {
 		e := newEnv(t)
 		e.fail[tc.method] = tc.err
@@ -315,7 +316,7 @@ func TestWebhookNeedsAToken(t *testing.T) {
 		{method: "POST", path: "/v1/webhook", who: "session", cookie: true, contentType: "application/json", body: e.ok()},
 		{method: "POST", path: "/v1/webhook", who: "session", contentType: "application/json", body: e.ok()},
 	} {
-		if a := e.do(t, r); a.status != http.StatusForbidden || a.code(t) != codePermissionInsufficient {
+		if a := e.do(t, r); a.status != http.StatusForbidden || a.code(t) != problem.PermissionInsufficient {
 			t.Errorf("%+v: %d %s", r.cookie, a.status, a.body)
 		}
 	}

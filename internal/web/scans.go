@@ -1,0 +1,189 @@
+package web
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/problem"
+	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/records"
+)
+
+func (s *Server) scanRoutes(handle routeFunc) {
+	handle("GET /ui/api/scans", needSession, s.listScans)
+	handle("GET /ui/api/scans/{id}", needSession, s.getScan)
+	handle("POST /ui/api/scans/{id}/cancel", needSession, s.cancelScan)
+	handle("GET /ui/api/events", needSession, s.streamEvents)
+}
+
+func scanOf(r records.Scan) Scan {
+	return Scan{Id: r.ID, State: ScanState(r.State), Outcome: r.Outcome, Reason: r.Reason, Via: r.Via,
+		Submitter: r.Submitter, GroupId: r.GroupID, FileName: r.FileName, Size: r.Size, Placement: r.Placement,
+		Caution: r.Caution, ReceivedAt: r.ReceivedAt, CompletedAt: r.CompletedAt}
+}
+
+// A cursor is the last row of a page: its time and id.
+func encodeCursor(c records.Cursor) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(c.ReceivedAt.UTC().Format(time.RFC3339Nano) + "|" + c.ID))
+}
+
+func decodeCursor(s string) (*records.Cursor, error) {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return nil, problem.With(problem.Schema, "before is not a cursor")
+	}
+	at, id, ok := strings.Cut(string(b), "|")
+	t, terr := time.Parse(time.RFC3339Nano, at)
+	if _, uerr := uuid.Parse(id); !ok || terr != nil || uerr != nil {
+		return nil, problem.With(problem.Schema, "before is not a cursor")
+	}
+	return &records.Cursor{ReceivedAt: t, ID: id}, nil
+}
+
+// limitOf reads limit, which is 50 when absent and at most max.
+func limitOf(r *http.Request, max int) (int, error) {
+	v := r.URL.Query().Get("limit")
+	if v == "" {
+		return 50, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > max {
+		return 0, problem.With(problem.Schema, "limit is a number from 1 to "+strconv.Itoa(max))
+	}
+	return n, nil
+}
+
+func (s *Server) listScans(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
+	limit, err := limitOf(r, 200)
+	if err != nil {
+		return err
+	}
+	q := records.ListQuery{UserID: p.UserID, Group: r.URL.Query().Get("group"), Outcome: r.URL.Query().Get("outcome"),
+		Limit: limit + 1}
+	if b := r.URL.Query().Get("before"); b != "" {
+		if q.Before, err = decodeCursor(b); err != nil {
+			return err
+		}
+	}
+	if q.GroupIDs, err = s.Identity.ViewableGroups(r.Context(), p); err != nil {
+		return fromIdentity(err)
+	}
+	rows, err := s.Records.List(r.Context(), q)
+	if err != nil {
+		return problem.Down(problem.DepDatabase, err)
+	}
+	out := ScanList{Items: make([]Scan, 0, len(rows))}
+	if len(rows) > limit { // one more than a page: there is a next
+		rows = rows[:limit]
+		last := rows[len(rows)-1]
+		next := encodeCursor(records.Cursor{ReceivedAt: last.ReceivedAt, ID: last.ID})
+		out.Next = &next
+	}
+	for _, row := range rows {
+		out.Items = append(out.Items, scanOf(row))
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// scan reads the scan the path names, and what identity needs to know of it.
+func (s *Server) scan(r *http.Request) (*records.Scan, identity.ScanRef, error) {
+	var ref identity.ScanRef
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		return nil, ref, problem.New(problem.NotFound)
+	}
+	row, err := s.Records.Get(r.Context(), id.String())
+	switch {
+	case errors.Is(err, records.ErrNotFound):
+		return nil, ref, problem.New(problem.NotFound)
+	case err != nil:
+		return nil, ref, problem.Down(problem.DepDatabase, err)
+	}
+	ref.UserID, ref.GroupID = deref(row.UserID), deref(row.GroupID)
+	return row, ref, nil
+}
+
+// visible refuses a scan the principal may not see as one that does not exist.
+func (s *Server) visible(r *http.Request, p identity.Principal, ref identity.ScanRef) error {
+	err := s.Identity.CanView(r.Context(), p, ref)
+	switch {
+	case errors.Is(err, identity.ErrForbidden):
+		return problem.New(problem.NotFound)
+	case err != nil:
+		return problem.Down(problem.DepDatabase, err)
+	}
+	return nil
+}
+
+func (s *Server) getScan(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
+	row, ref, err := s.scan(r)
+	if err != nil {
+		return err
+	}
+	if err := s.visible(r, p, ref); err != nil {
+		return err
+	}
+	events, err := s.Records.Events(r.Context(), row.ID)
+	if err != nil {
+		return problem.Down(problem.DepDatabase, err)
+	}
+	out := ScanDetail{Scan: scanOf(*row), Sha256: row.SHA256, Detail: row.Detail, Mode: row.Mode, Coverage: row.Coverage,
+		DetectedType: row.DetectedType, SignatureVersion: row.SignatureVersion, CautionReasons: &row.CautionReasons,
+		PlacedTo: row.PlacedTo, PlacementReason: row.PlacementReason, HeldUntil: row.HeldUntil,
+		Findings: make([]Finding, 0, len(row.Findings)),
+		Timeline: make([]TimelineEvent, 0, len(events)),
+	}
+	canCancel := row.State != stateCompleted && s.Identity.IsSubmitter(p, ref)
+	out.CanCancel = &canCancel
+	for _, f := range row.Findings {
+		out.Findings = append(out.Findings, Finding{Signature: f.Signature, Kind: f.Kind, Severity: f.Severity,
+			Location: append([]string{}, f.Location...)})
+	}
+	for _, e := range events {
+		te := TimelineEvent{At: e.At, Event: e.Event}
+		var detail map[string]any
+		if json.Unmarshal(e.Detail, &detail) == nil && len(detail) > 0 {
+			te.Detail = &detail
+		}
+		out.Timeline = append(out.Timeline, te)
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// stateCompleted is the state of a row that has its result.
+const stateCompleted = "completed"
+
+// cancelScan is the cancel of /v1, for a scan the user submitted: the same path, queue.Cancel.
+func (s *Server) cancelScan(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
+	row, ref, err := s.scan(r)
+	if err != nil {
+		return err
+	}
+	if !s.Identity.IsSubmitter(p, ref) {
+		if err := s.visible(r, p, ref); err != nil {
+			return err
+		}
+		return problem.New(problem.PermissionInsufficient)
+	}
+	if row.State == stateCompleted {
+		return problem.New(problem.AlreadyCompleted)
+	}
+	switch err := s.Queue.Cancel(r.Context(), row.ID, queue.ReasonCancelled); {
+	case errors.Is(err, queue.ErrAlreadyDecided), errors.Is(err, queue.ErrNotFound):
+		return problem.New(problem.AlreadyCompleted)
+	case err != nil:
+		return problem.Down(problem.DepValkey, err) // the lost-scan check queues finish
+	}
+	w.WriteHeader(http.StatusAccepted)
+	return nil
+}

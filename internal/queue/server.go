@@ -79,7 +79,11 @@ type Server struct {
 	log                 *slog.Logger
 	stopCheck           time.Duration // config.StopCheck; shorter in tests
 	retryDelay          time.Duration // config.RetryDelay; shorter in tests
+	busy                atomic.Int64  // scanning tasks running now
 }
+
+// Busy is how many scanning tasks run now, of the slots.
+func (s *Server) Busy() int { return int(s.busy.Load()) }
 
 // NewServer is the worker's task servers: slots scanning tasks and callbackConcurrency other tasks at once; grace is
 // how long running tasks have to finish once Run is stopping.
@@ -175,7 +179,9 @@ func (s *Server) handle(ctx context.Context, env envelope, retried int) error {
 	}
 	if _, ok := scanningQueues[q]; ok {
 		obs.WorkerSlotsBusy.Inc()
+		s.busy.Add(1)
 		defer obs.WorkerSlotsBusy.Dec()
+		defer s.busy.Add(-1)
 	}
 	err := s.run(ctx, env.Task, retried)
 	if errors.Is(err, errGaveUp) {

@@ -236,7 +236,7 @@ func TestFinishQueuesTheCallback(t *testing.T) {
 		t.Errorf("row %+v", row)
 	}
 	// Queued after the row and before the artefact is deleted, and again by the second run, with the same body.
-	if got := strings.Join(e.f.calls, ","); got != "RecordsComplete,Finished,DeleteScan,Complete,Finished,DeleteScan,Complete" {
+	if got := strings.Join(e.f.calls, ","); got != "RecordsComplete,Finished,Publish,DeleteScan,Complete,Finished,Publish,DeleteScan,Complete" {
 		t.Errorf("order: %s", got)
 	}
 	if !e.f.queued(queue.KindCallback, "s") || len(e.f.called("Requeue")) != 0 {

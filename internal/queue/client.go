@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strconv"
 	"strings"
@@ -23,12 +24,19 @@ type Client struct {
 	aq  *asynq.Client
 	in  *asynq.Inspector
 	now func() time.Time
+	log *slog.Logger
+}
+
+// WithLogger is where Cancel and Publish log what they do not return. It returns c.
+func (c *Client) WithLogger(log *slog.Logger) *Client {
+	c.log = log
+	return c
 }
 
 // NewClient uses rdb, the shared client from NewValkey, for its own calls and for asynq's.
 func NewClient(rdb *redis.Client) *Client {
 	return &Client{rdb: rdb, aq: asynq.NewClientFromRedisClient(rdb), in: asynq.NewInspectorFromRedisClient(rdb),
-		now: time.Now}
+		now: time.Now, log: slog.New(slog.DiscardHandler)}
 }
 
 // Reservation is what reserve needs to admit a scan.
@@ -93,6 +101,26 @@ func (c *Client) Release(ctx context.Context, scanID string) error {
 func (c *Client) Decide(ctx context.Context, scanID, outcome, reason string) error {
 	_, err := run(ctx, c.rdb, decideScript, []string{jobKey(scanID)}, outcome, reason)
 	return err
+}
+
+// Cancel decides the scan Failed with the reason, cancelled for a user's cancel, and queues finish unless the job is
+// still reserved: an upload that ends later queues it. ErrAlreadyDecided, ErrNotFound. The phase is read after the
+// decision, so that an upload ending now is not missed by both. A finish that cannot be queued is logged and not
+// returned: the scan is decided, and the lost-scan check queues it again.
+func (c *Client) Cancel(ctx context.Context, scanID, reason string) error {
+	if err := c.Decide(ctx, scanID, OutcomeFailed, reason); err != nil {
+		return err
+	}
+	job, err := c.Job(ctx, scanID)
+	if err != nil {
+		return err // the lost-scan check queues finish
+	}
+	if job != nil && job.Phase != PhaseReserved {
+		if err := c.Enqueue(ctx, Task{Kind: KindFinish, ScanID: scanID}); err != nil {
+			c.log.Warn("queue: finish not queued after a cancel", "scan", scanID, "error", err)
+		}
+	}
+	return nil
 }
 
 // SetNoCache marks the scan's verdict as one that must not be cached: ErrNotFound. It is safe to repeat, and at any

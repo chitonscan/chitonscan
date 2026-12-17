@@ -531,6 +531,35 @@ func TestRunningInteractive(t *testing.T) {
 	}
 }
 
+// TestEvents: the timeline of one scan, oldest first, with each event's detail, and nothing of another scan's.
+func TestEvents(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	one, other := admitted(nil, nil, now()), admitted(nil, nil, now())
+	must(t, e.ingress.Insert(ctx, one))
+	must(t, e.ingress.Insert(ctx, other))
+	if got, err := e.web.Events(ctx, one.ID); err != nil || len(got) != 0 {
+		t.Fatalf("a scan with no events: %v, %v", got, err)
+	}
+	at := now().Add(-time.Hour)
+	e.sql(t,
+		fmt.Sprintf(`INSERT INTO scan_events (scan_id, at, event, detail) VALUES ('%s', '%s', 'scan.done', '{"n":2}')`,
+			one.ID, at.Add(time.Minute).Format(time.RFC3339Nano)),
+		fmt.Sprintf(`INSERT INTO scan_events (scan_id, at, event) VALUES ('%s', '%s', 'scan.received')`,
+			one.ID, at.Format(time.RFC3339Nano)),
+		fmt.Sprintf(`INSERT INTO scan_events (scan_id, at, event) VALUES ('%s', now(), 'scan.received')`, other.ID),
+	)
+	got, err := e.web.Events(ctx, one.ID)
+	must(t, err)
+	if len(got) != 2 || got[0].Event != "scan.received" || got[1].Event != "scan.done" ||
+		string(got[1].Detail) != `{"n": 2}` {
+		t.Errorf("Events: %+v", got)
+	}
+	if got, err := e.web.Events(ctx, newID()); err != nil || len(got) != 0 {
+		t.Errorf("a scan that does not exist: %v, %v", got, err)
+	}
+}
+
 // TestRetain: only completed scans past the age, in batches, with their findings and events; retired groups last.
 func TestRetain(t *testing.T) {
 	e := newEnv(t)

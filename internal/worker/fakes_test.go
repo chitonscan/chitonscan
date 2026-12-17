@@ -33,8 +33,10 @@ var down = &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 type fake struct {
 	mu sync.Mutex
 
-	fail  map[string]error // by method name
-	calls []string         // the calls that changed something, in order
+	fail   map[string]error // by method name
+	calls  []string         // the calls that changed something, in order
+	events []string         // "user type scan" of each event published
+	beats  []queue.Heartbeat
 
 	jobs       map[string]*queue.Job
 	parts      map[string]map[string]queue.PartResult
@@ -371,6 +373,7 @@ func (r recordsOf) Complete(_ context.Context, id string, c records.Completion) 
 	}
 	if prev := r.scans[id]; prev != nil {
 		scan.Resume, scan.Via, scan.TokenID = prev.Resume, prev.Via, cmp.Or(scan.TokenID, prev.TokenID)
+		scan.UserID = prev.UserID
 	}
 	r.scans[id] = scan
 	return r.received, nil
@@ -677,5 +680,19 @@ func (f *fake) Event(_ context.Context, id, event string, detail any) error {
 		return err
 	}
 	f.record(fmt.Sprintf("Event %s %s %v", id, event, detail))
+	return nil
+}
+
+func (f *fake) Publish(_ context.Context, userID string, _ *queue.Job, e queue.Event) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "Publish")
+	f.events = append(f.events, userID+" "+e.Type+" "+e.ScanID)
+}
+
+func (f *fake) WriteHeartbeat(_ context.Context, h queue.Heartbeat) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.beats = append(f.beats, h)
 	return nil
 }

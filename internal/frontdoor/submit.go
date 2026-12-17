@@ -20,6 +20,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/obs"
+	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
 	"github.com/chitonscan/chitonscan/internal/store"
@@ -60,24 +61,24 @@ func parse(r *http.Request, p identity.Principal) (upload, error) {
 	case "true":
 		u.async = true
 	default:
-		return u, refuseWith(codeSchema, "async is true or false")
+		return u, problem.With(problem.Schema, "async is true or false")
 	}
 	if !validName(u.name) {
-		return u, refuseWith(codeSchema, "name is at most 255 characters, none of them a control character")
+		return u, problem.With(problem.Schema, "name is at most 255 characters, none of them a control character")
 	}
 	// A scan by reference needs a storage location, and none can exist yet.
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && mediaType == "application/json" {
-		return u, refuse(codeStorageNotOffered)
+		return u, problem.New(problem.StorageNotOffered)
 	}
 	// A session's upload is delivered to a storage location; a token's is not.
 	switch session, storage := p.Kind == identity.KindSession, q.Has("storage"); {
 	case session && !storage:
-		return u, refuse(codeStorageRequired)
+		return u, problem.New(problem.StorageRequired)
 	case session:
-		return u, refuse(codeStorageNotOffered) // no location can exist yet
+		return u, problem.New(problem.StorageNotOffered) // no location can exist yet
 	case storage:
-		return u, refuse(codeStorageNotAllowed)
+		return u, problem.New(problem.StorageNotAllowed)
 	}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	switch {
@@ -85,7 +86,7 @@ func parse(r *http.Request, p identity.Principal) (upload, error) {
 		u.boundary = params["boundary"]
 	case err == nil && mediaType == "application/octet-stream":
 	default:
-		return u, refuse(codeUnsupportedMediaType)
+		return u, problem.New(problem.UnsupportedMediaType)
 	}
 	return u, nil
 }
@@ -107,18 +108,18 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, p identity.Princ
 		limit += framing
 	}
 	if r.ContentLength > limit {
-		return refuse(codeTooLarge)
+		return problem.New(problem.TooLarge)
 	}
 	owner, err := s.Auth.CanSubmit(r.Context(), p, r.URL.Query().Get("group"))
 	switch {
 	case errors.Is(err, identity.ErrGroupRequired):
-		return refuse(codeGroupRequired)
+		return problem.New(problem.GroupRequired)
 	case errors.Is(err, identity.ErrGroupForbidden):
-		return refuse(codeGroupForbidden)
+		return problem.New(problem.GroupForbidden)
 	case errors.Is(err, identity.ErrForbidden):
-		return refuse(codePermissionInsufficient)
+		return problem.New(problem.PermissionInsufficient)
 	case err != nil:
-		return down(depDatabase, err)
+		return problem.Down(problem.DepDatabase, err)
 	}
 
 	row, hashes, err := s.receiveOne(w, r, p, owner, u, settings)
@@ -142,7 +143,7 @@ func (s *Server) receiveOne(
 	case s.uploads <- struct{}{}:
 		defer func() { <-s.uploads }()
 	default:
-		return nil, store.Hashes{}, refuse(codeUploads)
+		return nil, store.Hashes{}, problem.New(problem.Uploads)
 	}
 
 	row, err := s.reserve(r.Context(), p, owner, u, settings)
@@ -203,13 +204,13 @@ func (s *Server) reserve(ctx context.Context, p identity.Principal, owner identi
 	case errors.As(err, &duplicate):
 		return nil, &duplicateScan{id: duplicate.ScanID}
 	case errors.Is(err, queue.ErrInProgress):
-		return nil, refuse(codeInProgress)
+		return nil, problem.New(problem.InProgress)
 	case errors.Is(err, queue.ErrQueueFull):
-		return nil, refuse(codeQueueFull)
+		return nil, problem.New(problem.QueueFull)
 	case errors.Is(err, queue.ErrOwnerShare):
-		return nil, refuse(codeOwnerShare)
+		return nil, problem.New(problem.OwnerShare)
 	case err != nil:
-		return nil, down(depValkey, err)
+		return nil, problem.Down(problem.DepValkey, err)
 	}
 	row := &records.Scan{
 		ID: id.String(), GroupID: nonEmpty(owner.Group), Via: via, State: "received", UserID: nonEmpty(owner.ID),
@@ -225,7 +226,7 @@ func (s *Server) reserve(ctx context.Context, p identity.Principal, owner identi
 // insert writes the row of a reserved scan.
 func (s *Server) insert(ctx context.Context, row *records.Scan) error {
 	if err := s.Records.Insert(ctx, row); err != nil {
-		return down(depDatabase, err)
+		return problem.Down(problem.DepDatabase, err)
 	}
 	return nil
 }
@@ -265,9 +266,9 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, row *records.Sc
 	failed := func(err error) error {
 		switch {
 		case errors.Is(body.err, os.ErrDeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
-			return refuse(codeUploadTimeout)
+			return problem.New(problem.UploadTimeout)
 		case body.err != nil || r.Context().Err() != nil:
-			return &problem{code: codeSchema, detail: "the body could not be read to its end", err: err}
+			return &problem.Error{Code: problem.Schema, Detail: "the body could not be read to its end", Err: err}
 		}
 		return err
 	}
@@ -281,8 +282,8 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, row *records.Sc
 			return store.Hashes{}, false, failed(err)
 		}
 		if !validName(part.FileName()) {
-			return store.Hashes{}, false, refuseWith(
-				codeSchema,
+			return store.Hashes{}, false, problem.With(
+				problem.Schema,
 				"the file name is at most 255 characters, with no control character",
 			)
 		}
@@ -300,19 +301,20 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, row *records.Sc
 	hashes, err := s.Store.Put(ctx, "artefacts/"+row.ID+"/original", source, max)
 	switch {
 	case errors.Is(err, store.ErrTooLarge):
-		return store.Hashes{}, true, refuse(codeTooLarge)
+		return store.Hashes{}, true, problem.New(problem.TooLarge)
 	case err != nil && source.err != nil && body.err == nil:
 		// The part ended badly though the body did not: the multipart framing is wrong.
-		return store.Hashes{}, true, failed(&problem{code: codeSchema, detail: "the multipart body is malformed", err: err})
+		return store.Hashes{}, true, failed(&problem.Error{Code: problem.Schema, Detail: "the multipart body is malformed",
+			Err: err})
 	case err != nil:
 		if body.err == nil && ctx.Err() == nil {
-			return store.Hashes{}, true, down(depS3, err)
+			return store.Hashes{}, true, problem.Down(problem.DepS3, err)
 		}
 		return store.Hashes{}, true, failed(err)
 	}
 	if parts != nil {
 		if _, err := parts.NextRawPart(); !errors.Is(err, io.EOF) {
-			return store.Hashes{}, true, failed(refuseWith(codeSchema, "the file part is the last"))
+			return store.Hashes{}, true, failed(problem.With(problem.Schema, "the file part is the last"))
 		}
 	}
 	return hashes, true, nil
@@ -320,7 +322,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, row *records.Sc
 
 // filePart reads a multipart body up to its file, keeping the archive password given before it.
 func (s *Server) filePart(ctx context.Context, parts *multipart.Reader, id string) (*multipart.Part, error) {
-	malformed := refuseWith(codeSchema, "a multipart body is an optional archivePassword part and then a file part")
+	malformed := problem.With(problem.Schema, "a multipart body is an optional archivePassword part and then a file part")
 	// Raw: a part's Content-Transfer-Encoding is not to change the artefact's bytes.
 	part, err := parts.NextRawPart()
 	if err != nil {
@@ -329,11 +331,11 @@ func (s *Server) filePart(ctx context.Context, parts *multipart.Reader, id strin
 	if part.FormName() == "archivePassword" {
 		password, err := io.ReadAll(io.LimitReader(part, maxPassword+1))
 		if err != nil || len(password) > maxPassword {
-			return nil, refuseWith(codeSchema, "archivePassword is at most 1024 bytes")
+			return nil, problem.With(problem.Schema, "archivePassword is at most 1024 bytes")
 		}
 		if len(password) > 0 {
 			if err := s.Queue.StorePassword(ctx, id, string(password)); err != nil {
-				return nil, down(depValkey, err)
+				return nil, problem.Down(problem.DepValkey, err)
 			}
 		}
 		if part, err = parts.NextRawPart(); err != nil {
@@ -409,10 +411,10 @@ func (s *Server) finishSubmit(w http.ResponseWriter, r *http.Request, u upload, 
 	case errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrPhase):
 		// The lost-scan check released it, which it does only after upload_timeout.
 		s.discard(ctx, row.ID)
-		return refuse(codeUploadTimeout)
+		return problem.New(problem.UploadTimeout)
 	default:
 		s.giveUp(ctx, row.ID)
-		return down(depValkey, err)
+		return problem.Down(problem.DepValkey, err)
 	}
 
 	// The scan is stored and active: it goes on whatever happens to its row here.

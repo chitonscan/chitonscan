@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"maps"
+	"net/http"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -30,6 +34,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
 	"github.com/chitonscan/chitonscan/internal/store"
+	"github.com/chitonscan/chitonscan/internal/web"
 	"github.com/chitonscan/chitonscan/internal/worker"
 )
 
@@ -41,6 +46,7 @@ type shared struct {
 	valkey *redis.Client
 	config *config.Reloader
 	server *obs.Server
+	pod    string
 }
 
 // probeTimeout bounds what a readiness probe asks of a dependency.
@@ -72,6 +78,78 @@ func ingressRole(s shared) (role, error) {
 			return front.Run(ctx, config.Listen, s.dep.TLS.CertFile, s.dep.TLS.KeyFile)
 		}},
 		ready: func(context.Context) error { return front.Ready() },
+	}, nil
+}
+
+// runningScans is records, as identity's recheck reads the scans it checks.
+type runningScans struct{ rec *records.Store }
+
+func (r runningScans) RunningInteractive(ctx context.Context) ([]identity.RunningScan, error) {
+	rows, err := r.rec.RunningInteractive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]identity.RunningScan, 0, len(rows))
+	for _, sc := range rows {
+		x := identity.RunningScan{ID: sc.ID}
+		if sc.UserID != nil {
+			x.UserID = *sc.UserID
+		}
+		if sc.GroupID != nil {
+			x.GroupID = *sc.GroupID
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+// statusClient reads the other pods' /status. It trusts the system roots and tls.ca_file, the cluster issuer's CA,
+// and is for nothing else: it does not go through netguard, which always refuses the cluster's ranges.
+func statusClient(caFile string) (*http.Client, error) {
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		roots = x509.NewCertPool()
+	}
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile) //nolint:gosec // the operator's tls.ca_file
+		if err != nil {
+			return nil, err
+		}
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, errors.New("tls.ca_file holds no certificate")
+		}
+	}
+	return &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		MaxIdleConns:    4, IdleConnTimeout: 30 * time.Second,
+	}}, nil
+}
+
+// webRole is the sign-in, the UI API and the single-page application, and web's periodic work.
+func webRole(s shared) (role, error) {
+	rec := records.New(s.pool)
+	qc := queue.NewClient(s.valkey).WithLogger(s.log)
+	keys := crypt.New(s.dep.Encryption.KeyFile)
+	ids := identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: keys, Role: config.RoleWeb,
+		Config: s.config.Current, Log: s.log, Deployment: s.dep, Scans: runningScans{rec}, Canceller: qc})
+	var reads *http.Client
+	if s.dep.Web.IngressStatusURL != "" || s.dep.Web.WorkerStatusURL != "" {
+		var err error
+		if reads, err = statusClient(s.dep.TLS.CAFile); err != nil {
+			return role{}, err
+		}
+	}
+	srv := web.New(web.Deps{Identity: ids, Queue: qc, Records: rec, Pool: s.pool, Valkey: s.valkey, Crypt: keys,
+		Deployment: s.dep, Config: s.config.Current, StatusHTTP: reads, Log: s.log})
+	return role{
+		parts: []part{
+			func(ctx context.Context) error {
+				return srv.Run(ctx, config.Listen, s.dep.TLS.CertFile, s.dep.TLS.KeyFile)
+			},
+			srv.Subscribe,
+			func(ctx context.Context) error { return srv.Work(ctx, s.dep.Admin.PasswordFile, config.OIDCRefresh) },
+		},
+		ready: func(context.Context) error { return srv.Ready() },
 	}, nil
 }
 
@@ -115,7 +193,7 @@ func workerRole(s shared, configDir string) (role, error) {
 	callbacks := identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: crypt.New(s.dep.Encryption.KeyFile),
 		Role: config.RoleWorker, Config: s.config.Current, Log: s.log})
 	w := worker.New(worker.Deps{
-		Queue: queue.NewClient(s.valkey), Store: st, Records: records.New(s.pool), Pipeline: pipe,
+		Queue: queue.NewClient(s.valkey).WithLogger(s.log), Store: st, Records: records.New(s.pool), Pipeline: pipe,
 		Fetcher: fetch.New(guard), Notifier: notify.New(guard, callbacks),
 		Inspector: inspector, Cache: verdicts, Blocklists: lists, Engine: eng, Signatures: signatures,
 		Config: s.config.Current, Log: s.log,
@@ -152,6 +230,9 @@ func workerRole(s shared, configDir string) (role, error) {
 	return role{
 		parts: []part{
 			tasks.Run,
+			func(ctx context.Context) error {
+				return w.Heartbeat(ctx, s.pod, s.dep.Worker.Slots, tasks.Busy, config.Heartbeat)
+			},
 			func(ctx context.Context) error {
 				queue.RunPeriodic(ctx, queue.NewClient(s.valkey), slices.Collect(maps.Keys(w.Handlers().Periodic)), time.Now, s.log)
 				return nil

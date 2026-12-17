@@ -48,9 +48,13 @@ type Deployment struct {
 	TLS struct {
 		CertFile string `json:"cert_file"`
 		KeyFile  string `json:"key_file"`
+		CAFile   string `json:"ca_file"` // optional: the cluster issuer's CA, for web's reads of other pods' /status only
 	} `json:"tls"`
 	Web struct {
-		PublicURL string `json:"public_url"`
+		PublicURL        string   `json:"public_url"`
+		IngressStatusURL string   `json:"ingress_status_url"` // optional
+		WorkerStatusURL  string   `json:"worker_status_url"`  // optional
+		TrustedProxies   []string `json:"trusted_proxies"`    // optional; the proxies in front of web
 	} `json:"web"`
 	Net struct {
 		ClusterRanges   []string `json:"cluster_ranges"`
@@ -88,6 +92,8 @@ type Deployment struct {
 	// Parsed forms, filled by LoadDeployment.
 	S3Target    S3URL          `json:"-"`
 	ClusterNets []netip.Prefix `json:"-"`
+	// TrustedNets is web.trusted_proxies, parsed.
+	TrustedNets []netip.Prefix `json:"-"`
 	DenyNets    []netip.Prefix `json:"-"`
 	AllowNets   []netip.Prefix `json:"-"`
 	AllowHosts  []string       `json:"-"` // the host names in net.allow
@@ -204,6 +210,18 @@ func parseDeployment(b []byte, role Role) (*Deployment, error) {
 	if d.ClusterNets, err = parsePrefixes("net.cluster_ranges", d.Net.ClusterRanges); err != nil {
 		errs = append(errs, err)
 	}
+	if d.TrustedNets, err = parsePrefixes("web.trusted_proxies", d.Web.TrustedProxies); err != nil {
+		errs = append(errs, err)
+	}
+	for key, raw := range map[string]string{"web.ingress_status_url": d.Web.IngressStatusURL,
+		"web.worker_status_url": d.Web.WorkerStatusURL} {
+		if raw == "" {
+			continue
+		}
+		if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			errs = append(errs, fmt.Errorf("%s must be an http or https URL", key))
+		}
+	}
 	if d.DenyNets, err = parsePrefixes("net.deny", d.Net.Deny); err != nil {
 		errs = append(errs, err)
 	}
@@ -257,7 +275,8 @@ func (d *Deployment) checkFiles(role Role) error {
 		}...)
 	}
 	if role == RoleWeb {
-		files = append(files, struct{ key, path string }{"oidc.client_secret_file", d.OIDC.ClientSecretFile})
+		files = append(files, struct{ key, path string }{"oidc.client_secret_file", d.OIDC.ClientSecretFile},
+			struct{ key, path string }{"tls.ca_file", d.TLS.CAFile})
 	}
 	var errs []error
 	for _, f := range files {

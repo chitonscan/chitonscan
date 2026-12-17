@@ -15,6 +15,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/netguard"
 	"github.com/chitonscan/chitonscan/internal/obs"
+	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
 
@@ -53,7 +54,7 @@ func (d *duplicateScan) Error() string { return "frontdoor: a repeated job id" }
 func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
 	// A callback is signed with a token's key, which a session has none of.
 	if p.Kind == identity.KindSession || p.TokenID == "" {
-		return refuse(codePermissionInsufficient)
+		return problem.New(problem.PermissionInsufficient)
 	}
 	req, err := s.readWebhook(w, r)
 	if err != nil {
@@ -67,13 +68,13 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Prin
 	owner, err := s.Auth.CanSubmit(r.Context(), p, deref(req.Group))
 	switch {
 	case errors.Is(err, identity.ErrGroupRequired):
-		return refuse(codeGroupRequired)
+		return problem.New(problem.GroupRequired)
 	case errors.Is(err, identity.ErrGroupForbidden):
-		return refuse(codeGroupForbidden)
+		return problem.New(problem.GroupForbidden)
 	case errors.Is(err, identity.ErrForbidden):
-		return refuse(codePermissionInsufficient)
+		return problem.New(problem.PermissionInsufficient)
 	case err != nil:
-		return down(depDatabase, err)
+		return problem.Down(problem.DepDatabase, err)
 	}
 	record, err := queue.Webhook{URL: artefact, Token: deref(req.Token), CallbackURL: *req.CallbackURL,
 		KeyID: p.TokenID}.Encode()
@@ -100,7 +101,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Prin
 	if password := deref(req.ArchivePassword); password != "" {
 		if err := s.Queue.StorePassword(ctx, row.ID, password); err != nil {
 			s.giveUp(ctx, row.ID)
-			return down(depValkey, err)
+			return problem.Down(problem.DepValkey, err)
 		}
 	}
 	err = s.Queue.SetPhase(ctx, row.ID, queue.PhaseChange{
@@ -111,10 +112,10 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Prin
 	case err == nil || decided:
 	case errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrPhase):
 		s.discard(ctx, row.ID) // released by the lost-scan check meanwhile
-		return down(depValkey, err)
+		return problem.Down(problem.DepValkey, err)
 	default:
 		s.giveUp(ctx, row.ID)
-		return down(depValkey, err)
+		return problem.Down(problem.DepValkey, err)
 	}
 
 	// The scan is active: it goes on whatever happens to its row or its queuing here.
@@ -135,7 +136,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Prin
 func (s *Server) repeated(ctx context.Context, w http.ResponseWriter, id string) error {
 	row, err := s.Records.Get(ctx, id)
 	if err != nil {
-		return down(depDatabase, err)
+		return problem.Down(problem.DepDatabase, err)
 	}
 	s.answer(ctx, w, row, false)
 	return nil
@@ -147,9 +148,9 @@ func (s *Server) readWebhook(w http.ResponseWriter, r *http.Request) (*webhookRe
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
-		return nil, refuse(codeTooLarge)
+		return nil, problem.New(problem.TooLarge)
 	case err != nil:
-		return nil, refuse(codeInvalidJSON)
+		return nil, problem.New(problem.InvalidJSON)
 	}
 	// The names are matched exactly, as the schema does; the decoder alone would match callbackurl.
 	var fields map[string]json.RawMessage
@@ -157,18 +158,18 @@ func (s *Server) readWebhook(w http.ResponseWriter, r *http.Request) (*webhookRe
 	switch err := json.Unmarshal(body, &fields); {
 	case err == nil:
 	case errors.As(err, &kind):
-		return nil, refuseWith(codeSchema, "the body is not a JSON object")
+		return nil, problem.With(problem.Schema, "the body is not a JSON object")
 	default: // not JSON, empty, or data after the value
-		return nil, refuse(codeInvalidJSON)
+		return nil, problem.New(problem.InvalidJSON)
 	}
 	for name := range fields {
 		if !slices.Contains(webhookFields, name) {
-			return nil, refuseWith(codeSchema, "the body is not a webhook request")
+			return nil, problem.With(problem.Schema, "the body is not a webhook request")
 		}
 	}
 	var req webhookRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, refuseWith(codeSchema, "a field has the wrong type")
+		return nil, problem.With(problem.Schema, "a field has the wrong type")
 	}
 	return &req, nil
 }
@@ -180,7 +181,9 @@ var webhookFields = []string{"jobId", "artefactUrl", "artifactUrl", "callbackUrl
 // checkWebhook checks a decoded request as the schema and the system design say, and returns the artefact's address
 // and when the job expires.
 func (s *Server) checkWebhook(req *webhookRequest, settings config.Settings, now time.Time) (string, time.Time, error) {
-	bad := func(detail string) (string, time.Time, error) { return "", time.Time{}, refuseWith(codeSchema, detail) }
+	bad := func(detail string) (string, time.Time, error) {
+		return "", time.Time{}, problem.With(problem.Schema, detail)
+	}
 	if req.CallbackURL == nil || req.ExpiresAt == nil {
 		return bad("callbackUrl and expiresAt are required")
 	}
@@ -218,20 +221,20 @@ func (s *Server) checkWebhook(req *webhookRequest, settings config.Settings, now
 		return bad("expiresAt is a date and time")
 	}
 	if byReference {
-		return "", time.Time{}, refuse(codeStorageNotOffered) // no location can exist yet
+		return "", time.Time{}, problem.New(problem.StorageNotOffered) // no location can exist yet
 	}
 	for _, u := range []string{*artefact, *req.CallbackURL} {
 		if _, err := s.Addresses.CheckURL(u); errors.Is(err, netguard.ErrHostNotAllowed) {
-			return "", time.Time{}, refuse(codeHostNotAllowed)
+			return "", time.Time{}, problem.New(problem.HostNotAllowed)
 		} else if err != nil {
-			return "", time.Time{}, refuse(codeBadAddress)
+			return "", time.Time{}, problem.New(problem.BadAddress)
 		}
 	}
 	switch {
 	case !expires.After(now):
-		return "", time.Time{}, refuse(codeExpired)
+		return "", time.Time{}, problem.New(problem.Expired)
 	case expires.After(now.Add(time.Duration(settings.WebhookMaxExpiry))):
-		return "", time.Time{}, refuse(codeBadExpiry)
+		return "", time.Time{}, problem.New(problem.BadExpiry)
 	}
 	return *artefact, expires, nil
 }

@@ -451,8 +451,33 @@ components:
           - dependency_unavailable
           - in_progress
           - internal_error
+          - too_many_attempts
+          - invalid_config
+          - bad_name
+          - bad_level
+          - bad_password
+          - exists
+          - mapped
+          - provider_owned
+          - not_local
+          - local_accounts_off
+          - mfa_enforced
         detail:
           type: string
+        violations:
+          description: The rules a configuration change breaks (invalid_config only).
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+            - rule
+            - message
+            properties:
+              rule:
+                type: string
+              message:
+                type: string
         retryAfter:
           description: Seconds; also the Retry-After header.
           type: integer

@@ -21,7 +21,7 @@ import (
 const module = "github.com/chitonscan/chitonscan"
 
 // leaves import no other module of the service.
-var leaves = []string{"config", "crypt", "token", "obs"}
+var leaves = []string{"config", "crypt", "token", "obs", "problem"}
 
 // onlyMain may be imported by cmd/chitond and nothing else.
 var onlyMain = []string{"frontdoor", "worker", "web"}
@@ -47,7 +47,7 @@ var libraries = map[string][]string{
 	"golang.org/x/oauth2":                 {"internal/identity"},
 	"golang.org/x/net/bpf":                {"cmd/inspect-exec"},
 	"golang.org/x/sys/unix":               {"cmd/inspect-exec"},
-	"github.com/google/uuid":              {"internal/frontdoor"},
+	"github.com/google/uuid":              {"internal/frontdoor", "internal/web"},
 	"github.com/klauspost/compress":       {"internal/pipeline"},
 	"github.com/ulikunitz/xz":             {"internal/pipeline"},
 	// The API contract is checked with it in tests, and nothing but tests imports it.
