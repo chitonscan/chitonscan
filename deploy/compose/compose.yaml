@@ -170,6 +170,9 @@ services:
       - clamd-db:/var/lib/clamav # the worker writes its blocklist file here
       - clamd-run:/run/clamd
       - inspector-run:/run/inspector
+    # M3's exit test serves an artefact host and a callback receiver on the host, and names a host that resolves to a
+    # private address: a name that net.allow does not hold.
+    extra_hosts: ["receiver.test:host-gateway", "private.test:10.255.255.1"]
     ports: ["127.0.0.1:9092:9090"]
     depends_on:
       exit-clamd: {condition: service_healthy}

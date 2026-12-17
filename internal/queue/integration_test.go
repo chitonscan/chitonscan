@@ -1297,3 +1297,101 @@ func TestPeriodicKinds(t *testing.T) {
 		t.Errorf("given up: %v", err)
 	}
 }
+
+// TestAdmission: with a low queue limit, concurrent reservations never pass it, a refused one leaves nothing counted,
+// and admission accepts again once scans complete or are released.
+func TestAdmission(t *testing.T) {
+	rdb := testValkey(t)
+	c := NewClient(rdb)
+	ctx := t.Context()
+	const limit, tries = 5, 60
+	reserve := func(id, owner string) error {
+		return c.Reserve(ctx, Reservation{ScanID: id, Owner: owner, QueueLimit: limit, OwnerShare: 100, Record: Job{Via: "api"}})
+	}
+
+	// Many owners at once: exactly the limit is admitted, the rest are refused with ErrQueueFull, and nothing else.
+	var wg sync.WaitGroup
+	var admitted, refused, other atomic.Int32
+	for i := range tries {
+		wg.Go(func() {
+			switch err := reserve(fmt.Sprintf("s%02d", i), fmt.Sprintf("o%02d", i%7)); {
+			case err == nil:
+				admitted.Add(1)
+			case errors.Is(err, ErrQueueFull), errors.Is(err, ErrOwnerShare):
+				refused.Add(1)
+			default:
+				other.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if admitted.Load() != limit || refused.Load() != tries-limit || other.Load() != 0 {
+		t.Fatalf("admitted %d, refused %d, other %d; want %d, %d, 0", admitted.Load(), refused.Load(), other.Load(),
+			limit, tries-limit)
+	}
+	ids := members(t, rdb, admAllKey)
+	if len(ids) != limit {
+		t.Fatalf("adm:all has %d, want %d", len(ids), limit)
+	}
+	// A refused scan leaves nothing: no record, no entry in either set.
+	inAll := map[string]bool{}
+	for _, id := range ids {
+		inAll[id] = true
+	}
+	owners := 0
+	for i := range tries {
+		id := fmt.Sprintf("s%02d", i)
+		if !inAll[id] && mustCount(t, rdb, jobKey(id)) != 0 {
+			t.Errorf("%s was refused and has a record", id)
+		}
+	}
+	for o := range 7 {
+		owners += len(members(t, rdb, admOwnerKey(fmt.Sprintf("o%02d", o))))
+	}
+	if owners != limit {
+		t.Errorf("the owners' sets hold %d entries, want %d", owners, limit)
+	}
+
+	// One owner's share, concurrently: never past it either.
+	rdb.Del(ctx, admAllKey)
+	for o := range 7 {
+		rdb.Del(ctx, admOwnerKey(fmt.Sprintf("o%02d", o)))
+	}
+	var one atomic.Int32
+	for i := range tries {
+		wg.Go(func() {
+			err := c.Reserve(ctx, Reservation{ScanID: fmt.Sprintf("t%02d", i), Owner: "solo", QueueLimit: 100, OwnerShare: 4})
+			if err == nil {
+				one.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if one.Load() != 4 {
+		t.Errorf("one owner was admitted %d times, want its share of 4", one.Load())
+	}
+
+	// It accepts again once scans complete, and once they are released.
+	rdb.Del(ctx, admAllKey, admOwnerKey("solo"))
+	for i := range limit {
+		id := fmt.Sprintf("u%d", i)
+		if err := reserve(id, "o1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reserve("u-over", "o2"); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("at the limit: %v", err)
+	}
+	activate(t, c, "u0")
+	must(t, c.Complete(ctx, "u0"))
+	must(t, c.Release(ctx, "u1"))
+	if err := reserve("u-after-1", "o2"); err != nil {
+		t.Errorf("after a scan completed: %v", err)
+	}
+	if err := reserve("u-after-2", "o2"); err != nil {
+		t.Errorf("after a scan was released: %v", err)
+	}
+	if err := reserve("u-after-3", "o2"); !errors.Is(err, ErrQueueFull) {
+		t.Errorf("full again: %v", err)
+	}
+}
