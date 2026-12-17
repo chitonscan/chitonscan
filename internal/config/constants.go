@@ -45,6 +45,9 @@ const (
 	// what it scans again from the start of an archive found inside. It is not the file limit: a program with an archive
 	// appended needs several times its own size.
 	ClamdMaxScanSize = 4095 << 20
+	// OIDCRefresh is how often the provider is asked about each OIDC user's grant, and how often web rechecks the
+	// running interactive scans.
+	OIDCRefresh = 5 * time.Minute
 	// ClamdReplyMargin is how much longer than scan.engine_timeout, clamd's MaxScanTime, the worker waits for a reply.
 	ClamdReplyMargin = 30 * time.Second
 )

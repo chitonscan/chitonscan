@@ -211,3 +211,18 @@ func (s *Store) Unfinished(ctx context.Context, olderThan time.Time) ([]Scan, er
 	}
 	return out, nil
 }
+
+// RunningInteractive is the scans started from the web interface that are not completed, oldest first, without
+// findings: what the periodic recheck of their submitters looks at.
+func (s *Store) RunningInteractive(ctx context.Context) ([]Scan, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+columns+` FROM scans WHERE via = 'ui' AND state <> 'completed'
+		ORDER BY received_at`)
+	if err != nil {
+		return nil, fmt.Errorf("records: running interactive: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[Scan])
+	if err != nil {
+		return nil, fmt.Errorf("records: running interactive: %w", err)
+	}
+	return out, nil
+}
