@@ -357,18 +357,30 @@ func (s *Server) queueMetrics(ctx context.Context) {
 	}
 }
 
+// refreshQueueMetrics sets the gauges of every queue. A queue that does not exist yet, or no longer does, is zero:
+// the inspector's answer for it is an error that does not wrap asynq.ErrQueueNotFound, so the queues that exist are
+// listed first, and a gauge is never left at the value of a queue that is gone.
 func refreshQueueMetrics(in *asynq.Inspector) {
+	existing, err := in.Queues()
+	if err != nil {
+		return // the gauges keep their last values; the next round tries again
+	}
+	have := make(map[string]bool, len(existing))
+	for _, q := range existing {
+		have[q] = true
+	}
 	for _, queues := range []map[string]int{scanningQueues, otherQueues} {
 		for q := range queues {
-			info, err := in.GetQueueInfo(q)
-			switch {
-			case err == nil:
-				obs.QueueDepth.WithLabelValues(q).Set(float64(info.Pending))
-				obs.QueueOldestAge.WithLabelValues(q).Set(info.Latency.Seconds())
-			case errors.Is(err, asynq.ErrQueueNotFound): // nothing has been queued to it yet
-				obs.QueueDepth.WithLabelValues(q).Set(0)
-				obs.QueueOldestAge.WithLabelValues(q).Set(0)
+			depth, age := 0.0, 0.0
+			if have[q] {
+				info, err := in.GetQueueInfo(q)
+				if err != nil {
+					continue
+				}
+				depth, age = float64(info.Pending), info.Latency.Seconds()
 			}
+			obs.QueueDepth.WithLabelValues(q).Set(depth)
+			obs.QueueOldestAge.WithLabelValues(q).Set(age)
 		}
 	}
 }
