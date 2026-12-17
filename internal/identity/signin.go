@@ -74,7 +74,7 @@ func (s *Service) SignInLocal(ctx context.Context, username, password, source st
 	// is the default administrator.
 	enrol := !u.hasTOTP && (s.settings().AuthRequireMFA || isDefaultAdmin(username, u.issuer))
 	pending := u.hasTOTP || enrol
-	cookie, expires, err := s.newSession(ctx, u.id, !pending)
+	cookie, expires, err := s.newSession(ctx, s.pool, u.id, !pending)
 	if err != nil {
 		return Session{}, err
 	}
@@ -87,14 +87,14 @@ func (s *Service) SignInLocal(ctx context.Context, username, password, source st
 	}, nil
 }
 
-func (s *Service) newSession(ctx context.Context, userID string, mfaDone bool) (string, time.Time, error) {
+func (s *Service) newSession(ctx context.Context, q execer, userID string, mfaDone bool) (string, time.Time, error) {
 	cookie, err := randomText(32)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	now := s.now()
 	expires := now.Add(time.Duration(s.settings().AuthSessionTTL))
-	if _, err := s.pool.Exec(ctx, `INSERT INTO sessions (id_hash, user_id, created_at, last_seen, expires_at, mfa_done)
+	if _, err := q.Exec(ctx, `INSERT INTO sessions (id_hash, user_id, created_at, last_seen, expires_at, mfa_done)
 		VALUES ($1, $2, $3, $3, $4, $5)`, hashOf([]byte(cookie)), userID, now, expires, mfaDone); err != nil {
 		return "", time.Time{}, unavailable(err)
 	}

@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/queue"
 )
 
 const module = "github.com/chitonscan/chitonscan"
@@ -40,6 +43,8 @@ var libraries = map[string][]string{
 	"sigs.k8s.io/yaml":                    {"internal/config"},
 	"golang.org/x/sync":                   {"cmd/chitond"},
 	"golang.org/x/crypto":                 {"internal/identity"},
+	"github.com/coreos/go-oidc":           {"internal/identity"},
+	"golang.org/x/oauth2":                 {"internal/identity"},
 	"golang.org/x/net/bpf":                {"cmd/inspect-exec"},
 	"golang.org/x/sys/unix":               {"cmd/inspect-exec"},
 	"github.com/google/uuid":              {"internal/frontdoor"},
@@ -166,5 +171,13 @@ func TestLauncherImportsOnlyItsFilter(t *testing.T) {
 		if strings.Contains(first, ".") && !slices.Contains(filter, imp) {
 			t.Errorf("cmd/inspect-exec imports %s: only the standard library and %v", imp, filter)
 		}
+	}
+}
+
+// identity does not import queue, so it holds queue's reason for a revoked submitter as a constant of its own; the
+// two must stay the same string, or a recheck would cancel with a reason the rest of the service does not know.
+func TestRevokedReasonsAgree(t *testing.T) {
+	if identity.ReasonPermissionRevoked != queue.ReasonPermissionRevoked {
+		t.Errorf("identity says %q, queue says %q", identity.ReasonPermissionRevoked, queue.ReasonPermissionRevoked)
 	}
 }

@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
@@ -37,6 +39,11 @@ var (
 	ErrBadLabel               = errors.New("identity: a token needs a label of 1 to 200 characters")
 )
 
+// execer is a pool or a transaction.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
 // Deps is what New needs.
 type Deps struct {
 	Pool   *pgxpool.Pool
@@ -46,6 +53,14 @@ type Deps struct {
 	Config func() *config.Snapshot // the current configuration, read on each use
 	Log    *slog.Logger
 	Now    func() time.Time // time.Now when nil; tests move it
+
+	// Web only. Deployment gives the OIDC provider and the public URL; without an issuer, OIDC is off. Scans and
+	// Canceller are what RecheckScans needs, built by main from records and queue. HTTP is the client for the
+	// provider (a default with a timeout when nil).
+	Deployment *config.Deployment
+	Scans      Scans
+	Canceller  Canceller
+	HTTP       *http.Client
 }
 
 // Service is the identity module.
@@ -59,6 +74,12 @@ type Service struct {
 	now    func() time.Time
 	sleep  func(ctx context.Context, d time.Duration) error
 	hashes chan struct{} // limits concurrent argon2id computations, each of which takes 64 MiB
+
+	dep    *config.Deployment
+	scans  Scans
+	cancel Canceller
+	http   *http.Client
+	prov   providerCache
 }
 
 // maxHashes is the number of argon2id computations that may run at once in a pod.
@@ -67,9 +88,13 @@ const maxHashes = 4
 // New returns a Service.
 func New(d Deps) *Service {
 	s := &Service{pool: d.Pool, vk: d.Valkey, crypt: d.Crypt, role: d.Role, cfg: d.Config, log: d.Log, now: d.Now,
-		sleep: sleepCtx, hashes: make(chan struct{}, maxHashes)}
+		sleep: sleepCtx, hashes: make(chan struct{}, maxHashes),
+		dep: d.Deployment, scans: d.Scans, cancel: d.Canceller, http: d.HTTP}
 	if s.now == nil {
 		s.now = time.Now
+	}
+	if s.http == nil {
+		s.http = &http.Client{Timeout: 15 * time.Second}
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
@@ -93,6 +118,9 @@ func (s *Service) settings() config.Settings { return s.cfg().Settings }
 // unavailable wraps a PostgreSQL or Valkey failure so that the caller answers 503, not 401. A cancelled context is
 // returned as it is.
 func unavailable(err error) error {
+	if err == nil {
+		return nil
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}

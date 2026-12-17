@@ -29,7 +29,7 @@ const (
 	MembershipSet     = "membership.set"
 	MembershipRemove  = "membership.remove"
 	GroupCreate       = "group.create"
-	GroupDelete       = "group.delete"
+	GroupRetire       = "group.retire"
 	UserPasswordReset = "user.password_reset"
 	UserMFAReset      = "user.mfa_reset"
 	SessionRevokeAll  = "session.revoke_all"
@@ -43,7 +43,7 @@ const (
 
 // Actions is every action, in the system design's order.
 var Actions = []string{TokenCreate, TokenRevoke, UserCreate, UserDisable, UserEnable, UserDelete, UserRole,
-	MembershipSet, MembershipRemove, GroupCreate, GroupDelete, UserPasswordReset, UserMFAReset, SessionRevokeAll,
+	MembershipSet, MembershipRemove, GroupCreate, GroupRetire, UserPasswordReset, UserMFAReset, SessionRevokeAll,
 	UserBootstrap, SettingSet, StorageSet, StorageRemove, OIDCMapSet, BlocklistSet}
 
 // Entry is one audit row to write.

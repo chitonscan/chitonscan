@@ -508,6 +508,29 @@ func TestUnfinished(t *testing.T) {
 	}
 }
 
+// TestRunningInteractive: only the scans started from the web interface that are not completed, oldest first.
+func TestRunningInteractive(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	at := now().Add(-time.Hour)
+	ui := func(offset time.Duration) *Scan {
+		s := admitted(nil, nil, at.Add(offset))
+		s.Via = "ui"
+		return s
+	}
+	received, running, done, api := ui(0), ui(time.Second), ui(2*time.Second), admitted(nil, nil, at)
+	for _, s := range []*Scan{running, received, done, api} {
+		must(t, e.ingress.Insert(ctx, s))
+	}
+	must(t, e.worker.SetRunning(ctx, running.ID))
+	must(t, errOf(e.worker.Complete(ctx, done.ID, Completion{Outcome: "clean"})))
+	got, err := e.web.RunningInteractive(ctx)
+	must(t, err)
+	if len(got) != 2 || got[0].ID != received.ID || got[1].ID != running.ID || got[0].Findings != nil {
+		t.Errorf("RunningInteractive: %+v, want the received and the running ui scan, oldest first", got)
+	}
+}
+
 // TestRetain: only completed scans past the age, in batches, with their findings and events; retired groups last.
 func TestRetain(t *testing.T) {
 	e := newEnv(t)
