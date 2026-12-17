@@ -397,6 +397,20 @@ type ScanResultReason string
 // ScanResultState defines model for ScanResult.State.
 type ScanResultState string
 
+// WebhookRequest See schemas/webhook-request.schema.json, which holds the rules this summarises.
+type WebhookRequest struct {
+	ArchivePassword *string   `json:"archivePassword"`
+	ArtefactUrl     *string   `json:"artefactUrl"`
+	ArtifactUrl     *string   `json:"artifactUrl"`
+	CallbackUrl     string    `json:"callbackUrl"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+	Group           *string   `json:"group"`
+	JobId           *string   `json:"jobId"`
+	Path            *string   `json:"path"`
+	Storage         *string   `json:"storage"`
+	Token           *string   `json:"token"`
+}
+
 // Conflict defines model for Conflict.
 type Conflict = Problem
 
@@ -454,3 +468,6 @@ type CreateScanParams struct {
 
 // CreateScanMultipartRequestBody defines body for CreateScan for multipart/form-data ContentType.
 type CreateScanMultipartRequestBody CreateScanMultipartBody
+
+// CreateWebhookScanJSONRequestBody defines body for CreateWebhookScan for application/json ContentType.
+type CreateWebhookScanJSONRequestBody = WebhookRequest

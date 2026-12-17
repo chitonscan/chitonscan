@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -129,4 +131,38 @@ func TestUnavailable(t *testing.T) {
 			t.Errorf("%s (%v): %v, want %v", tc.name, tc.err, got, tc.want)
 		}
 	}
+}
+
+func TestWebhookInTheJobRecord(t *testing.T) {
+	hook := Webhook{URL: "https://repo.example/a?sig=artefact-secret", Token: "host-credential", //nolint:gosec // test values
+		CallbackURL: "https://repo.example/hook?sig=callback-secret", KeyID: "t-1"}
+	enc, err := hook.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&Job{WebhookJSON: enc}).Webhook()
+	if err != nil || got == nil || *got != hook {
+		t.Fatalf("round trip: %+v, %v", got, err)
+	}
+	if none, err := (&Job{}).Webhook(); none != nil || err != nil {
+		t.Errorf("an upload has none: %+v, %v", none, err)
+	}
+	if _, err := (&Job{WebhookJSON: "{"}).Webhook(); err == nil {
+		t.Error("a damaged field is an error")
+	}
+	// Whatever is logged or printed holds neither the addresses' query nor the credential.
+	for _, out := range []string{fmt.Sprint(hook), fmt.Sprintf("%+v", hook), fmt.Sprintf("%#v", hook), fmt.Sprint(&hook),
+		logged(hook)} {
+		for _, secret := range []string{"artefact-secret", "callback-secret", "host-credential"} {
+			if strings.Contains(out, secret) {
+				t.Errorf("%q holds %q", out, secret)
+			}
+		}
+	}
+}
+
+func logged(v any) string {
+	var b strings.Builder
+	slog.New(slog.NewJSONHandler(&b, nil)).Info("x", "webhook", v)
+	return b.String()
 }

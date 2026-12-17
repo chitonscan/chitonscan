@@ -29,6 +29,10 @@ const eventReplyDiscarded = "reply_discarded"
 // stage scan, its row to running, and scan is queued.
 func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 	now := w.now()
+	// A webhook that has not been fetched expires, whatever else is the case.
+	if job.ExpiresAt > 0 && job.SHA256 == "" && now.Unix() >= job.ExpiresAt {
+		return w.decide(ctx, job.ID, queue.OutcomeFailed, queue.ReasonExpired)
+	}
 	if job.Deadline == 0 {
 		if job.QueuedUntil > 0 && now.Unix() > job.QueuedUntil {
 			return w.decide(ctx, job.ID, queue.OutcomeFailed, queue.ReasonQueueTimeout)
@@ -39,6 +43,11 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 		}
 	}
 
+	if job.SHA256 == "" && job.Via == viaWebhook {
+		if done, err := w.fetch(ctx, job); done || err != nil {
+			return err
+		}
+	}
 	a, err := w.artefact(ctx, job)
 	if err != nil {
 		return err
@@ -261,9 +270,15 @@ func setArtefact(c *records.Completion, job *queue.Job) {
 	}
 }
 
-// complete is finish's work after the result: the row, then fin:, then the artefact, then the job record. Each step is
-// safe to repeat. Without a storage location there is nothing to place, and M1 has no callbacks.
+// complete is finish's work after the result: the row, then fin:, then the callback, then the artefact, then the job
+// record. Each step is safe to repeat. Without a storage location there is nothing to place.
 func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Completion) error {
+	if job.Via == viaWebhook {
+		// A repeated finish leaves the row as it was, callback_until included.
+		c.CallbackPending = true
+		until := w.now().Add(time.Duration(w.Config().Settings.CallbackRetryFor))
+		c.CallbackUntil = &until
+	}
 	received, err := w.Records.Complete(ctx, job.ID, c)
 	if err != nil {
 		return w.fromDB(ctx, err)
@@ -273,6 +288,11 @@ func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Complet
 	}
 	if err := w.Queue.Finished(ctx, job.ID); err != nil {
 		return w.fromQueue(ctx, err)
+	}
+	if job.Via == viaWebhook {
+		if err := w.queueCallback(ctx, job); err != nil {
+			return err
+		}
 	}
 	if err := w.Store.DeleteScan(ctx, job.ID, false); err != nil {
 		return w.fromStore(ctx, err)

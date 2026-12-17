@@ -72,7 +72,7 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 		if d.SignatureVersion != "" {
 			out.SignatureVersion = d.SignatureVersion
 		}
-		if part.Rejected && part.Reason == job.Reason && out.Detail == "" {
+		if (part.Rejected || part.Failed) && part.Reason == job.Reason && out.Detail == "" {
 			out.Detail = d.Text
 		}
 		walked, chunked = walked || d.Walked, chunked || d.Chunk

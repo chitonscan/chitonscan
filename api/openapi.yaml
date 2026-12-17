@@ -91,6 +91,44 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /v1/webhook:
+    post:
+      operationId: createWebhookScan
+      summary: Scan an artefact given by address; the result is delivered by callback
+      description: Needs a token. The scan is accepted at once and never waited for. A jobId used by the same owner
+        within 24 hours answers 202 with the scan that has it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookRequest'
+      responses:
+        '202':
+          description: The scan is accepted, or this jobId already has one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanResult'
+          headers:
+            Location:
+              description: Where to ask for the scan.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorised'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/OwnerShare'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /v1/scans/{id}:
     get:
       operationId: getScan
@@ -291,6 +329,48 @@ components:
         completedAt:
           type: string
           format: date-time
+          nullable: true
+    WebhookRequest:
+      description: See schemas/webhook-request.schema.json, which holds the rules this summarises.
+      type: object
+      required:
+      - callbackUrl
+      - expiresAt
+      properties:
+        jobId:
+          type: string
+          nullable: true
+          pattern: '^[A-Za-z0-9._:-]{1,128}$'
+        artefactUrl:
+          type: string
+          nullable: true
+          maxLength: 2048
+        artifactUrl:
+          type: string
+          nullable: true
+          maxLength: 2048
+        callbackUrl:
+          type: string
+          maxLength: 2048
+        token:
+          type: string
+          nullable: true
+          maxLength: 8192
+        expiresAt:
+          type: string
+          format: date-time
+        group:
+          type: string
+          nullable: true
+        archivePassword:
+          type: string
+          nullable: true
+          maxLength: 1024
+        storage:
+          type: string
+          nullable: true
+        path:
+          type: string
           nullable: true
     Finding:
       type: object

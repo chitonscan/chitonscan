@@ -108,7 +108,7 @@ func TestJobRecordRoundTrip(t *testing.T) {
 	want := Job{ID: "s1", Phase: "active", Stage: "parts", Task: "scan:resume", Group: "g", Owner: "o", Submitter: "u",
 		Via: "webhook", Storage: "loc", Target: "a/b", Ref: true, Origin: `{"etag":"x"}`, InPlace: true,
 		SHA256: "a", SHA1: "b", MD5: "c", Size: 1 << 40, Format: "zip", Split: `{"stride":1}`, Profile: "p",
-		Webhook: `{"url":"u"}`, NoCache: true, Outcome: "clean", Reason: "r", Placed: "held", QueuedUntil: 1,
+		WebhookJSON: `{"url":"u"}`, NoCache: true, Outcome: "clean", Reason: "r", Placed: "held", QueuedUntil: 1,
 		Deadline: 2, WaitUntil: 3, ExpiresAt: 4, JobID: "j"}
 	if err := rdb.HSet(t.Context(), jobKey("s1"), &want).Err(); err != nil {
 		t.Fatal(err)

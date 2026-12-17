@@ -1,7 +1,7 @@
 // Package frontdoor is the ingress role: the /v1 API, admission, and receiving and storing uploads. See
 // docs/lld/frontdoor.md in chitonscan-design.
 //
-// Webhooks and scans by reference are not built yet, and no storage location can exist, so a session cannot upload.
+// Scans by reference are not built yet, and no storage location can exist, so a session cannot upload.
 package frontdoor
 
 import (
@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"sync/atomic"
 	"time"
 
@@ -57,6 +58,11 @@ type Store interface {
 	DeleteScan(ctx context.Context, scanID string, keepOriginal bool) error
 }
 
+// Addresses is netguard: whether an address may be used, before anything is fetched or sent.
+type Addresses interface {
+	CheckURL(raw string) (*url.URL, error) // netguard.ErrBadAddress or netguard.ErrHostNotAllowed
+}
+
 // unreadTimeout is how long a client has to send a body that nothing is waiting for.
 const unreadTimeout = 10 * time.Second
 
@@ -66,6 +72,7 @@ type Deps struct {
 	Queue      Queue
 	Records    Records
 	Store      Store
+	Addresses  Addresses
 	Config     func() *config.Snapshot
 	UploadsMax int // ingress.uploads_max
 	Log        *slog.Logger
@@ -152,6 +159,8 @@ func (s *Server) routes() http.Handler {
 			code := writeProblem(w, err)
 			if upload {
 				obs.RequestsRefused.WithLabelValues(via, code).Inc()
+			} else if pattern == "POST /v1/webhook" {
+				obs.RequestsRefused.WithLabelValues(viaWebhook, code).Inc()
 			}
 			if code == codeInternal || code == codeDependencyUnavailable {
 				s.Log.Error("frontdoor: request failed", "method", r.Method, "route", pattern, "code", code, "error", err)
@@ -159,6 +168,7 @@ func (s *Server) routes() http.Handler {
 		})
 	}
 	handle("POST /v1/scans", true, s.submit)
+	handle("POST /v1/webhook", false, s.webhook)
 	handle("GET /v1/scans/{id}", false, s.get)
 	handle("POST /v1/scans/{id}/cancel", false, s.cancel)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeProblem(w, refuse(codeNotFound)) })
@@ -183,8 +193,9 @@ func byCookie(r *http.Request) bool {
 
 // How a scan was requested.
 const (
-	viaAPI = "api"
-	viaUI  = "ui"
+	viaAPI     = "api"
+	viaUI      = "ui"
+	viaWebhook = "webhook"
 )
 
 func viaOf(r *http.Request) string {

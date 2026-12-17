@@ -160,7 +160,7 @@ type Part struct {
 // PartResult is what partDone counts and keeps.
 type PartResult struct {
 	Infected, PUA, Rejected, Failed bool            // the counters it adds to
-	Reason                          string          // the rejection reason, when Rejected
+	Reason                          string          // the rejection reason, when Rejected; what decided a Failed part
 	Detail                          json.RawMessage // findings, caution and rejection reasons, kept for finish
 }
 

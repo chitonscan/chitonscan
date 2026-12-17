@@ -2,7 +2,94 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://chitonscan.io/schemas/callback.schema.json",
   "title": "Callback",
-  "description": "The callback body is added with callbacks. Until then this file holds only the finding definition, which the scan result uses.",
+  "description": "The body of a callback, which a webhook scan's result is delivered in, and the finding definition the scan result also uses.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scanId",
+    "jobId",
+    "outcome",
+    "reason",
+    "findings",
+    "sha256",
+    "size",
+    "coverage",
+    "caution",
+    "cautionReasons",
+    "signatureVersion",
+    "completedAt"
+  ],
+  "properties": {
+    "scanId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "jobId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "clean",
+        "infected",
+        "pua",
+        "rejected",
+        "failed"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "size": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "coverage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "caution": {
+      "type": "boolean"
+    },
+    "cautionReasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "signatureVersion": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "completedAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
   "$defs": {
     "finding": {
       "type": "object",
