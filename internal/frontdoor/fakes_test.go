@@ -44,12 +44,13 @@ type fake struct {
 func newFake() *fake {
 	return &fake{
 		principals: map[string]identity.Principal{
-			"alice":   {Kind: identity.KindPersonal, UserID: "u-alice", TokenID: "t-alice", Name: "ident-alice"},
-			"bob":     {Kind: identity.KindPersonal, UserID: "u-bob", TokenID: "t-bob", Name: "ident-bob"},
-			"team":    {Kind: identity.KindGroup, GroupID: "g-team", TokenID: "t-team", Name: "ident-team"},
-			"session": {Kind: identity.KindSession, UserID: "u-alice", Name: "alice"},
-			"change":  {Kind: identity.KindSession, UserID: "u-alice", Name: "alice", PasswordChange: true},
-			"mfa":     {Kind: identity.KindSession, UserID: "u-alice", Name: "alice", MFAPending: true},
+			"alice":      {Kind: identity.KindPersonal, UserID: "u-alice", TokenID: "t-alice", Name: "ident-alice"},
+			"bob":        {Kind: identity.KindPersonal, UserID: "u-bob", TokenID: "t-bob", Name: "ident-bob"},
+			"team":       {Kind: identity.KindGroup, GroupID: "g-team", TokenID: "t-team", Name: "ident-team"},
+			"session":    {Kind: identity.KindSession, UserID: "u-alice", Name: "alice"},
+			"bobsession": {Kind: identity.KindSession, UserID: "u-bob", Name: "bob"},
+			"change":     {Kind: identity.KindSession, UserID: "u-alice", Name: "alice", PasswordChange: true},
+			"mfa":        {Kind: identity.KindSession, UserID: "u-alice", Name: "alice", MFAPending: true},
 		},
 		fail: map[string]error{}, jobs: map[string]*queue.Job{}, passwords: map[string]string{},
 		rows: map[string]*records.Scan{}, objects: map[string][]byte{}, waiters: map[string][]chan struct{}{},
@@ -189,6 +190,9 @@ func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) erro
 		return queue.ErrPhase
 	}
 	j.Phase, j.Stage, j.Task = ch.To, ch.Set.Stage, ch.Set.Task
+	if ch.Password != "" {
+		f.passwords[id] = ch.Password
+	}
 	j.SHA256, j.SHA1, j.MD5, j.Size = ch.SHA256, ch.SHA1, ch.MD5, ch.Size
 	return nil
 }

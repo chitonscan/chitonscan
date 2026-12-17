@@ -447,6 +447,65 @@ func TestOIDCGroupClaim(t *testing.T) {
 	}
 }
 
+// When the sign-in asks for the groups scope, a claim the provider leaves out is its answer that the user has none, as
+// with Dex for a user in no group; without the scope it is no answer (TestOIDCGroupClaim). Anything that is not a string
+// or an array of strings is no answer either way.
+func TestOIDCGroupClaimAsked(t *testing.T) {
+	e := newEnv(t)
+	idp := newFakeIDP(t)
+	idp.set(func(p *fakeIDP) { p.scopes = []string{"openid", "profile", "email", "offline_access", "groups"} })
+	svc := e.oidcWeb(t, idp.srv.URL, "groups", "test-secret", nil, nil)
+	mapped, other := e.group(t, uniq("mapped")), e.group(t, uniq("other"))
+	e.mapClaim("m", mapped, "submit")
+	idp.set(func(p *fakeIDP) { p.groups, p.groupsSet = []any{"m"}, true })
+	_, id := e.signedIn(t, svc, idp)
+	if !strings.Contains(idp.lastScope, "groups") {
+		t.Fatalf("the sign-in asked for %q, want the groups scope", idp.lastScope)
+	}
+	e.member(t, id, other, "view") // a local row: the provider's silence does not touch it
+	refresh := func() {
+		t.Helper()
+		e.advance(config.OIDCRefresh + time.Second)
+		if err := svc.RefreshGrants(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func() string { p, _ := e.permissionOf(t, id, mapped); return p }
+	if held() != "submit" {
+		t.Fatalf("the claim gave %q", held())
+	}
+
+	// Malformed: no answer.
+	idp.set(func(p *fakeIDP) { p.groups, p.groupsSet = 7, true })
+	refresh()
+	if held() != "submit" {
+		t.Errorf("a claim that is a number: %q, want no change", held())
+	}
+	// Null and missing: no groups.
+	for name, set := range map[string]func(*fakeIDP){
+		"null":    func(p *fakeIDP) { p.groups, p.groupsSet = nil, true },
+		"missing": func(p *fakeIDP) { p.groupsSet = false },
+	} {
+		idp.set(func(p *fakeIDP) { p.groups, p.groupsSet = []any{"m"}, true })
+		refresh()
+		if held() != "submit" {
+			t.Fatalf("%s: the claim gave %q", name, held())
+		}
+		removes := e.auditCount(t, "membership.remove")
+		idp.set(set)
+		refresh()
+		if held() != "" {
+			t.Errorf("a %s claim with the scope asked for: %q, want the group gone", name, held())
+		}
+		if got := e.auditCount(t, "membership.remove") - removes; got != 1 {
+			t.Errorf("a %s claim: %d membership.remove rows, want 1", name, got)
+		}
+		if p, _ := e.permissionOf(t, id, other); p != "view" {
+			t.Errorf("a %s claim removed a local row: %q", name, p)
+		}
+	}
+}
+
 func TestRefreshGrants(t *testing.T) {
 	e := newEnv(t)
 	idp := newFakeIDP(t)

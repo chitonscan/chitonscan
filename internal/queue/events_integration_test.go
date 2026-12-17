@@ -196,3 +196,90 @@ func TestStats(t *testing.T) {
 		t.Errorf("queues %v, want %v", names, want)
 	}
 }
+
+// A scan cancelled while it waits for a password is decided and finished like any other: the password posted after
+// is refused and never stored, and its completion leaves no pw: whether or not one had been stored.
+func TestCancelDuringThePasswordWait(t *testing.T) {
+	rdb := testValkey(t)
+	c := NewClient(rdb)
+	ctx := t.Context()
+
+	wait := func(id string) {
+		t.Helper()
+		reserve(t, c, id, "o")
+		activate(t, c, id)
+		err := c.SetPhase(ctx, id, PhaseChange{From: PhaseActive, To: PhaseAwaitingPassword,
+			Set: Job{WaitUntil: 99, Deadline: 100, Deferred: DeferredPending}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j := mustJob(t, c, id); j.Phase != PhaseAwaitingPassword || j.WaitUntil != 99 || j.Deadline != 100 ||
+			j.Deferred != DeferredPending {
+			t.Fatalf("waiting: %+v", j)
+		}
+	}
+
+	// Cancelled in the wait: decided, finish queued, and a password sent after is refused and not kept.
+	wait("w1")
+	if err := c.Cancel(ctx, "w1", ReasonCancelled); err != nil {
+		t.Fatal(err)
+	}
+	if j := mustJob(t, c, "w1"); j.Outcome != OutcomeFailed || j.Reason != ReasonCancelled || j.Phase != PhaseAwaitingPassword {
+		t.Errorf("cancelled in the wait: %+v", j)
+	}
+	if !queued(t, rdb, "finish", "w1:finish") {
+		t.Error("finish is not queued")
+	}
+	err := c.SetPhase(ctx, "w1", PhaseChange{From: PhaseAwaitingPassword, To: PhaseActive, Password: "late",
+		Set: Job{Task: KindScanResume}})
+	if !errors.Is(err, ErrAlreadyDecided) {
+		t.Errorf("a password for a decided scan: %v", err)
+	}
+	if mustCount(t, rdb, pwKey("w1")) != 0 || mustJob(t, c, "w1").Task == KindScanResume {
+		t.Error("a password for a decided scan was stored, or the scan resumed")
+	}
+	if err := c.Complete(ctx, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if j := mustJob(t, c, "w1"); j.Phase != PhaseDone || mustCount(t, rdb, pwKey("w1")) != 0 {
+		t.Errorf("completed: %+v", j)
+	}
+
+	// A password that was stored, and a scan decided after it: complete deletes it.
+	wait("w2")
+	if err := c.SetPhase(ctx, "w2", PhaseChange{From: PhaseAwaitingPassword, To: PhaseActive, Password: "pw",
+		Set: Job{Task: KindScanResume}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Cancel(ctx, "w2", ReasonCancelled); err != nil {
+		t.Fatal(err)
+	}
+	if mustCount(t, rdb, pwKey("w2")) != 1 {
+		t.Fatal("the password was not kept until the scan completes")
+	}
+	if err := c.Complete(ctx, "w2"); err != nil {
+		t.Fatal(err)
+	}
+	if mustCount(t, rdb, pwKey("w2")) != 0 {
+		t.Error("a decided scan's password survives its completion")
+	}
+}
+
+func TestPhases(t *testing.T) {
+	rdb := testValkey(t)
+	c := NewClient(rdb)
+	ctx := t.Context()
+	reserve(t, c, "p1", "o")
+	reserve(t, c, "p2", "o")
+	activate(t, c, "p2")
+	got, err := c.Phases(ctx, []string{"p1", "p2", "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["p1"] != PhaseReserved || got["p2"] != PhaseActive {
+		t.Errorf("phases %v", got)
+	}
+	if got, err := c.Phases(ctx, nil); err != nil || len(got) != 0 {
+		t.Errorf("none asked: %v %v", got, err)
+	}
+}

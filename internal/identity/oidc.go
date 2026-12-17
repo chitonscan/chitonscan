@@ -76,7 +76,7 @@ func (s *Service) oauthConfig(p *oidc.Provider) (*oauth2.Config, error) {
 		secret = strings.TrimSpace(string(b))
 	}
 	scopes := []string{oidc.ScopeOpenID, "profile", "email", oidc.ScopeOfflineAccess}
-	if d.OIDC.GroupsClaim != "" && offersScope(p, "groups") {
+	if s.asksGroups(p) {
 		scopes = append(scopes, "groups")
 	}
 	return &oauth2.Config{
@@ -86,6 +86,12 @@ func (s *Service) oauthConfig(p *oidc.Provider) (*oauth2.Config, error) {
 		RedirectURL:  strings.TrimRight(d.Web.PublicURL, "/") + "/auth/oidc/callback",
 		Scopes:       scopes,
 	}, nil
+}
+
+// asksGroups is whether the sign-in asks the provider for the groups scope: oidc.groups_claim is set and the provider
+// lists the scope. Then the provider answers for the user's groups, and a claim it leaves out means there are none.
+func (s *Service) asksGroups(p *oidc.Provider) bool {
+	return s.dep.OIDC.GroupsClaim != "" && offersScope(p, "groups")
 }
 
 // offersScope is whether the provider's discovery document lists the scope. A scope is asked for only when it does,
@@ -256,19 +262,24 @@ func (s *Service) userinfo(ctx context.Context, prov *oidc.Provider, tok *oauth2
 	if p.Subject == "" {
 		return profile{}, errors.New("userinfo: no subject")
 	}
-	p.Groups, p.HasGroups = s.groupsOf(fromInfo)
+	p.Groups, p.HasGroups = s.groupsOf(fromInfo, s.asksGroups(prov))
 	return p, nil
 }
 
 // groupsOf reads oidc.groups_claim from userinfo. A string is a list of one; an array of strings, including an empty
-// one, is authoritative. A missing key, null, or anything else changes nothing, so that a fault at the provider does
-// not wipe anyone's access.
-func (s *Service) groupsOf(claims map[string]any) ([]string, bool) {
+// one, is authoritative. When the groups scope was asked for, a claim that is missing or null means the user has no
+// groups, as with providers that leave out an empty one. Without the scope a missing claim is no answer, as is
+// anything that is not a string or an array of strings, so that a provider that leaves the claim out when there are
+// too many groups, or a fault at the provider, does not wipe anyone's access.
+func (s *Service) groupsOf(claims map[string]any, asked bool) ([]string, bool) {
 	name := s.dep.OIDC.GroupsClaim
 	if name == "" {
 		return nil, false
 	}
 	v, ok := claims[name]
+	if (!ok || v == nil) && asked {
+		return nil, true
+	}
 	if !ok || v == nil {
 		s.log.Warn("OIDC userinfo has no groups claim; memberships are left as they are", "claim", name)
 		return nil, false

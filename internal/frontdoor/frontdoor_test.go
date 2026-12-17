@@ -664,6 +664,150 @@ func TestCancel(t *testing.T) {
 	}
 }
 
+func TestPassword(t *testing.T) {
+	const path = "/v1/scans/019389a6-6e8f-7c3a-9a35-5f0d2c1b7e44/password"
+	send := func(e *env, who, body string) answer {
+		return e.do(t, request{method: "POST", path: path, who: who, cookie: true, contentType: "application/json",
+			body: []byte(body)})
+	}
+	const good = `{"password": "sec ret"}`
+
+	// The submitter's session gives it: the scan is active again, names the resume, and the resume is queued.
+	e := newEnv(t)
+	id := seed(e, "running", "u-alice", "", queue.PhaseAwaitingPassword)
+	a := send(e, "session", good)
+	if a.status != 202 || a.header.Get("Location") != "/v1/scans/"+id {
+		t.Fatalf("%d %v %s", a.status, a.header, a.body)
+	}
+	if j := e.jobs[id]; j.Phase != queue.PhaseActive || j.Task != queue.KindScanResume || e.passwords[id] != "sec ret" {
+		t.Errorf("job %+v, password %q", j, e.passwords[id])
+	}
+	if len(e.tasks) != 1 || e.tasks[0].Kind != queue.KindScanResume || e.tasks[0].ScanID != id {
+		t.Errorf("tasks %+v", e.tasks)
+	}
+	// Again: it is not waiting now.
+	if a := send(e, "session", good); a.status != 409 || a.code(t) != problem.NotAwaitingPassword {
+		t.Errorf("twice: %d %s", a.status, a.body)
+	}
+
+	// Not waiting, or decided while it waited (a cancel, a revoked permission): refused, and nothing is kept.
+	for name, phase := range map[string]string{"running": queue.PhaseActive, "reserved": queue.PhaseReserved, "done": queue.PhaseDone} {
+		e = newEnv(t)
+		seed(e, "running", "u-alice", "", phase)
+		if a := send(e, "session", good); a.status != 409 || a.code(t) != problem.NotAwaitingPassword {
+			t.Errorf("%s: %d %s", name, a.status, a.body)
+		}
+	}
+	e = newEnv(t)
+	id = seed(e, "running", "u-alice", "", queue.PhaseAwaitingPassword)
+	e.jobs[id].Outcome, e.jobs[id].Reason = queue.OutcomeFailed, queue.ReasonCancelled
+	if a := send(e, "session", good); a.status != 409 || a.code(t) != problem.NotAwaitingPassword {
+		t.Errorf("decided: %d %s", a.status, a.body)
+	}
+	if _, kept := e.passwords[id]; kept || len(e.tasks) != 0 {
+		t.Errorf("a password for a decided scan was kept (%q) or resumed (%+v)", e.passwords[id], e.tasks)
+	}
+
+	// Only the submitter's session. A token is not one; a group's member who did not submit may see, not answer; a
+	// stranger does not see the scan.
+	e = newEnv(t)
+	seed(e, "running", "u-alice", "g-team", queue.PhaseAwaitingPassword)
+	for who, want := range map[string]int{"alice": 403, "team": 403, "bobsession": 404} {
+		r := request{method: "POST", path: path, who: who, contentType: "application/json", body: []byte(good)}
+		r.cookie = who == "bobsession"
+		if a := e.do(t, r); a.status != want {
+			t.Errorf("%s: %d %s", who, a.status, a.body)
+		}
+	}
+	if a := e.do(t, request{method: "POST", path: path, who: "nobody", cookie: true, contentType: "application/json",
+		body: []byte(good)}); a.status != 401 {
+		t.Errorf("no session: %d %s", a.status, a.body)
+	}
+	if len(e.passwords) != 0 {
+		t.Error("a refused request kept a password")
+	}
+
+	// A body that is not a password of one to 1024 bytes in the one field.
+	for name, body := range map[string]string{
+		"empty": `{"password": ""}`, "missing": `{}`, "null": `{"password": null}`, "not JSON": `sec ret`,
+		"another field": `{"password": "x", "extra": 1}`, "two values": `{"password": "x"} {"password": "y"}`,
+		"too long": `{"password": "` + strings.Repeat("a", 1025) + `"}`,
+	} {
+		e = newEnv(t)
+		seed(e, "running", "u-alice", "", queue.PhaseAwaitingPassword)
+		if a := send(e, "session", body); a.status != 400 || a.code(t) != problem.Schema {
+			t.Errorf("%s: %d %s", name, a.status, a.body)
+		}
+		if len(e.passwords) != 0 {
+			t.Errorf("%s: kept", name)
+		}
+	}
+	e = newEnv(t)
+	seed(e, "running", "u-alice", "", queue.PhaseAwaitingPassword)
+	if a := send(e, "session", `{"password": "`+strings.Repeat("a", 1024)+`"}`); a.status != 202 {
+		t.Errorf("1024 bytes: %d %s", a.status, a.body)
+	}
+
+	// A form posted from another site does not give it.
+	e = newEnv(t)
+	seed(e, "running", "u-alice", "", queue.PhaseAwaitingPassword)
+	r := request{method: "POST", path: path, who: "session", cookie: true, contentType: "application/json", body: []byte(good),
+		header: map[string]string{"Sec-Fetch-Site": "cross-site"}}
+	if a := e.do(t, r); a.status != 403 || a.code(t) != problem.CSRF {
+		t.Errorf("cross-site: %d %s", a.status, a.body)
+	}
+
+	// Valkey down: refused, and nothing is half done; if only the queuing fails, the scan is active with the resume
+	// named, and the lost-scan check queues it.
+	e = newEnv(t)
+	id = seed(e, "running", "u-alice", "", queue.PhaseAwaitingPassword)
+	e.fail["SetPhase"] = errors.New("down")
+	if a := send(e, "session", good); a.status != 503 || e.jobs[id].Phase != queue.PhaseAwaitingPassword {
+		t.Errorf("SetPhase down: %d %s", a.status, a.body)
+	}
+	delete(e.fail, "SetPhase")
+	e.fail["Enqueue"] = errors.New("down")
+	if a := send(e, "session", good); a.status != 503 || e.jobs[id].Phase != queue.PhaseActive || e.jobs[id].Task != queue.KindScanResume {
+		t.Errorf("Enqueue down: %d %s", a.status, a.body)
+	}
+}
+
+// endless is a body that never stops, and counts what was read of it.
+type endless struct {
+	prefix string
+	n      int64
+}
+
+func (b *endless) Read(p []byte) (int, error) {
+	if b.n > 64<<20 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	for i := range p {
+		if int(b.n)+i < len(b.prefix) {
+			p[i] = b.prefix[int(b.n)+i]
+		} else {
+			p[i] = 'a'
+		}
+	}
+	b.n += int64(len(p))
+	return len(p), nil
+}
+
+// A password request is read only as far as a password could go.
+func TestPasswordBodyIsBounded(t *testing.T) {
+	e := newEnv(t)
+	seed(e, "running", "u-alice", "", queue.PhaseAwaitingPassword)
+	body := &endless{prefix: `{"password": "`}
+	req := httptest.NewRequestWithContext(t.Context(), "POST", "https://scan.test/v1/scans/019389a6-6e8f-7c3a-9a35-5f0d2c1b7e44/password", body)
+	req.AddCookie(&http.Cookie{Name: identity.CookieName, Value: "session"}) //nolint:gosec // as a client sends it
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	e.s.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || body.n > maxPasswordBody+64<<10 {
+		t.Errorf("%d after reading %d bytes", w.Code, body.n)
+	}
+}
+
 func TestSessions(t *testing.T) {
 	cookie := func(who, path string) request {
 		r := stream(who, path, []byte("x"))
@@ -703,7 +847,7 @@ func TestUnservedPaths(t *testing.T) {
 	e := newEnv(t)
 	for _, r := range []request{
 		{method: "GET", path: "/v1/scans", who: "alice"},
-		{method: "POST", path: "/v1/scans/019389a6-6e8f-7c3a-9a35-5f0d2c1b7e44/password", who: "alice"},
+		{method: "POST", path: "/v1/scans/019389a6-6e8f-7c3a-9a35-5f0d2c1b7e44/other", who: "alice"},
 		{method: "GET", path: "/"},
 	} {
 		if a := e.do(t, r); a.status != 404 || a.code(t) != problem.NotFound {

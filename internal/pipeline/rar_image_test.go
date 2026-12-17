@@ -3,30 +3,19 @@
 package pipeline
 
 import (
-	"context"
-	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
-	"github.com/chitonscan/chitonscan/internal/inspect"
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
 
-// The inspector's tools, in the image the test runs in, and a clamd with the project's test signatures at
-// CHITOND_TEST_CLAMD. The samples were made as internal/inspect/testdata/rar/README.md says.
-const (
-	imageExec     = "/usr/local/bin/inspect-exec"
-	imageChitond  = "/usr/local/bin/chitond"
-	imageMagika   = "/usr/local/bin/magika-pipe"
-	imageBinwalk  = "/usr/local/bin/binwalk-pipe"
-	imageSevenZip = "/usr/lib/7zip/7z"
-	imageUnrar    = "/usr/bin/unrar"
-)
+// A clamd with the project's test signatures is at CHITOND_TEST_CLAMD, and the samples were made as
+// internal/inspect/testdata/rar/README.md says.
+const imageUnrar = "/usr/bin/unrar"
 
 func rarSample(t *testing.T, name string) []byte {
 	t.Helper()
@@ -50,31 +39,7 @@ func TestAppendedRARScanned(t *testing.T) {
 	if socket == "" {
 		t.Skip("CHITOND_TEST_CLAMD is not set")
 	}
-	dir, err := os.MkdirTemp("", "i")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	work := filepath.Join(dir, "work")
-	if err := os.Mkdir(work, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sup, err := inspect.NewSupervisor(inspect.Config{Exec: imageExec, Self: []string{imageChitond, "inspect"},
-		Magika: imageMagika, Binwalk: imageBinwalk, SevenZip: imageSevenZip, WorkDir: work, Log: slog.New(slog.DiscardHandler)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(sup.Close)
-	inspectorSocket := filepath.Join(dir, "s")
-	ctx, stop := context.WithCancel(t.Context())
-	t.Cleanup(stop)
-	go func() { _ = sup.Serve(ctx, inspectorSocket, time.Second) }()
-	client := inspect.NewClient(inspectorSocket, time.Minute)
-	for until := time.Now().Add(time.Minute); client.Ping(t.Context()) != nil; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(until) {
-			t.Fatal("the inspector is not ready")
-		}
-	}
+	client := startInspector(t)
 
 	settings := config.Defaults()
 	run := func(command string, data []byte) scanned {
@@ -84,6 +49,7 @@ func TestAppendedRARScanned(t *testing.T) {
 			func() config.Settings { return settings }).WithRAR(command)
 		a := Artefact{ScanID: "s", Reader: &memory{data: data}}
 		var out scanned
+		var err error
 		out.prepared, err = p.Prepare(t.Context(), a)
 		if err != nil {
 			t.Fatal(err)

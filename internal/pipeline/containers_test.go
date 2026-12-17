@@ -454,3 +454,46 @@ func TestPrepareContainers(t *testing.T) {
 		}
 	}
 }
+
+// An interactive scan whose archive has encrypted headers is not rejected by Prepare for want of the password: it is
+// told to wait, with none of the checks that follow the listing run. With the password every check runs, and a bomb is
+// rejected then; any other scan is rejected as before.
+func TestPrepareNeedsAPassword(t *testing.T) {
+	closed := pack(inspect.Format7z, packed{Closed: true, Entries: []packedEntry{{Name: "a", Data: "x", Size: 5000}}})
+	for name, c := range map[string]struct {
+		interactive bool
+		password    obs.Secret
+		change      func(*config.Settings)
+		needs       bool
+		reason      string
+	}{
+		"interactive, none":     {true, "", nil, true, ""},
+		"not interactive, none": {false, "", nil, false, ReasonEncryptedNoPassword},
+		"interactive, wrong":    {true, "wrong", nil, false, ReasonEncryptedWrongPassword},
+		"interactive, right":    {true, fakePassword, nil, false, ""},
+		"a bomb, none":          {true, "", func(s *config.Settings) { s.ArchiveSize = 100 }, false, ReasonBombLimit},
+		"a bomb, right": {true, fakePassword, func(s *config.Settings) { s.ArchiveSize = 100 }, false,
+			ReasonBombLimit},
+	} {
+		s := config.Defaults()
+		if c.change != nil {
+			c.change(&s)
+		}
+		p := New(&fakeInspector{d: inspect.Detection{Type: sigSevenZip}}, &fakeEngine{}, &fakeHashes{}, nil, 1,
+			func() config.Settings { return s })
+		data := closed
+		if name == "a bomb, none" {
+			data = pack(inspect.Format7z, packed{Entries: []packedEntry{{Name: "a", Data: "x", Size: 5000}}})
+		}
+		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}, Interactive: c.interactive, Password: c.password})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.NeedsPassword != c.needs || got.Found.Reason != c.reason || got.Decided != (c.reason != "") {
+			t.Errorf("%s: %+v", name, got)
+		}
+		if c.needs && (got.Split != nil || got.Found.Rejected || got.Found.Infected) {
+			t.Errorf("%s: a wait carries what it did not finish: %+v", name, got)
+		}
+	}
+}

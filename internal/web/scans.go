@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,8 +25,39 @@ func (s *Server) scanRoutes(handle routeFunc) {
 	handle("GET /ui/api/events", needSession, s.streamEvents)
 }
 
-func scanOf(r records.Scan) Scan {
-	return Scan{Id: r.ID, State: ScanState(r.State), Outcome: r.Outcome, Reason: r.Reason, Via: r.Via,
+// stateAwaitingPassword is a running scan that waits for its archive password: the row says running, and the job
+// record's phase says it waits.
+const stateAwaitingPassword = "awaiting_password"
+
+// awaiting is the scans among rows that wait for a password, from the job records of those still running, in one round
+// trip.
+func (s *Server) awaiting(ctx context.Context, rows []records.Scan) (map[string]bool, error) {
+	var ids []string
+	for _, r := range rows {
+		if r.State != stateCompleted {
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	phases, err := s.Queue.Phases(ctx, ids)
+	if err != nil {
+		return nil, problem.Down(problem.DepValkey, err)
+	}
+	out := make(map[string]bool)
+	for id, phase := range phases {
+		out[id] = phase == queue.PhaseAwaitingPassword
+	}
+	return out, nil
+}
+
+func scanOf(r records.Scan, waiting map[string]bool) Scan {
+	state := r.State
+	if waiting[r.ID] {
+		state = stateAwaitingPassword
+	}
+	return Scan{Id: r.ID, State: ScanState(state), Outcome: r.Outcome, Reason: r.Reason, Via: r.Via,
 		Submitter: r.Submitter, GroupId: r.GroupID, FileName: r.FileName, Size: r.Size, Placement: r.Placement,
 		Caution: r.Caution, ReceivedAt: r.ReceivedAt, CompletedAt: r.CompletedAt}
 }
@@ -87,8 +119,12 @@ func (s *Server) listScans(w http.ResponseWriter, r *http.Request, p identity.Pr
 		next := encodeCursor(records.Cursor{ReceivedAt: last.ReceivedAt, ID: last.ID})
 		out.Next = &next
 	}
+	states, err := s.awaiting(r.Context(), rows)
+	if err != nil {
+		return err
+	}
 	for _, row := range rows {
-		out.Items = append(out.Items, scanOf(row))
+		out.Items = append(out.Items, scanOf(row, states))
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
@@ -136,11 +172,16 @@ func (s *Server) getScan(w http.ResponseWriter, r *http.Request, p identity.Prin
 	if err != nil {
 		return problem.Down(problem.DepDatabase, err)
 	}
-	out := ScanDetail{Scan: scanOf(*row), Sha256: row.SHA256, Detail: row.Detail, Mode: row.Mode, Coverage: row.Coverage,
-		DetectedType: row.DetectedType, SignatureVersion: row.SignatureVersion, CautionReasons: &row.CautionReasons,
-		PlacedTo: row.PlacedTo, PlacementReason: row.PlacementReason, HeldUntil: row.HeldUntil,
-		Findings: make([]Finding, 0, len(row.Findings)),
-		Timeline: make([]TimelineEvent, 0, len(events)),
+	waiting, err := s.awaiting(r.Context(), []records.Scan{*row})
+	if err != nil {
+		return err
+	}
+	out := ScanDetail{Scan: scanOf(*row, waiting), Sha256: row.SHA256, Detail: row.Detail, Mode: row.Mode,
+		Coverage: row.Coverage, DetectedType: row.DetectedType, SignatureVersion: row.SignatureVersion,
+		CautionReasons: &row.CautionReasons, PlacedTo: row.PlacedTo, PlacementReason: row.PlacementReason,
+		HeldUntil: row.HeldUntil,
+		Findings:  make([]Finding, 0, len(row.Findings)),
+		Timeline:  make([]TimelineEvent, 0, len(events)),
 	}
 	canCancel := row.State != stateCompleted && s.Identity.IsSubmitter(p, ref)
 	out.CanCancel = &canCancel

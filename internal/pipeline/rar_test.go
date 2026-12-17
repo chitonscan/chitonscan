@@ -6,6 +6,7 @@ import (
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/inspect"
+	"github.com/chitonscan/chitonscan/internal/obs"
 )
 
 const rarCommand = "/opt/unrar"
@@ -167,6 +168,34 @@ func TestPrepareWalksAProgramWithARARInAZIP(t *testing.T) {
 		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: c.zipped}})
 		if err != nil || (got.Split != nil) != c.walked {
 			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+}
+
+// A RAR appended to a program, with its headers encrypted, cannot be confirmed without the password: an interactive
+// scan waits for it, and any other is rejected.
+func TestPrepareAppendedRARNeedsAPassword(t *testing.T) {
+	rar := pack(inspect.FormatRAR, packed{Closed: true, Entries: []packedEntry{{Name: "a", Data: "fine"}}})
+	data := slices.Concat([]byte("MZ"), make([]byte, 100), rar)
+	for name, c := range map[string]struct {
+		interactive bool
+		password    obs.Secret
+		needs       bool
+		reason      string
+	}{
+		"interactive, none":     {true, "", true, ""},
+		"not interactive, none": {false, "", false, ReasonEncryptedNoPassword},
+		"interactive, wrong":    {true, "wrong", false, ReasonEncryptedWrongPassword},
+	} {
+		s := config.Defaults()
+		p := New(&fakeInspector{d: inspect.Detection{Type: "pe", RAROffsets: []int64{102}}}, &fakeEngine{}, &fakeHashes{}, nil, 1,
+			func() config.Settings { return s }).WithRAR(rarCommand)
+		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}, Interactive: c.interactive, Password: c.password})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got.NeedsPassword != c.needs || got.Found.Reason != c.reason || got.Decided != (c.reason != "") {
+			t.Errorf("%s: %+v", name, got)
 		}
 	}
 }

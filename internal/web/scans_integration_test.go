@@ -191,3 +191,74 @@ func TestScanCancel(t *testing.T) {
 		t.Errorf("the cancel of a completed scan reached the queue: %+v", j)
 	}
 }
+
+// A scan waiting for its archive password says so in the list and the detail, from its job record: the row says
+// running. A scan that is completed, or has no record, is what its row says.
+func TestScanAwaitingAPassword(t *testing.T) {
+	h := newHarness(t)
+	me := h.as()
+	group := h.group()
+	h.member(me.id, group, "submit")
+
+	waiting := h.scan(me.id, group, "ui", "running")
+	h.reserve(waiting, group)
+	active := h.scan(me.id, group, "ui", "running")
+	h.reserve(active, group)
+	for _, id := range []string{waiting, active} {
+		err := h.queue.SetPhase(t.Context(), id, queue.PhaseChange{From: queue.PhaseReserved, To: queue.PhaseActive,
+			Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := h.queue.SetPhase(t.Context(), waiting, queue.PhaseChange{From: queue.PhaseActive, To: queue.PhaseAwaitingPassword,
+		Set: queue.Job{WaitUntil: 99}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrecorded := h.scan(me.id, group, "ui", "received")
+	// A completed row whose job record still says it waits is what its row says.
+	done := h.scan(me.id, group, "ui", "completed")
+	h.reserve(done, group)
+	for _, move := range []queue.PhaseChange{
+		{From: queue.PhaseReserved, To: queue.PhaseActive, Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare}},
+		{From: queue.PhaseActive, To: queue.PhaseAwaitingPassword, Set: queue.Job{WaitUntil: 99}},
+	} {
+		if err := h.queue.SetPhase(t.Context(), done, move); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var list ScanList
+	h.do(&me, "GET", "/ui/api/scans", nil).into(t, &list)
+	got := map[string]ScanState{}
+	for _, s := range list.Items {
+		got[s.Id] = s.State
+	}
+	want := map[string]ScanState{waiting: "awaiting_password", active: Running, unrecorded: Received, done: Completed}
+	if len(got) != len(want) {
+		t.Errorf("list %v", got)
+	}
+	for id, state := range want {
+		if got[id] != state {
+			t.Errorf("list: %s is %q, want %q", id, got[id], state)
+		}
+	}
+	var d ScanDetail
+	h.do(&me, "GET", "/ui/api/scans/"+waiting, nil).into(t, &d)
+	if d.Scan.State != "awaiting_password" || d.CanCancel == nil || !*d.CanCancel {
+		t.Errorf("detail: %q, can cancel %v", d.Scan.State, d.CanCancel)
+	}
+	h.do(&me, "GET", "/ui/api/scans/"+active, nil).into(t, &d)
+	if d.Scan.State != Running {
+		t.Errorf("detail of a running scan: %q", d.Scan.State)
+	}
+
+	// The row is what /v1 says, and what the wait ends with.
+	if a := h.do(&me, "POST", "/ui/api/scans/"+waiting+"/cancel", nil); a.status != http.StatusAccepted {
+		t.Errorf("cancel in the wait: %d %s", a.status, a.body)
+	}
+	if j, _ := h.queue.Job(t.Context(), waiting); j.Outcome != queue.OutcomeFailed || j.Reason != queue.ReasonCancelled {
+		t.Errorf("job %+v", j)
+	}
+}

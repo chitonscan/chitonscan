@@ -38,6 +38,10 @@ type Prepared struct {
 	Decided bool
 	// Split is to be recorded for an archive at or below the file limit that is to be walked.
 	Split *Split
+	// NeedsPassword says that a check needs the archive's password, which an interactive scan has not been given: the
+	// archive's headers are encrypted. Nothing else of the result is meant, and the checks that depend on it are not
+	// run: Prepare is run again with the password, and runs all of them.
+	NeedsPassword bool
 }
 
 // Prepare runs the checks that come before a scan: the type, the whole-file hashes, the archive bomb check, the
@@ -80,6 +84,9 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	// A program with a RAR appended is never left to clamd alone, which does not open what the RAR holds.
 	if reason == "" && isProgram(d.Type) && len(d.RAROffsets) > 0 {
 		confirmed, err := p.confirmAppendedRAR(ctx, a, s, d.RAROffsets)
+		if needsPassword(a, err) {
+			return Prepared{Type: out.Type, Magic: out.Magic, Model: out.Model, Embedded: out.Embedded, NeedsPassword: true}, nil
+		}
 		if rej := rejected(err); rej != nil {
 			found.reject(rej.reason, rej.text)
 			out.Decided = true
@@ -112,6 +119,9 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 
 	if kind != "" {
 		walked, err = p.checkArchive(ctx, kind, a.Reader, s, a.Password, large)
+		if needsPassword(a, err) {
+			return Prepared{Type: out.Type, Magic: out.Magic, Model: out.Model, Embedded: out.Embedded, NeedsPassword: true}, nil
+		}
 		if rej := rejected(err); rej != nil {
 			found.reject(rej.reason, rej.text)
 			out.Decided = true
@@ -146,6 +156,12 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 		out.Decided = true
 	}
 	return out, nil
+}
+
+// needsPassword is whether err is a check meeting encrypted headers in an artefact that may wait for the password.
+func needsPassword(a Artefact, err error) bool {
+	rej := rejected(err)
+	return rej != nil && rej.reason == ReasonEncryptedNoPassword && a.mayWait()
 }
 
 // engineHash records a match of the artefact in the engine's hash signatures.

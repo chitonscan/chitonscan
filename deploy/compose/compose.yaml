@@ -191,6 +191,42 @@ services:
       valkey: {condition: service_healthy}
       seaweedfs: {condition: service_healthy}
 
+  # M4's exit test (cmd/chitond/exit_m4_test.go): a test directory, Dex reading it, and two web pods. Dex is reached by
+  # the name dex on the compose network, and by the test through its published port.
+  slapd:
+    profiles: [exit]
+    build: {context: ./slapd}
+    image: chitonscan-exit/slapd
+    healthcheck:
+      test: ["CMD", "ldapsearch", "-x", "-H", "ldap://localhost", "-b", "dc=example,dc=org", "-s", "base", "-LLL", "dn"]
+      interval: 2s
+      retries: 30
+
+  exit-dex:
+    profiles: [exit]
+    image: ghcr.io/dexidp/dex:v2.41.1
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    networks: {default: {aliases: [dex]}}
+    volumes: ["./dex/config-m4.yaml:/etc/dex/config.yaml:ro"]
+    ports: ["127.0.0.1:5557:5556"]
+    depends_on:
+      slapd: {condition: service_healthy}
+
+  web-a: &web
+    profiles: [exit]
+    image: chitonscan-exit/chitond
+    environment: {CHITOND_ROLE: web, CHITOND_CONFIG: /etc/chitond/web.yaml}
+    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro"]
+    ports: ["127.0.0.1:8444:8080", "127.0.0.1:9093:9090"]
+    depends_on:
+      config-apply: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      exit-dex: {condition: service_started}
+
+  web-b:
+    <<: *web
+    ports: ["127.0.0.1:8445:8080", "127.0.0.1:9094:9090"]
+
   admin-reset:
     profiles: [exit-commands]
     image: chitonscan-exit/chitond

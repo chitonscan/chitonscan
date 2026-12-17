@@ -274,7 +274,7 @@ func (w *Worker) artefact(ctx context.Context, job *queue.Job) (pipeline.Artefac
 		ScanID: job.ID,
 		Reader: reader{st: w.Store, key: originalKey(job.ID), size: job.Size},
 		Hashes: pipeline.Hashes{SHA256: job.SHA256, SHA1: job.SHA1, MD5: job.MD5},
-		Type:   job.Format, SignatureVersion: w.Signatures.Version().Signature,
+		Type:   job.Format, SignatureVersion: w.Signatures.Version().Signature, Interactive: job.Via == viaUI,
 	}
 	pw, err := w.Queue.Password(ctx, job.ID)
 	if err != nil {
