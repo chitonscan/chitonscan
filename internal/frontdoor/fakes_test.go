@@ -379,3 +379,18 @@ func (f *fake) left() [4]int {
 	defer f.mu.Unlock()
 	return [4]int{len(f.jobs), len(f.rows), len(f.objects), len(f.passwords)}
 }
+
+// Cancel is queue.Client.Cancel over the fake's own parts.
+func (f *fake) Cancel(ctx context.Context, id, reason string) error {
+	if err := f.Decide(ctx, id, queue.OutcomeFailed, reason); err != nil {
+		return err
+	}
+	job, err := f.Job(ctx, id)
+	if err != nil {
+		return err
+	}
+	if job != nil && job.Phase != queue.PhaseReserved {
+		_ = f.Enqueue(ctx, queue.Task{Kind: queue.KindFinish, ScanID: id})
+	}
+	return nil
+}

@@ -51,23 +51,33 @@ const (
 	ProblemCodeAlreadyCompleted       ProblemCode = "already_completed"
 	ProblemCodeBadAddress             ProblemCode = "bad_address"
 	ProblemCodeBadExpiry              ProblemCode = "bad_expiry"
+	ProblemCodeBadLevel               ProblemCode = "bad_level"
+	ProblemCodeBadName                ProblemCode = "bad_name"
+	ProblemCodeBadPassword            ProblemCode = "bad_password"
 	ProblemCodeCsrf                   ProblemCode = "csrf"
 	ProblemCodeDependencyUnavailable  ProblemCode = "dependency_unavailable"
+	ProblemCodeExists                 ProblemCode = "exists"
 	ProblemCodeExpired                ProblemCode = "expired"
 	ProblemCodeGroupForbidden         ProblemCode = "group_forbidden"
 	ProblemCodeGroupRequired          ProblemCode = "group_required"
 	ProblemCodeHostNotAllowed         ProblemCode = "host_not_allowed"
 	ProblemCodeInProgress             ProblemCode = "in_progress"
 	ProblemCodeInternalError          ProblemCode = "internal_error"
+	ProblemCodeInvalidConfig          ProblemCode = "invalid_config"
 	ProblemCodeInvalidCredentials     ProblemCode = "invalid_credentials"
 	ProblemCodeInvalidJson            ProblemCode = "invalid_json"
+	ProblemCodeLocalAccountsOff       ProblemCode = "local_accounts_off"
+	ProblemCodeMapped                 ProblemCode = "mapped"
+	ProblemCodeMfaEnforced            ProblemCode = "mfa_enforced"
 	ProblemCodeMfaRequired            ProblemCode = "mfa_required"
 	ProblemCodeMissingCredentials     ProblemCode = "missing_credentials"
 	ProblemCodeNotAwaitingPassword    ProblemCode = "not_awaiting_password"
 	ProblemCodeNotFound               ProblemCode = "not_found"
+	ProblemCodeNotLocal               ProblemCode = "not_local"
 	ProblemCodeOwnerShare             ProblemCode = "owner_share"
 	ProblemCodePasswordChangeRequired ProblemCode = "password_change_required"
 	ProblemCodePermissionInsufficient ProblemCode = "permission_insufficient"
+	ProblemCodeProviderOwned          ProblemCode = "provider_owned"
 	ProblemCodeQueueFull              ProblemCode = "queue_full"
 	ProblemCodeSchema                 ProblemCode = "schema"
 	ProblemCodeStorageCapability      ProblemCode = "storage_capability"
@@ -75,6 +85,7 @@ const (
 	ProblemCodeStorageNotOffered      ProblemCode = "storage_not_offered"
 	ProblemCodeStorageRequired        ProblemCode = "storage_required"
 	ProblemCodeTooLarge               ProblemCode = "too_large"
+	ProblemCodeTooManyAttempts        ProblemCode = "too_many_attempts"
 	ProblemCodeUnsupportedMediaType   ProblemCode = "unsupported_media_type"
 	ProblemCodeUploadTimeout          ProblemCode = "upload_timeout"
 	ProblemCodeUploads                ProblemCode = "uploads"
@@ -89,9 +100,17 @@ func (e ProblemCode) Valid() bool {
 		return true
 	case ProblemCodeBadExpiry:
 		return true
+	case ProblemCodeBadLevel:
+		return true
+	case ProblemCodeBadName:
+		return true
+	case ProblemCodeBadPassword:
+		return true
 	case ProblemCodeCsrf:
 		return true
 	case ProblemCodeDependencyUnavailable:
+		return true
+	case ProblemCodeExists:
 		return true
 	case ProblemCodeExpired:
 		return true
@@ -105,9 +124,17 @@ func (e ProblemCode) Valid() bool {
 		return true
 	case ProblemCodeInternalError:
 		return true
+	case ProblemCodeInvalidConfig:
+		return true
 	case ProblemCodeInvalidCredentials:
 		return true
 	case ProblemCodeInvalidJson:
+		return true
+	case ProblemCodeLocalAccountsOff:
+		return true
+	case ProblemCodeMapped:
+		return true
+	case ProblemCodeMfaEnforced:
 		return true
 	case ProblemCodeMfaRequired:
 		return true
@@ -117,11 +144,15 @@ func (e ProblemCode) Valid() bool {
 		return true
 	case ProblemCodeNotFound:
 		return true
+	case ProblemCodeNotLocal:
+		return true
 	case ProblemCodeOwnerShare:
 		return true
 	case ProblemCodePasswordChangeRequired:
 		return true
 	case ProblemCodePermissionInsufficient:
+		return true
+	case ProblemCodeProviderOwned:
 		return true
 	case ProblemCodeQueueFull:
 		return true
@@ -136,6 +167,8 @@ func (e ProblemCode) Valid() bool {
 	case ProblemCodeStorageRequired:
 		return true
 	case ProblemCodeTooLarge:
+		return true
+	case ProblemCodeTooManyAttempts:
 		return true
 	case ProblemCodeUnsupportedMediaType:
 		return true
@@ -354,6 +387,12 @@ type Problem struct {
 	Status     int    `json:"status"`
 	Title      string `json:"title"`
 	Type       string `json:"type"`
+
+	// Violations The rules a configuration change breaks (invalid_config only).
+	Violations *[]struct {
+		Message string `json:"message"`
+		Rule    string `json:"rule"`
+	} `json:"violations,omitempty"`
 }
 
 // ProblemCode defines model for Problem.Code.

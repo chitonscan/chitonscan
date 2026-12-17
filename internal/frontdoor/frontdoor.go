@@ -19,6 +19,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/obs"
+	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
 	"github.com/chitonscan/chitonscan/internal/store"
@@ -37,7 +38,7 @@ type Queue interface {
 	Reserve(ctx context.Context, r queue.Reservation) error
 	Release(ctx context.Context, scanID string) error
 	SetPhase(ctx context.Context, scanID string, ch queue.PhaseChange) error
-	Decide(ctx context.Context, scanID, outcome, reason string) error
+	Cancel(ctx context.Context, scanID, reason string) error // shared with web
 	Enqueue(ctx context.Context, t queue.Task) error
 	StorePassword(ctx context.Context, scanID, password string) error
 	Subscribe(ctx context.Context, scanID string) (queue.Waiter, error)
@@ -143,7 +144,7 @@ func (s *Server) routes() http.Handler {
 			err := func() error {
 				if byCookie(r) {
 					if err := protect.Check(r); err != nil {
-						return refuse(codeCSRF)
+						return problem.New(problem.CSRF)
 					}
 				}
 				p, err := s.authenticate(r)
@@ -156,13 +157,13 @@ func (s *Server) routes() http.Handler {
 				return
 			}
 			s.limitUnread(w)
-			code := writeProblem(w, err)
+			code := problem.Write(w, err, config.RetryAfter)
 			if upload {
 				obs.RequestsRefused.WithLabelValues(via, code).Inc()
 			} else if pattern == "POST /v1/webhook" {
 				obs.RequestsRefused.WithLabelValues(viaWebhook, code).Inc()
 			}
-			if code == codeInternal || code == codeDependencyUnavailable {
+			if code == problem.Internal || code == problem.DependencyUnavailable {
 				s.Log.Error("frontdoor: request failed", "method", r.Method, "route", pattern, "code", code, "error", err)
 			}
 		})
@@ -171,7 +172,9 @@ func (s *Server) routes() http.Handler {
 	handle("POST /v1/webhook", false, s.webhook)
 	handle("GET /v1/scans/{id}", false, s.get)
 	handle("POST /v1/scans/{id}/cancel", false, s.cancel)
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeProblem(w, refuse(codeNotFound)) })
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		problem.Write(w, problem.New(problem.NotFound), config.RetryAfter)
+	})
 	return mux
 }
 
@@ -211,15 +214,15 @@ func (s *Server) authenticate(r *http.Request) (identity.Principal, error) {
 	switch {
 	case errors.Is(err, identity.ErrInvalidCredentials):
 		if r.Header.Get("Authorization") == "" && !byCookie(r) {
-			return p, refuse(codeMissingCredentials)
+			return p, problem.New(problem.MissingCredentials)
 		}
-		return p, refuse(codeInvalidCredentials)
+		return p, problem.New(problem.InvalidCredentials)
 	case err != nil:
-		return p, down(depDatabase, err)
+		return p, problem.Down(problem.DepDatabase, err)
 	case p.PasswordChange:
-		return p, refuse(codePasswordChangeRequired)
+		return p, problem.New(problem.PasswordChangeRequired)
 	case p.MFAPending:
-		return p, refuse(codeMFARequired)
+		return p, problem.New(problem.MFARequired)
 	}
 	return p, nil
 }

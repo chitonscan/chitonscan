@@ -289,6 +289,7 @@ func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Complet
 	if err := w.Queue.Finished(ctx, job.ID); err != nil {
 		return w.fromQueue(ctx, err)
 	}
+	w.publishCompleted(ctx, job)
 	if job.Via == viaWebhook {
 		if err := w.queueWebhookCallback(ctx, job); err != nil {
 			return err

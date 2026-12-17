@@ -24,6 +24,7 @@ import (
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
 )
@@ -91,7 +92,9 @@ func (a answer) scan(t *testing.T) scanBody {
 
 func (a answer) code(t *testing.T) string {
 	t.Helper()
-	var p problemBody
+	var p struct {
+		Code string `json:"code"`
+	}
 	if err := json.Unmarshal(a.body, &p); err != nil {
 		t.Fatalf("not a problem: %d %s", a.status, a.body)
 	}
@@ -233,10 +236,7 @@ func sorted(s []string) []string {
 }
 
 func TestContractListsMatchTheCode(t *testing.T) {
-	var all []string
-	for c := range codes {
-		all = append(all, c)
-	}
+	all := problem.Codes()
 	for name, got := range map[string][2][]string{
 		"codes":    {enum(t, "problem", "code"), sorted(all)},
 		"outcomes": {enum(t, "scan-result", "outcome"), sorted(queue.Outcomes)},
@@ -290,17 +290,18 @@ func TestContractListsMatchTheCode(t *testing.T) {
 
 func TestEveryProblemIsInTheSchema(t *testing.T) {
 	s := schema(t, "problem")
-	for code, c := range codes {
+	for _, code := range problem.Codes() {
+		status := problem.Status(code)
 		w := httptest.NewRecorder()
-		writeProblem(w, refuse(code))
+		problem.Write(w, problem.New(code), config.RetryAfter)
 		v, err := jsonschema.UnmarshalJSON(bytes.NewReader(w.Body.Bytes()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Validate(v); err != nil || w.Code != c.status {
+		if err := s.Validate(v); err != nil || w.Code != status {
 			t.Errorf("%s: %d %s: %v", code, w.Code, w.Body, err)
 		}
-		retry := c.status == 429 || c.status == 503
+		retry := status == 429 || status == 503
 		if got := w.Header().Get("Retry-After"); (got == "30") != retry {
 			t.Errorf("%s: Retry-After %q", code, got)
 		}
@@ -447,37 +448,37 @@ func TestRefusalsLeaveNothing(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"no credentials", stream("", "", small), nil, 401, codeMissingCredentials},
-		{"unknown token", stream("nobody", "", small), nil, 401, codeInvalidCredentials},
-		{"database at authentication", stream("alice", "", small), map[string]error{"Authenticate": down}, 503, codeDependencyUnavailable},
-		{"async", stream("alice", "?async=yes", small), nil, 400, codeSchema},
-		{"long name", stream("alice", "?name="+strings.Repeat("a", 256), small), nil, 400, codeSchema},
-		{"name with a NUL", stream("alice", "?name=a%00b", small), nil, 400, codeSchema},
-		{"storage from a token", stream("alice", "?storage=x", small), nil, 400, codeStorageNotAllowed},
-		{"content type", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "application/json", body: []byte("{}")}, nil, 403, codeStorageNotOffered},
-		{"no boundary", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "multipart/form-data", body: small}, nil, 415, codeUnsupportedMediaType},
-		{"group required", stream("alice", "", small), map[string]error{"CanSubmit": identity.ErrGroupRequired}, 400, codeGroupRequired},
-		{"group forbidden", stream("alice", "", small), map[string]error{"CanSubmit": identity.ErrGroupForbidden}, 403, codeGroupForbidden},
-		{"permission", stream("alice", "", small), map[string]error{"CanSubmit": identity.ErrPermissionInsufficient}, 403, codePermissionInsufficient},
-		{"database at CanSubmit", stream("alice", "", small), map[string]error{"CanSubmit": down}, 503, codeDependencyUnavailable},
-		{"queue full", stream("alice", "", small), map[string]error{"Reserve": queue.ErrQueueFull}, 503, codeQueueFull},
-		{"owner share", stream("alice", "", small), map[string]error{"Reserve": queue.ErrOwnerShare}, 429, codeOwnerShare},
-		{"valkey at reserve", stream("alice", "", small), map[string]error{"Reserve": down}, 503, codeDependencyUnavailable},
-		{"database at insert", stream("alice", "", small), map[string]error{"Insert": down}, 503, codeDependencyUnavailable},
-		{"database at a multipart insert", multipartOf("alice", "", part{name: "file", file: "f", value: "x"}), map[string]error{"Insert": down}, 503, codeDependencyUnavailable},
-		{"valkey at the password", multipartOf("alice", "", part{name: "archivePassword", value: "p"}, part{name: "file", file: "f", value: "x"}), map[string]error{"StorePassword": down}, 503, codeDependencyUnavailable},
-		{"s3", stream("alice", "", small), map[string]error{"Put": down}, 503, codeDependencyUnavailable},
-		{"valkey at activation", stream("alice", "", small), map[string]error{"SetPhase": down}, 503, codeDependencyUnavailable},
-		{"released meanwhile", stream("alice", "", small), map[string]error{"SetPhase": queue.ErrNotFound}, 408, codeUploadTimeout},
-		{"no file part", multipartOf("alice", "", part{name: "archivePassword", value: "p"}), nil, 400, codeSchema},
-		{"another part first", multipartOf("alice", "", part{name: "other", value: "p"}, part{name: "file", file: "f", value: "x"}), nil, 400, codeSchema},
-		{"a part after the file", multipartOf("alice", "", part{name: "file", file: "f", value: "x"}, part{name: "archivePassword", value: "p"}), nil, 400, codeSchema},
-		{"long password", multipartOf("alice", "", part{name: "archivePassword", value: strings.Repeat("p", 1025)}, part{name: "file", file: "f", value: "x"}), nil, 400, codeSchema},
-		{"long file name", multipartOf("alice", "", part{name: "file", file: strings.Repeat("f", 256), value: "x"}), nil, 400, codeSchema},
+		{"no credentials", stream("", "", small), nil, 401, problem.MissingCredentials},
+		{"unknown token", stream("nobody", "", small), nil, 401, problem.InvalidCredentials},
+		{"database at authentication", stream("alice", "", small), map[string]error{"Authenticate": down}, 503, problem.DependencyUnavailable},
+		{"async", stream("alice", "?async=yes", small), nil, 400, problem.Schema},
+		{"long name", stream("alice", "?name="+strings.Repeat("a", 256), small), nil, 400, problem.Schema},
+		{"name with a NUL", stream("alice", "?name=a%00b", small), nil, 400, problem.Schema},
+		{"storage from a token", stream("alice", "?storage=x", small), nil, 400, problem.StorageNotAllowed},
+		{"content type", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "application/json", body: []byte("{}")}, nil, 403, problem.StorageNotOffered},
+		{"no boundary", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "multipart/form-data", body: small}, nil, 415, problem.UnsupportedMediaType},
+		{"group required", stream("alice", "", small), map[string]error{"CanSubmit": identity.ErrGroupRequired}, 400, problem.GroupRequired},
+		{"group forbidden", stream("alice", "", small), map[string]error{"CanSubmit": identity.ErrGroupForbidden}, 403, problem.GroupForbidden},
+		{"permission", stream("alice", "", small), map[string]error{"CanSubmit": identity.ErrPermissionInsufficient}, 403, problem.PermissionInsufficient},
+		{"database at CanSubmit", stream("alice", "", small), map[string]error{"CanSubmit": down}, 503, problem.DependencyUnavailable},
+		{"queue full", stream("alice", "", small), map[string]error{"Reserve": queue.ErrQueueFull}, 503, problem.QueueFull},
+		{"owner share", stream("alice", "", small), map[string]error{"Reserve": queue.ErrOwnerShare}, 429, problem.OwnerShare},
+		{"valkey at reserve", stream("alice", "", small), map[string]error{"Reserve": down}, 503, problem.DependencyUnavailable},
+		{"database at insert", stream("alice", "", small), map[string]error{"Insert": down}, 503, problem.DependencyUnavailable},
+		{"database at a multipart insert", multipartOf("alice", "", part{name: "file", file: "f", value: "x"}), map[string]error{"Insert": down}, 503, problem.DependencyUnavailable},
+		{"valkey at the password", multipartOf("alice", "", part{name: "archivePassword", value: "p"}, part{name: "file", file: "f", value: "x"}), map[string]error{"StorePassword": down}, 503, problem.DependencyUnavailable},
+		{"s3", stream("alice", "", small), map[string]error{"Put": down}, 503, problem.DependencyUnavailable},
+		{"valkey at activation", stream("alice", "", small), map[string]error{"SetPhase": down}, 503, problem.DependencyUnavailable},
+		{"released meanwhile", stream("alice", "", small), map[string]error{"SetPhase": queue.ErrNotFound}, 408, problem.UploadTimeout},
+		{"no file part", multipartOf("alice", "", part{name: "archivePassword", value: "p"}), nil, 400, problem.Schema},
+		{"another part first", multipartOf("alice", "", part{name: "other", value: "p"}, part{name: "file", file: "f", value: "x"}), nil, 400, problem.Schema},
+		{"a part after the file", multipartOf("alice", "", part{name: "file", file: "f", value: "x"}, part{name: "archivePassword", value: "p"}), nil, 400, problem.Schema},
+		{"long password", multipartOf("alice", "", part{name: "archivePassword", value: strings.Repeat("p", 1025)}, part{name: "file", file: "f", value: "x"}), nil, 400, problem.Schema},
+		{"long file name", multipartOf("alice", "", part{name: "file", file: strings.Repeat("f", 256), value: "x"}), nil, 400, problem.Schema},
 		{"multipart cut short", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "multipart/form-data; boundary=b",
-			body: []byte("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f\"\r\n\r\nabc")}, nil, 400, codeSchema},
-		{"one byte too many", stream("alice", "", make([]byte, testMax+1)), nil, 413, codeTooLarge},
-		{"one byte too many in a part", multipartOf("alice", "", part{name: "file", file: "f", value: strings.Repeat("x", testMax+1)}), nil, 413, codeTooLarge},
+			body: []byte("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f\"\r\n\r\nabc")}, nil, 400, problem.Schema},
+		{"one byte too many", stream("alice", "", make([]byte, testMax+1)), nil, 413, problem.TooLarge},
+		{"one byte too many in a part", multipartOf("alice", "", part{name: "file", file: "f", value: strings.Repeat("x", testMax+1)}), nil, 413, problem.TooLarge},
 	} {
 		e := newEnv(t)
 		for k, v := range tt.fail {
@@ -599,7 +600,7 @@ func TestGet(t *testing.T) {
 		"no such scan":   {method: "GET", path: "/v1/scans/019389a6-0000-7000-8000-000000000000", who: "alice"},
 		"not an id":      {method: "GET", path: "/v1/scans/nonsense", who: "alice"},
 	} {
-		if a := e.do(t, r); a.status != 404 || a.code(t) != codeNotFound {
+		if a := e.do(t, r); a.status != 404 || a.code(t) != problem.NotFound {
 			t.Errorf("%s: %d %s", name, a.status, a.body)
 		}
 	}
@@ -634,7 +635,7 @@ func TestCancel(t *testing.T) {
 		if queued := len(e.tasks) == 1; queued != (phase == queue.PhaseActive) {
 			t.Errorf("%s: tasks %+v", phase, e.tasks)
 		}
-		if a := cancel(e, "alice"); a.status != 409 || a.code(t) != codeAlreadyCompleted {
+		if a := cancel(e, "alice"); a.status != 409 || a.code(t) != problem.AlreadyCompleted {
 			t.Errorf("twice: %d %s", a.status, a.body)
 		}
 	}
@@ -642,7 +643,7 @@ func TestCancel(t *testing.T) {
 	e := newEnv(t)
 	seed(e, "running", "u-alice", "g-team", queue.PhaseActive)
 	// The group's token sees the scan but did not submit it; bob does not see it at all.
-	if a := cancel(e, "team"); a.status != 403 || a.code(t) != codePermissionInsufficient {
+	if a := cancel(e, "team"); a.status != 403 || a.code(t) != problem.PermissionInsufficient {
 		t.Errorf("viewer: %d %s", a.status, a.body)
 	}
 	if a := cancel(e, "bob"); a.status != 404 {
@@ -681,13 +682,13 @@ func TestSessions(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"cross-site", crossSite, 403, codeCSRF},
-		{"another origin", otherOrigin, 403, codeCSRF},
-		{"no storage", cookie("session", ""), 400, codeStorageRequired},
-		{"storage", cookie("session", "?storage=x"), 403, codeStorageNotOffered},
-		{"password to change", cookie("change", "?storage=x"), 403, codePasswordChangeRequired},
-		{"second factor", cookie("mfa", "?storage=x"), 401, codeMFARequired},
-		{"unknown session", cookie("nobody", ""), 401, codeInvalidCredentials},
+		{"cross-site", crossSite, 403, problem.CSRF},
+		{"another origin", otherOrigin, 403, problem.CSRF},
+		{"no storage", cookie("session", ""), 400, problem.StorageRequired},
+		{"storage", cookie("session", "?storage=x"), 403, problem.StorageNotOffered},
+		{"password to change", cookie("change", "?storage=x"), 403, problem.PasswordChangeRequired},
+		{"second factor", cookie("mfa", "?storage=x"), 401, problem.MFARequired},
+		{"unknown session", cookie("nobody", ""), 401, problem.InvalidCredentials},
 		{"a token is not a forgery", tokenCrossSite, 202, ""},
 	} {
 		e := newEnv(t)
@@ -705,7 +706,7 @@ func TestUnservedPaths(t *testing.T) {
 		{method: "POST", path: "/v1/scans/019389a6-6e8f-7c3a-9a35-5f0d2c1b7e44/password", who: "alice"},
 		{method: "GET", path: "/"},
 	} {
-		if a := e.do(t, r); a.status != 404 || a.code(t) != codeNotFound {
+		if a := e.do(t, r); a.status != 404 || a.code(t) != problem.NotFound {
 			t.Errorf("%s %s: %d %s", r.method, r.path, a.status, a.body)
 		}
 	}
@@ -785,7 +786,7 @@ func TestSlowUploadTimesOut(t *testing.T) {
 	w, got := slow(t, base)
 	_, _ = w.Write([]byte("a start"))
 	a := receive(t, "the refusal", got)
-	if a.status != 408 || a.code(t) != codeUploadTimeout {
+	if a.status != 408 || a.code(t) != problem.UploadTimeout {
 		t.Fatalf("%d %s", a.status, a.body)
 	}
 	await(t, "the upload to be given up", func() bool { return e.left() == [4]int{} })
@@ -839,7 +840,7 @@ func TestUploadsPerPod(t *testing.T) {
 	second, two := slow(t, base)
 	await(t, "two uploads", func() bool { return len(e.s.uploads) == 2 })
 	a := e.do(t, stream("alice", "?async=true", []byte("x")))
-	if a.status != 503 || a.code(t) != codeUploads {
+	if a.status != 503 || a.code(t) != problem.Uploads {
 		t.Errorf("the third: %d %s", a.status, a.body)
 	}
 	_ = first.Close()

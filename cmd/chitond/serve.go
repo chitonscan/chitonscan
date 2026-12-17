@@ -47,15 +47,15 @@ func serve(ctx context.Context, e env) error {
 	server := obs.NewServer(string(e.role), dep.TLS.CertFile, dep.TLS.KeyFile, log)
 	server.AddStatus("config", func() any { return reloader.Status() })
 
-	// Web's parts come in work package 4.3.
 	var r role
-	deps := shared{dep: dep, log: log, pool: pool, valkey: vk, config: reloader, server: server}
+	deps := shared{dep: dep, log: log, pool: pool, valkey: vk, config: reloader, server: server, pod: e.pod}
 	switch e.role {
 	case config.RoleIngress:
 		r, err = ingressRole(deps)
 	case config.RoleWorker:
 		r, err = workerRole(deps, config.ClamdConfigDir)
 	case config.RoleWeb:
+		r, err = webRole(deps)
 	}
 	if err != nil {
 		return err

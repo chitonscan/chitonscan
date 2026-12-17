@@ -25,6 +25,8 @@ const (
 	UploadTimeout = 30 * time.Minute
 	// RetryAfter is the retry hint on a refusal.
 	RetryAfter = 30 * time.Second
+	// Heartbeat is how often a worker writes its w:{pod} entry.
+	Heartbeat = 5 * time.Second
 	// StopDelay is how long a stopping ingress stays listening, not ready.
 	StopDelay = 5 * time.Second
 	// DrainTimeout is how long a stopping ingress then gives the requests that are not uploads.

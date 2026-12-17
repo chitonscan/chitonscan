@@ -1,0 +1,891 @@
+openapi: 3.0.3
+info:
+  title: ChitonScan UI API
+  version: '1'
+  license:
+    name: Apache-2.0
+  description: 'The /ui/api and /auth routes of the web role. Not a public contract: it is what the dashboard calls.'
+security:
+- session: []
+paths:
+  /auth/local:
+    post:
+      operationId: signInLocal
+      summary: Sign in with a local password
+      security: []
+      requestBody: {$ref: '#/components/requestBodies/Credentials'}
+      responses:
+        '200': {description: Signed in; the cookie is set, content: {application/json: {schema: {$ref: '#/components/schemas/SignedIn'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/mfa:
+    post:
+      operationId: verifySecondFactor
+      summary: Give a TOTP or recovery code
+      requestBody: {$ref: '#/components/requestBodies/Code'}
+      responses:
+        '204': {description: The session is complete}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/mfa/enrol:
+    post:
+      operationId: enrolSecondFactorFromSignIn
+      summary: Start a second factor, for a session that owes one
+      responses:
+        '200': {description: The seed, content: {application/json: {schema: {$ref: '#/components/schemas/Enrolment'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/mfa/confirm:
+    post:
+      operationId: confirmSecondFactorFromSignIn
+      summary: Confirm a second factor, for a session that owes one
+      requestBody: {$ref: '#/components/requestBodies/Code'}
+      responses:
+        '200': {description: 'The recovery codes, shown once', content: {application/json: {schema: {$ref: '#/components/schemas/RecoveryCodes'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/logout:
+    post:
+      operationId: signOut
+      summary: End this session
+      responses:
+        '204': {description: Signed out}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/oidc/login:
+    get:
+      operationId: oidcLogin
+      summary: Redirect to the provider
+      security: []
+      responses:
+        '302': {description: To the provider}
+  /auth/oidc/callback:
+    get:
+      operationId: oidcCallback
+      summary: The provider's redirect back
+      security: []
+      responses:
+        '302': {description: 'Signed in, to the dashboard'}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/me:
+    get:
+      operationId: getMe
+      summary: The signed-in user
+      responses:
+        '200': {description: The user, content: {application/json: {schema: {$ref: '#/components/schemas/Me'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/me/password:
+    post:
+      operationId: changePassword
+      summary: Change the password
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/PasswordChange'}}}
+      responses:
+        '204': {description: Changed}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/me/mfa/enrol:
+    post:
+      operationId: enrolSecondFactor
+      summary: Start a second factor
+      responses:
+        '200': {description: The seed, content: {application/json: {schema: {$ref: '#/components/schemas/Enrolment'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/me/mfa/confirm:
+    post:
+      operationId: confirmSecondFactor
+      summary: Confirm a second factor
+      requestBody: {$ref: '#/components/requestBodies/Code'}
+      responses:
+        '200': {description: 'The recovery codes, shown once', content: {application/json: {schema: {$ref: '#/components/schemas/RecoveryCodes'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/me/mfa:
+    delete:
+      operationId: removeSecondFactor
+      summary: Remove the second factor
+      responses:
+        '204': {description: Removed}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/me/sessions:
+    get:
+      operationId: listSessions
+      summary: The user's sessions
+      responses:
+        '200': {description: The sessions, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Session'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: endOtherSessions
+      summary: End every session but this one
+      responses:
+        '204': {description: Ended}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/me/sessions/{id}:
+    delete:
+      operationId: endSession
+      summary: End one of the user's sessions
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '204': {description: Ended}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/scans:
+    get:
+      operationId: listScans
+      summary: The scans the user may see, newest first
+      parameters:
+      - {name: group, in: query, schema: {type: string}}
+      - {name: outcome, in: query, schema: {type: string}}
+      - {name: before, in: query, description: The cursor of the last row of the previous page, schema: {type: string}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200': {description: A page, content: {application/json: {schema: {$ref: '#/components/schemas/ScanList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/scans/{id}:
+    get:
+      operationId: getScan
+      summary: One scan, with its findings and timeline
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: The scan, content: {application/json: {schema: {$ref: '#/components/schemas/ScanDetail'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/scans/{id}/cancel:
+    post:
+      operationId: cancelScan
+      summary: Cancel a scan the user submitted
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '202': {description: Cancelling}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/events:
+    get:
+      operationId: events
+      summary: Server-sent events for the user's scans and their groups'
+      responses:
+        '200': {description: A stream of Event, content: {text/event-stream: {schema: {type: string}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/tokens:
+    get:
+      operationId: listTokens
+      summary: The user's personal tokens and their groups' tokens
+      responses:
+        '200': {description: The tokens, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Token'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createToken
+      summary: Make a personal token, or a group token when a group is named
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/TokenCreate'}}}
+      responses:
+        '201': {description: 'The token and its callback secret, shown once', content: {application/json: {schema: {$ref: '#/components/schemas/TokenCreated'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/tokens/{id}:
+    delete:
+      operationId: revokeToken
+      summary: Revoke a token
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '204': {description: Revoked}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/ops/queue:
+    get:
+      operationId: opsQueue
+      summary: The queue's figures, and ingress's status
+      responses:
+        '200': {description: The figures, content: {application/json: {schema: {$ref: '#/components/schemas/OpsQueue'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/ops/workers:
+    get:
+      operationId: opsWorkers
+      summary: The workers, and one worker's status
+      responses:
+        '200': {description: The workers, content: {application/json: {schema: {$ref: '#/components/schemas/OpsWorkers'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/ops/signatures:
+    get:
+      operationId: opsSignatures
+      summary: The signature versions in use
+      responses:
+        '200': {description: The versions, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/SignatureVersion'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/users:
+    get:
+      operationId: adminListUsers
+      summary: The users, by username
+      parameters:
+      - {name: prefix, in: query, schema: {type: string}}
+      - {name: after, in: query, description: The last username of the previous page, schema: {type: string}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200': {description: A page, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/User'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: adminCreateUser
+      summary: Make a local user
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/UserCreate'}}}
+      responses:
+        '201': {description: 'The user and the initial password, shown once', content: {application/json: {schema: {$ref: '#/components/schemas/UserCreated'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/users/{id}:
+    patch:
+      operationId: adminUpdateUser
+      summary: Disable or enable, set the flags, or set the default group
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/UserPatch'}}}
+      responses:
+        '204': {description: Changed}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: adminDeleteUser
+      summary: Delete a user
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '204': {description: Deleted}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/users/{id}/password-reset:
+    post:
+      operationId: adminResetPassword
+      summary: Give a local user a new random password
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 'The password, shown once', content: {application/json: {schema: {$ref: '#/components/schemas/PasswordReset'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/users/{id}/mfa-reset:
+    post:
+      operationId: adminResetSecondFactor
+      summary: Remove a local user's second factor
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '204': {description: Removed}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/groups:
+    get:
+      operationId: adminListGroups
+      summary: The live groups
+      responses:
+        '200': {description: The groups, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Group'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: adminCreateGroup
+      summary: Make a group
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/GroupCreate'}}}
+      responses:
+        '201': {description: The group, content: {application/json: {schema: {$ref: '#/components/schemas/Group'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/groups/{id}:
+    patch:
+      operationId: adminUpdateGroup
+      summary: Set members_must_assign
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/GroupPatch'}}}
+      responses:
+        '204': {description: Changed}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: adminRetireGroup
+      summary: Retire a group
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '204': {description: Retired}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/groups/{id}/members:
+    get:
+      operationId: adminListMembers
+      summary: A group's members
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: The members, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Member'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/groups/{id}/members/{userId}:
+    put:
+      operationId: adminSetMembership
+      summary: Set a user's level in a group
+      parameters:
+      - {$ref: '#/components/parameters/Id'}
+      - {name: userId, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/MemberPut'}}}
+      responses:
+        '204': {description: Set}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: adminRemoveMembership
+      summary: Remove a user from a group
+      parameters:
+      - {$ref: '#/components/parameters/Id'}
+      - {name: userId, in: path, required: true, schema: {type: string}}
+      responses:
+        '204': {description: Removed}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/tokens:
+    get:
+      operationId: adminListTokens
+      summary: Every token, newest first
+      parameters:
+      - {name: group, in: query, schema: {type: string}}
+      - {name: user, in: query, schema: {type: string}}
+      - {name: after, in: query, description: The id of the last token of the previous page, schema: {type: string}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200': {description: A page, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Token'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/tokens/{id}:
+    delete:
+      operationId: adminRevokeToken
+      summary: Revoke any token
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '204': {description: Revoked}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/audit:
+    get:
+      operationId: adminAudit
+      summary: The audit log, newest first
+      parameters:
+      - {name: actor, in: query, schema: {type: string}}
+      - {name: action, in: query, schema: {type: string}}
+      - {name: target, in: query, schema: {type: string}}
+      - {name: before, in: query, description: The id of the last row of the previous page, schema: {type: integer, format: int64}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500}}
+      responses:
+        '200': {description: A page, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/AuditRow'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/settings:
+    get:
+      operationId: getSettings
+      summary: Every setting
+      responses:
+        '200': {description: The settings, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Setting'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      operationId: patchSettings
+      summary: Change settings; a null puts a key back to its default
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: true, nullable: true}}}
+      responses:
+        '204': {description: Changed}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/storage:
+    get:
+      operationId: listStorage
+      summary: The storage locations, without credentials
+      responses:
+        '200': {description: The locations, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/StorageLocation'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/storage/{name}:
+    put:
+      operationId: putStorage
+      summary: Make or change a location
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/StoragePut'}}}
+      responses:
+        '204': {description: Saved}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteStorage
+      summary: Remove a location
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      responses:
+        '204': {description: Removed}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/blocklists:
+    get:
+      operationId: listBlocklists
+      summary: The hash blocklists
+      responses:
+        '200': {description: The lists, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Blocklist'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/blocklists/{name}:
+    put:
+      operationId: putBlocklist
+      summary: Replace a list; one SHA-256 per line, with an optional size after a space
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody:
+        required: true
+        content: {text/plain: {schema: {type: string}}}
+      responses:
+        '204': {description: Saved}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteBlocklist
+      summary: Remove a list
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      responses:
+        '204': {description: Removed}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/admin/oidc-map:
+    get:
+      operationId: getOIDCMap
+      summary: The group map
+      responses:
+        '200': {description: The map, content: {application/json: {schema: {$ref: '#/components/schemas/OIDCMap'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putOIDCMap
+      summary: Replace the group map
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/OIDCMap'}}}
+      responses:
+        '204': {description: Saved}
+        default: {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    session: {type: apiKey, in: cookie, name: __Host-chiton_session}
+  parameters:
+    Id: {name: id, in: path, required: true, schema: {type: string}}
+  requestBodies:
+    Credentials:
+      required: true
+      content: {application/json: {schema: {$ref: '#/components/schemas/Credentials'}}}
+    Code:
+      required: true
+      content: {application/json: {schema: {$ref: '#/components/schemas/Code'}}}
+  responses:
+    Problem:
+      description: A refusal.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+  schemas:
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code]
+      properties:
+        type: {type: string, pattern: '^https://chitonscan\.io/problems/[a-z-]+$'}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        code:
+          type: string
+          enum:
+          - missing_credentials
+          - invalid_credentials
+          - mfa_required
+          - group_forbidden
+          - permission_insufficient
+          - password_change_required
+          - storage_not_offered
+          - csrf
+          - invalid_json
+          - schema
+          - bad_address
+          - host_not_allowed
+          - bad_expiry
+          - expired
+          - group_required
+          - storage_required
+          - storage_not_allowed
+          - not_found
+          - upload_timeout
+          - too_large
+          - unsupported_media_type
+          - already_completed
+          - not_awaiting_password
+          - storage_capability
+          - owner_share
+          - queue_full
+          - uploads
+          - dependency_unavailable
+          - in_progress
+          - internal_error
+          - too_many_attempts
+          - invalid_config
+          - bad_name
+          - bad_level
+          - bad_password
+          - exists
+          - mapped
+          - provider_owned
+          - not_local
+          - local_accounts_off
+          - mfa_enforced
+        detail: {type: string}
+        violations:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [rule, message]
+            properties:
+              rule: {type: string}
+              message: {type: string}
+        retryAfter: {type: integer, minimum: 1}
+    Credentials:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username: {type: string}
+        password: {type: string}
+    Code:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: {type: string}
+    SignedIn:
+      type: object
+      additionalProperties: false
+      required: [mfaPending, enrol, passwordChange]
+      properties:
+        mfaPending: {type: boolean}
+        enrol: {type: boolean}
+        passwordChange: {type: boolean}
+    Enrolment:
+      type: object
+      additionalProperties: false
+      required: [secret, uri]
+      properties:
+        secret: {type: string}
+        uri: {type: string}
+    RecoveryCodes:
+      type: object
+      additionalProperties: false
+      required: [recoveryCodes]
+      properties:
+        recoveryCodes: {type: array, items: {type: string}}
+    PasswordChange:
+      type: object
+      additionalProperties: false
+      required: [current, new]
+      properties:
+        current: {type: string}
+        new: {type: string}
+    Membership:
+      type: object
+      additionalProperties: false
+      required: [groupId, group, permission, membersMustAssign]
+      properties:
+        groupId: {type: string}
+        group: {type: string}
+        permission: {type: string}
+        membersMustAssign: {type: boolean}
+    Me:
+      type: object
+      additionalProperties: false
+      required: [id, username, displayName, isAdmin, isAccountAdmin, groups, mfaEnrolled, mfaRequired, passwordChange, local]
+      properties:
+        id: {type: string}
+        username: {type: string}
+        displayName: {type: string}
+        email: {type: string, nullable: true}
+        isAdmin: {type: boolean}
+        isAccountAdmin: {type: boolean}
+        defaultGroupId: {type: string, nullable: true}
+        groups: {type: array, items: {$ref: '#/components/schemas/Membership'}}
+        mfaEnrolled: {type: boolean}
+        mfaRequired: {type: boolean}
+        passwordChange: {type: boolean}
+        local: {type: boolean}
+    Session:
+      type: object
+      additionalProperties: false
+      required: [id, createdAt, lastSeen, current]
+      properties:
+        id: {type: string}
+        createdAt: {type: string, format: date-time}
+        lastSeen: {type: string, format: date-time}
+        current: {type: boolean}
+    Scan:
+      type: object
+      additionalProperties: false
+      required: [id, state, via, submitter, receivedAt, placement, caution]
+      properties:
+        id: {type: string}
+        state: {type: string, enum: [received, running, completed]}
+        outcome: {type: string, nullable: true}
+        reason: {type: string, nullable: true}
+        via: {type: string}
+        submitter: {type: string}
+        groupId: {type: string, nullable: true}
+        fileName: {type: string, nullable: true}
+        size: {type: integer, format: int64, nullable: true}
+        placement: {type: string}
+        caution: {type: boolean}
+        receivedAt: {type: string, format: date-time}
+        completedAt: {type: string, format: date-time, nullable: true}
+    ScanList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Scan'}}
+        next: {type: string, description: The cursor for the next page; absent on the last}
+    Finding:
+      type: object
+      additionalProperties: false
+      required: [signature, kind, severity, location]
+      properties:
+        signature: {type: string}
+        kind: {type: string}
+        severity: {type: string}
+        location: {type: array, items: {type: string}}
+    TimelineEvent:
+      type: object
+      additionalProperties: false
+      required: [at, event]
+      properties:
+        at: {type: string, format: date-time}
+        event: {type: string}
+        detail: {type: object, additionalProperties: true}
+    ScanDetail:
+      type: object
+      additionalProperties: false
+      required: [scan, findings, timeline]
+      properties:
+        scan: {$ref: '#/components/schemas/Scan'}
+        sha256: {type: string, nullable: true}
+        detail: {type: string, nullable: true}
+        mode: {type: string, nullable: true}
+        coverage: {type: string, nullable: true}
+        detectedType: {type: string, nullable: true}
+        signatureVersion: {type: string, nullable: true}
+        cautionReasons: {type: array, items: {type: string}}
+        placedTo: {type: string, nullable: true}
+        placementReason: {type: string, nullable: true}
+        heldUntil: {type: string, format: date-time, nullable: true}
+        canCancel: {type: boolean}
+        findings: {type: array, items: {$ref: '#/components/schemas/Finding'}}
+        timeline: {type: array, items: {$ref: '#/components/schemas/TimelineEvent'}}
+    Event:
+      type: object
+      additionalProperties: false
+      required: [type, scanId]
+      properties:
+        type: {type: string, enum: [completed, password_required, held]}
+        scanId: {type: string}
+    Token:
+      type: object
+      additionalProperties: false
+      required: [id, kind, ident, label, expiresAt, createdAt]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [personal, group]}
+        ident: {type: string}
+        label: {type: string}
+        ownerId: {type: string, nullable: true}
+        owner: {type: string, nullable: true}
+        groupId: {type: string, nullable: true}
+        group: {type: string, nullable: true}
+        permission: {type: string, nullable: true}
+        expiresAt: {type: string, format: date-time}
+        revokedAt: {type: string, format: date-time, nullable: true}
+        lastUsedAt: {type: string, format: date-time, nullable: true}
+        createdAt: {type: string, format: date-time}
+    TokenCreate:
+      type: object
+      additionalProperties: false
+      required: [label, expiresAt]
+      properties:
+        label: {type: string}
+        expiresAt: {type: string, format: date-time}
+        groupId: {type: string, description: Names the group of a group token}
+        permission: {type: string, description: The level of a group token}
+    TokenCreated:
+      type: object
+      additionalProperties: false
+      required: [token, callbackSecret]
+      properties:
+        token: {type: string}
+        callbackSecret: {type: string}
+    QueueFigures:
+      type: object
+      additionalProperties: false
+      required: [queue, pending, active, scheduled, retry, archived, latencySeconds]
+      properties:
+        queue: {type: string}
+        pending: {type: integer}
+        active: {type: integer}
+        scheduled: {type: integer}
+        retry: {type: integer}
+        archived: {type: integer}
+        latencySeconds: {type: number}
+    StatusSample:
+      type: object
+      additionalProperties: false
+      required: [configured]
+      properties:
+        configured: {type: boolean}
+        reachable: {type: boolean}
+        error: {type: string}
+        status: {type: object, additionalProperties: true}
+    OpsQueue:
+      type: object
+      additionalProperties: false
+      required: [queues, ingress]
+      properties:
+        queues: {type: array, items: {$ref: '#/components/schemas/QueueFigures'}}
+        ingress: {$ref: '#/components/schemas/StatusSample'}
+    Worker:
+      type: object
+      additionalProperties: false
+      required: [pod, slots, busy, signatureVersion, profile, loadedAt, seen]
+      properties:
+        pod: {type: string}
+        slots: {type: integer}
+        busy: {type: integer}
+        signatureVersion: {type: string}
+        profile: {type: string}
+        loadedAt: {type: string, format: date-time}
+        seen: {type: string, format: date-time}
+    OpsWorkers:
+      type: object
+      additionalProperties: false
+      required: [workers, sample]
+      properties:
+        workers: {type: array, items: {$ref: '#/components/schemas/Worker'}}
+        sample: {$ref: '#/components/schemas/StatusSample'}
+    SignatureVersion:
+      type: object
+      additionalProperties: false
+      required: [version, pods, oldestLoadedAt]
+      properties:
+        version: {type: string}
+        pods: {type: integer}
+        oldestLoadedAt: {type: string, format: date-time}
+    User:
+      type: object
+      additionalProperties: false
+      required: [id, username, displayName, isAdmin, isAccountAdmin, disabled, mfaEnrolled, createdAt]
+      properties:
+        id: {type: string}
+        username: {type: string}
+        displayName: {type: string}
+        email: {type: string, nullable: true}
+        issuer: {type: string, nullable: true}
+        isAdmin: {type: boolean}
+        isAccountAdmin: {type: boolean}
+        disabled: {type: boolean}
+        defaultGroupId: {type: string, nullable: true}
+        mfaEnrolled: {type: boolean}
+        createdAt: {type: string, format: date-time}
+    UserCreate:
+      type: object
+      additionalProperties: false
+      required: [username, displayName]
+      properties:
+        username: {type: string}
+        displayName: {type: string}
+        email: {type: string}
+    UserCreated:
+      type: object
+      additionalProperties: false
+      required: [id, password]
+      properties:
+        id: {type: string}
+        password: {type: string}
+    UserPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        disabled: {type: boolean}
+        isAdmin: {type: boolean}
+        isAccountAdmin: {type: boolean}
+        defaultGroupId: {type: string, nullable: true, description: Null clears it}
+    PasswordReset:
+      type: object
+      additionalProperties: false
+      required: [password]
+      properties:
+        password: {type: string}
+    Group:
+      type: object
+      additionalProperties: false
+      required: [id, name, membersMustAssign, members]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        membersMustAssign: {type: boolean}
+        members: {type: integer}
+    GroupCreate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string}
+    GroupPatch:
+      type: object
+      additionalProperties: false
+      required: [membersMustAssign]
+      properties:
+        membersMustAssign: {type: boolean}
+    Member:
+      type: object
+      additionalProperties: false
+      required: [userId, username, permission, source]
+      properties:
+        userId: {type: string}
+        username: {type: string}
+        permission: {type: string}
+        source: {type: string, enum: [local, oidc]}
+    MemberPut:
+      type: object
+      additionalProperties: false
+      required: [permission]
+      properties:
+        permission: {type: string}
+    AuditRow:
+      type: object
+      additionalProperties: false
+      required: [id, at, actorName, action, target, detail]
+      properties:
+        id: {type: integer, format: int64}
+        at: {type: string, format: date-time}
+        actorId: {type: string, nullable: true}
+        actorName: {type: string}
+        action: {type: string}
+        target: {type: string}
+        detail: {type: object, additionalProperties: true}
+        sourceIp: {type: string, nullable: true}
+    Setting:
+      type: object
+      additionalProperties: false
+      required: [key, value, default, set]
+      properties:
+        key: {type: string}
+        value: {nullable: true, description: The value in force}
+        default: {nullable: true, description: The default}
+        set: {type: boolean, description: Whether a row holds it}
+    StorageLocation:
+      type: object
+      additionalProperties: false
+      required: [name, config, hasCredentials]
+      properties:
+        name: {type: string}
+        config: {type: object, additionalProperties: true}
+        hasCredentials: {type: boolean}
+    StoragePut:
+      type: object
+      additionalProperties: false
+      required: [config]
+      properties:
+        config: {type: object, additionalProperties: true}
+        credentials: {type: object, additionalProperties: true, description: Set when given; never returned}
+    Blocklist:
+      type: object
+      additionalProperties: false
+      required: [name, entries]
+      properties:
+        name: {type: string}
+        entries: {type: integer}
+    OIDCMapRow:
+      type: object
+      additionalProperties: false
+      required: [claimValue, groupId, permission]
+      properties:
+        claimValue: {type: string}
+        groupId: {type: string}
+        permission: {type: string}
+    OIDCMap:
+      type: object
+      additionalProperties: false
+      required: [rows]
+      properties:
+        rows: {type: array, items: {$ref: '#/components/schemas/OIDCMapRow'}}

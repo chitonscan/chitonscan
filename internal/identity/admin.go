@@ -39,7 +39,7 @@ func (e *MappedError) Is(target error) bool { return target == ErrMapped }
 
 // domainErrors are the refusals that pass through unchanged; any other failure is PostgreSQL's.
 var domainErrors = []error{ErrForbidden, ErrNotFound, ErrExists, ErrBadName, ErrBadLevel, ErrLocalAccountsOff,
-	ErrNotLocal, ErrProviderOwned, ErrMapped, ErrBadLabel, ErrBadExpiry, ErrGroupForbidden, ErrUnavailable}
+	ErrNotLocal, ErrProviderOwned, ErrMapped, ErrBadLabel, ErrBadExpiry, ErrGroupForbidden, ErrMFAEnforced, ErrUnavailable}
 
 func classify(err error) error {
 	if err == nil || slices.ContainsFunc(domainErrors, func(d error) bool { return errors.Is(err, d) }) {

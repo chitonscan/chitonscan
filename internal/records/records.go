@@ -4,6 +4,7 @@ package records
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -110,6 +111,26 @@ const columns = `id, group_id, via, state, user_id,
 	mode, signature_version, callback_state, callback_until, storage, target, by_reference, placement,
 	placement_reason, placed_to, held_until, caution, caution_reasons, detected_type, coverage, received_at,
 	completed_at`
+
+// Event is one row of scan_events.
+type Event struct {
+	At     time.Time
+	Event  string
+	Detail json.RawMessage
+}
+
+// Events is the scan's timeline, oldest first. A scan with none, or that does not exist, has an empty one.
+func (s *Store) Events(ctx context.Context, id string) ([]Event, error) {
+	rows, err := s.pool.Query(ctx, `SELECT at, event, detail FROM scan_events WHERE scan_id = $1 ORDER BY at`, id)
+	if err != nil {
+		return nil, fmt.Errorf("records: events %s: %w", id, err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Event])
+	if err != nil {
+		return nil, fmt.Errorf("records: events %s: %w", id, err)
+	}
+	return out, nil
+}
 
 // Get is the scan with its findings, if it is completed: they are written with its completion, so a row that is not
 // yet completed has none to show.

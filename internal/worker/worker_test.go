@@ -385,7 +385,7 @@ func TestFinish(t *testing.T) {
 		len(row.Findings) != 1 || row.Findings[0].Signature != "Eicar-Signature" || row.CallbackPending {
 		t.Errorf("row %+v", row)
 	}
-	if got := strings.Join(e.f.calls, ","); got != "RecordsComplete,Finished,DeleteScan,Complete,Finished,DeleteScan,Complete" {
+	if got := strings.Join(e.f.calls, ","); got != "RecordsComplete,Finished,Publish,DeleteScan,Complete,Finished,Publish,DeleteScan,Complete" {
 		t.Errorf("order: %s", got)
 	}
 	if len(e.f.objects) != 0 || e.f.job("s").Phase != queue.PhaseDone {

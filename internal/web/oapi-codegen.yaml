@@ -1,0 +1,14 @@
+# Types only: the handlers are written by hand. A format with no Go type of its own is a plain one, so that the
+# generated file imports only the standard library.
+package: web
+generate:
+  models: true
+output-options:
+  type-mapping:
+    string:
+      formats:
+        uuid:
+          type: string
+        binary:
+          type: "[]byte"
+output: types.gen.go

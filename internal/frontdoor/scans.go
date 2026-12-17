@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
 )
@@ -19,14 +20,14 @@ func (s *Server) scan(r *http.Request) (*records.Scan, identity.ScanRef, error) 
 	var ref identity.ScanRef
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		return nil, ref, refuse(codeNotFound)
+		return nil, ref, problem.New(problem.NotFound)
 	}
 	row, err := s.Records.Get(r.Context(), id.String())
 	switch {
 	case errors.Is(err, records.ErrNotFound):
-		return nil, ref, refuse(codeNotFound)
+		return nil, ref, problem.New(problem.NotFound)
 	case err != nil:
-		return nil, ref, down(depDatabase, err)
+		return nil, ref, problem.Down(problem.DepDatabase, err)
 	}
 	if row.UserID != nil {
 		ref.UserID = *row.UserID
@@ -42,9 +43,9 @@ func (s *Server) visible(r *http.Request, p identity.Principal, ref identity.Sca
 	err := s.Auth.CanView(r.Context(), p, ref)
 	switch {
 	case errors.Is(err, identity.ErrForbidden):
-		return refuse(codeNotFound)
+		return problem.New(problem.NotFound)
 	case err != nil:
-		return down(depDatabase, err)
+		return problem.Down(problem.DepDatabase, err)
 	}
 	return nil
 }
@@ -72,26 +73,17 @@ func (s *Server) cancel(w http.ResponseWriter, r *http.Request, p identity.Princ
 		if err := s.visible(r, p, ref); err != nil {
 			return err
 		}
-		return refuse(codePermissionInsufficient)
+		return problem.New(problem.PermissionInsufficient)
 	}
 	if row.State == stateCompleted {
-		return refuse(codeAlreadyCompleted)
+		return problem.New(problem.AlreadyCompleted)
 	}
-	err = s.Queue.Decide(r.Context(), row.ID, queue.OutcomeFailed, queue.ReasonCancelled)
+	err = s.Queue.Cancel(r.Context(), row.ID, queue.ReasonCancelled)
 	switch {
 	case errors.Is(err, queue.ErrAlreadyDecided) || errors.Is(err, queue.ErrNotFound):
-		return refuse(codeAlreadyCompleted)
+		return problem.New(problem.AlreadyCompleted)
 	case err != nil:
-		return down(depValkey, err)
-	}
-	// A scan still arriving is finished by its upload, which finds it decided. The phase is read after the decision, so
-	// that an upload ending now is not missed by both.
-	job, err := s.Queue.Job(r.Context(), row.ID)
-	if err != nil {
-		return down(depValkey, err) // the lost-scan check queues finish
-	}
-	if job != nil && job.Phase != queue.PhaseReserved {
-		s.enqueue(r.Context(), queue.Task{Kind: queue.KindFinish, ScanID: row.ID})
+		return problem.Down(problem.DepValkey, err) // the lost-scan check queues finish
 	}
 	w.Header().Set("Location", "/v1/scans/"+row.ID)
 	writeJSON(w, http.StatusAccepted, bodyOf(row))

@@ -135,6 +135,9 @@ func TestDeploymentRefusals(t *testing.T) {
 		{"bad port", RoleWorker, strings.Replace(minimal, "net: {", "net: {egress_ports: [0], ", 1), "net.egress_ports"},
 		{"bad range", RoleWorker, strings.Replace(minimal, "10.42.0.0/16", "10.42.0.0/33", 1), "net.cluster_ranges"},
 		{"bad s3.url", RoleWorker, strings.Replace(minimal, "http://seaweedfs", "s3://seaweedfs", 1), "s3.url: the scheme"},
+		{"bad trusted proxy", RoleWeb, strings.Replace(minimal, `web: {public_url: "https://scan.example"}`, `web: {public_url: "https://scan.example", trusted_proxies: [10.0.0.0/33]}`, 1) + "admin: {password_file: a}\n", "web.trusted_proxies"},
+		{"status url without a scheme", RoleWeb, strings.Replace(minimal, `web: {public_url: "https://scan.example"}`, `web: {public_url: "https://scan.example", worker_status_url: "worker:8080/status"}`, 1) + "admin: {password_file: a}\n", "web.worker_status_url must be an http or https URL"},
+		{"status url with another scheme", RoleWeb, strings.Replace(minimal, `web: {public_url: "https://scan.example"}`, `web: {public_url: "https://scan.example", ingress_status_url: "ftp://x/status"}`, 1) + "admin: {password_file: a}\n", "web.ingress_status_url must be an http or https URL"},
 		{"unknown role", "scanner", minimal, "unknown role"},
 	}
 	for _, c := range cases {
@@ -257,6 +260,58 @@ func TestFilesReadable(t *testing.T) {
 	write(strings.Replace(yaml, "/work", "/work?ca="+file("s3-ca"), 1))
 	if _, err := LoadDeployment(cfg, RoleWorker, log); err == nil || !strings.Contains(err.Error(), "s3.url's ca") {
 		t.Errorf("missing s3 ca: error %v", err)
+	}
+}
+
+// The three settings of web's status page: the proxies it trusts, the two status URLs, and the CA for reading them.
+func TestWebStatusSettings(t *testing.T) {
+	yaml := strings.Replace(minimal, `web: {public_url: "https://scan.example"}`, `web: {public_url: "https://scan.example",
+		trusted_proxies: [10.1.0.0/16, 192.0.2.9], ingress_status_url: "https://ingress:8443/status",
+		worker_status_url: "http://worker:8080/status"}`, 1) + "admin: {password_file: /s/admin}\ntls: {ca_file: /s/ca}\n"
+	yaml = strings.Replace(yaml, "tls: {cert_file: /s/tls.crt, key_file: /s/tls.key}\n", "", 1)
+	yaml = strings.Replace(yaml, "tls: {ca_file: /s/ca}", "tls: {cert_file: /s/tls.crt, key_file: /s/tls.key, ca_file: /s/ca}", 1)
+	d, err := parseDeployment([]byte(yaml), RoleWeb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := prefixes("10.1.0.0/16", "192.0.2.9/32"); !reflect.DeepEqual(d.TrustedNets, want) {
+		t.Errorf("trusted %v, want %v", d.TrustedNets, want)
+	}
+	if d.Web.IngressStatusURL != "https://ingress:8443/status" || d.Web.WorkerStatusURL != "http://worker:8080/status" ||
+		d.TLS.CAFile != "/s/ca" {
+		t.Errorf("%+v %+v", d.Web, d.TLS)
+	}
+	// Not set: nothing is trusted, and the status page shows what it has no URL for as not configured.
+	d, err = parseDeployment([]byte(minimal+"admin: {password_file: /s/admin}\n"), RoleWeb)
+	if err != nil || len(d.TrustedNets) != 0 || d.Web.IngressStatusURL != "" || d.TLS.CAFile != "" {
+		t.Errorf("defaults: %+v, %v", d, err)
+	}
+}
+
+// tls.ca_file is read by web only, and only web is refused for it: the other roles do not use it.
+func TestCAFileIsWebs(t *testing.T) {
+	dir := t.TempDir()
+	for _, k := range []string{"url_file", "key_file", "password_file", "credentials_file", "tls.crt", "tls.key"} {
+		if err := os.WriteFile(filepath.Join(dir, k), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := func(n string) string { return filepath.Join(dir, n) }
+	yaml := strings.NewReplacer("/s/db", f("url_file"), "/s/key", f("key_file"), "/s/valkey", f("password_file"),
+		"/s/s3", f("credentials_file"), "/s/tls.crt", f("tls.crt"), "/s/tls.key", f("tls.key")).Replace(minimal)
+	yaml = strings.Replace(yaml, "key_file: "+f("tls.key"), "key_file: "+f("tls.key")+", ca_file: "+f("missing-ca"), 1)
+	cfg := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfg, []byte(yaml+"admin: {password_file: x}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.DiscardHandler)
+	if _, err := LoadDeployment(cfg, RoleWeb, log); err == nil || !strings.Contains(err.Error(), "tls.ca_file") {
+		t.Errorf("web with a missing ca_file: %v", err)
+	}
+	for _, r := range []Role{RoleIngress, RoleWorker} {
+		if _, err := LoadDeployment(cfg, r, log); err != nil {
+			t.Errorf("%s: %v", r, err)
+		}
 	}
 }
 

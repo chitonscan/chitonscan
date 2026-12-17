@@ -1,0 +1,198 @@
+//go:build integration
+
+package queue
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+)
+
+// A cancel decides the scan Failed with the reason it is given, queues finish once the scan is past reserved, and not
+// before; a scan that is decided is not cancelled again.
+func TestCancel(t *testing.T) {
+	rdb := testValkey(t)
+	c := NewClient(rdb)
+
+	// Still reserved: the upload that ends later queues finish.
+	reserve(t, c, "r1", "o")
+	if err := c.Cancel(t.Context(), "r1", ReasonCancelled); err != nil {
+		t.Fatal(err)
+	}
+	if j := mustJob(t, c, "r1"); j.Outcome != OutcomeFailed || j.Reason != ReasonCancelled {
+		t.Errorf("reserved: %+v", j)
+	}
+	if queued(t, rdb, "finish", "r1:finish") {
+		t.Error("a reserved scan's finish was queued by the cancel")
+	}
+
+	// Active: finish is queued, with the reason given.
+	reserve(t, c, "a1", "o")
+	activate(t, c, "a1")
+	if err := c.Cancel(t.Context(), "a1", ReasonPermissionRevoked); err != nil {
+		t.Fatal(err)
+	}
+	if j := mustJob(t, c, "a1"); j.Outcome != OutcomeFailed || j.Reason != ReasonPermissionRevoked {
+		t.Errorf("active: %+v", j)
+	}
+	if !queued(t, rdb, "finish", "a1:finish") {
+		t.Error("an active scan's finish was not queued")
+	}
+
+	if err := c.Cancel(t.Context(), "a1", ReasonCancelled); !errors.Is(err, ErrAlreadyDecided) {
+		t.Errorf("cancelling a decided scan: %v", err)
+	}
+	if err := c.Cancel(t.Context(), "nobody", ReasonCancelled); !errors.Is(err, ErrNotFound) {
+		t.Errorf("cancelling a scan that is not there: %v", err)
+	}
+	// Decided as clean first: a cancel does not undo it.
+	reserve(t, c, "d1", "o")
+	activate(t, c, "d1")
+	if err := c.Decide(t.Context(), "d1", OutcomeClean, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Cancel(t.Context(), "d1", ReasonCancelled); !errors.Is(err, ErrAlreadyDecided) {
+		t.Errorf("cancelling a clean scan: %v", err)
+	}
+	if j := mustJob(t, c, "d1"); j.Outcome != OutcomeClean {
+		t.Errorf("the outcome changed to %q", j.Outcome)
+	}
+}
+
+// An event goes to the scan's user and, when it is assigned, its group, and to no one else; a failure to publish is
+// not an error.
+func TestPublish(t *testing.T) {
+	rdb := testValkey(t)
+	c := NewClient(rdb).WithLogger(quiet())
+	ps := rdb.PSubscribe(t.Context(), EventPattern)
+	defer func() { _ = ps.Close() }()
+	if _, err := ps.Receive(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ch := ps.Channel()
+
+	got := func(n int) []string {
+		var out []string
+		for range n {
+			select {
+			case m := <-ch:
+				out = append(out, m.Channel+" "+m.Payload)
+			case <-time.After(5 * time.Second):
+				t.Fatalf("heard %v, want %d messages", out, n)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	c.Publish(t.Context(), "u1", &Job{Group: "g1"}, Event{Type: EventCompleted, ScanID: "s1"})
+	want := []string{
+		`chiton:ev:group:g1 {"type":"completed","scanId":"s1"}`,
+		`chiton:ev:user:u1 {"type":"completed","scanId":"s1"}`,
+	}
+	if g := got(2); !slices.Equal(g, want) {
+		t.Errorf("assigned scan: %v", g)
+	}
+	c.Publish(t.Context(), "u1", &Job{}, Event{Type: EventPasswordRequired, ScanID: "s2"})
+	if g := got(1); g[0] != `chiton:ev:user:u1 {"type":"password_required","scanId":"s2"}` {
+		t.Errorf("unassigned scan: %v", g)
+	}
+	// A group token's scan has no user.
+	c.Publish(t.Context(), "", &Job{Group: "g1"}, Event{Type: EventHeld, ScanID: "s3"})
+	if g := got(1); g[0] != `chiton:ev:group:g1 {"type":"held","scanId":"s3"}` {
+		t.Errorf("a scan with no user: %v", g)
+	}
+	select {
+	case m := <-ch:
+		t.Errorf("an extra message: %s %s", m.Channel, m.Payload)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	kind, id, ok := ParseChannel(UserChannel("u9"))
+	if !ok || kind != "user" || id != "u9" {
+		t.Errorf("ParseChannel: %q %q %v", kind, id, ok)
+	}
+	for _, bad := range []string{"chiton:fin:x", "chiton:ev:user:", "chiton:ev:other:x", "x"} {
+		if _, _, ok := ParseChannel(bad); ok {
+			t.Errorf("ParseChannel(%q) is ok", bad)
+		}
+	}
+	// A client that is closed cannot publish: logged, and nothing returned or thrown.
+	dead := NewClient(testValkey(t)).WithLogger(quiet())
+	_ = dead.rdb.Close()
+	dead.Publish(t.Context(), "u1", &Job{Group: "g1"}, Event{Type: EventCompleted, ScanID: "s4"})
+}
+
+// A worker's entry is read back, goes by itself after its time to live, and is written again by the next beat.
+func TestHeartbeat(t *testing.T) {
+	rdb := testValkey(t)
+	c := NewClient(rdb)
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	c.now = func() time.Time { return base }
+	loaded := base.Add(-time.Hour)
+	for _, h := range []Heartbeat{
+		{Pod: "w-b", Slots: 4, Busy: 1, SignatureVersion: "daily-2", Profile: "p2", LoadedAt: loaded},
+		{Pod: "w-a", Slots: 8, Busy: 0, SignatureVersion: "daily-1", Profile: "p1", LoadedAt: loaded},
+	} {
+		if err := c.WriteHeartbeat(t.Context(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := c.Workers(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(got, func(a, b Heartbeat) int { return int(a.Pod[2]) - int(b.Pod[2]) })
+	want := []Heartbeat{
+		{Pod: "w-a", Slots: 8, Busy: 0, SignatureVersion: "daily-1", Profile: "p1", LoadedAt: loaded, Seen: base},
+		{Pod: "w-b", Slots: 4, Busy: 1, SignatureVersion: "daily-2", Profile: "p2", LoadedAt: loaded, Seen: base},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("workers:\n got %+v\nwant %+v", got, want)
+	}
+	ttl, err := rdb.TTL(t.Context(), "chiton:w:w-a").Result()
+	if err != nil || ttl <= 0 || ttl > HeartbeatTTL {
+		t.Errorf("ttl %v, %v", ttl, err)
+	}
+	if HeartbeatTTL != 3*config.Heartbeat {
+		t.Errorf("the time to live is %v, three beats are %v", HeartbeatTTL, 3*config.Heartbeat)
+	}
+	// A pod that stops writing is gone.
+	if err := rdb.PExpire(t.Context(), "chiton:w:w-b", time.Millisecond).Err(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got, err = c.Workers(t.Context()); err != nil || len(got) != 1 || got[0].Pod != "w-a" {
+		t.Errorf("after expiry: %+v, %v", got, err)
+	}
+}
+
+// Stats has every queue, in name order, and zeros for one nothing was queued to.
+func TestStats(t *testing.T) {
+	rdb := testValkey(t)
+	c := NewClient(rdb)
+	reserve(t, c, "s1", "o")
+	activate(t, c, "s1")
+	if err := c.Enqueue(t.Context(), Task{Kind: KindPrepare, ScanID: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Stats(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, q := range got {
+		names = append(names, q.Queue)
+		if q.Queue == "prepare" && q.Pending != 1 {
+			t.Errorf("prepare: %+v", q)
+		}
+		if q.Queue != "prepare" && q.Pending+q.Active+q.Scheduled+q.Retry+q.Archived != 0 {
+			t.Errorf("%s: %+v", q.Queue, q)
+		}
+	}
+	if want := []string{"callback", "finish", "maintenance", "part", "prepare", "scan", "transfer"}; !slices.Equal(names, want) {
+		t.Errorf("queues %v, want %v", names, want)
+	}
+}
