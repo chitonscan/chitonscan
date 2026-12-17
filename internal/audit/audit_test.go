@@ -8,7 +8,7 @@ import (
 
 // designActions is the list in the system design's Audit log section (system/identity.md), in its order.
 var designActions = []string{"token.create", "token.revoke", "user.create", "user.disable", "user.enable",
-	"user.delete", "user.role", "membership.set", "membership.remove", "group.create", "group.retire",
+	"user.delete", "user.role", "membership.set", "membership.remove", "group.create", "group.update", "group.retire",
 	"user.password_reset", "user.mfa_reset", "session.revoke_all", "user.bootstrap", "setting.set", "storage.set",
 	"storage.remove", "oidc_map.set", "blocklist.set"}
 
