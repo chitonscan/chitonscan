@@ -109,6 +109,26 @@ jobs:
       - name: Exit test
         run: go test -tags exit -timeout 30m -run ExitM3 -v -count=1 ./cmd/chitond
 
+  # M4's exit test: Dex over a test directory, two web pods, ingress and a worker, in a compose project of its own. It
+  # waits for the provider's refresh to show a change, which takes up to two refresh intervals plus a margin.
+  exit-m4:
+    name: exit test M4 (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Exit test
+        run: go test -tags exit -timeout 30m -run ExitM4 -v -count=1 ./cmd/chitond
+
   inspector:
     name: inspector image (${{ matrix.arch }})
     needs: test
