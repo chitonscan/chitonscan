@@ -16,8 +16,8 @@ import (
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
 
-// keepaliveEvery is how often an event stream writes a comment, checks its session again, and re-reads its user's
-// groups.
+// keepaliveEvery is how often an event stream writes a comment, checks that its session is still valid (without
+// using it) and re-reads its user's groups.
 const keepaliveEvery = 15 * time.Second
 
 // dedupeFor is how long the same event is not repeated to a stream.
@@ -172,7 +172,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, p identity
 				return nil
 			}
 		case <-tick.C:
-			if _, err := s.Identity.Authenticate(r); err != nil {
+			if err := s.Identity.SessionValid(r); err != nil {
 				return nil // the session ended, or the user was disabled: the stream ends with it
 			}
 			now, err := s.Identity.ViewableGroups(r.Context(), p)

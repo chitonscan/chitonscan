@@ -5,6 +5,8 @@ package identity
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
@@ -708,4 +710,38 @@ func TestAdminResetsRefuseAHigherFlag(t *testing.T) {
 	// An account administrator may reset their own, and a user's who holds no flag.
 	_, err = e.web.ResetPassword(t.Context(), actor(aa), aa)
 	must(t, err)
+}
+
+// SessionValid refuses a session that does not exist, is revoked, expired or idle, or whose user is disabled, and
+// writes nothing: it is not use, so it does not keep a session from going idle.
+func TestSessionValid(t *testing.T) {
+	e := newEnv(t)
+	idle := time.Duration(e.snap.Settings.AuthSessionIdle)
+	user := e.user(t, uniq("sv"))
+	live := e.session(t, user)
+	must(t, e.web.SessionValid(cookie2(live)))
+
+	stale := fmt.Sprintf("last_seen = now() - interval '%d seconds'", int(idle.Seconds())-30)
+	e.sql(t, fmt.Sprintf("UPDATE sessions SET %s WHERE id_hash = sha256('%s'::bytea)", stale, live))
+	must(t, e.web.SessionValid(cookie2(live)))
+	if e.count(t, fmt.Sprintf("SELECT count(*) FROM sessions WHERE user_id = '%s' AND last_seen < now() - interval '%d seconds'",
+		user, int(idle.Seconds())-60)) != 1 {
+		t.Error("SessionValid wrote last_seen")
+	}
+
+	for name, c := range map[string]struct{ change string }{
+		"revoked": {"revoked_at = now()"},
+		"expired": {"expires_at = now() - interval '1 second'"},
+		"idle":    {fmt.Sprintf("last_seen = now() - interval '%d seconds'", int(idle.Seconds())+30)},
+	} {
+		ck := e.session(t, e.user(t, uniq("sv")))
+		e.sql(t, fmt.Sprintf("UPDATE sessions SET %s WHERE id_hash = sha256('%s'::bytea)", c.change, ck))
+		isErr(t, name, e.web.SessionValid(cookie2(ck)), ErrInvalidCredentials)
+	}
+	gone := e.user(t, uniq("sv"))
+	ck := e.session(t, gone)
+	e.sql(t, fmt.Sprintf("UPDATE users SET disabled_at = now() WHERE id = '%s'", gone))
+	isErr(t, "a disabled user", e.web.SessionValid(cookie2(ck)), ErrInvalidCredentials)
+	isErr(t, "an unknown cookie", e.web.SessionValid(cookie2(uniq("nope"))), ErrInvalidCredentials)
+	isErr(t, "no cookie", e.web.SessionValid(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)), ErrInvalidCredentials)
 }

@@ -104,6 +104,32 @@ func (s *Service) authToken(ctx context.Context, value string) (Principal, error
 }
 
 func (s *Service) authSession(ctx context.Context, cookie string) (Principal, error) {
+	p, err := s.readSession(ctx, cookie)
+	if err != nil {
+		return Principal{}, err
+	}
+	now := s.now()
+	if _, err := s.pool.Exec(ctx, `UPDATE sessions SET last_seen = $2 WHERE id_hash = $1 AND last_seen < $3`,
+		hashOf([]byte(cookie)), now, now.Add(-time.Minute)); err != nil {
+		s.log.Debug("identity: last_seen not written", "error", err)
+	}
+	return p, nil
+}
+
+// SessionValid says whether the request's session cookie still names a live session: one that exists, is not revoked,
+// expired or idle, and whose user is not disabled. Unlike Authenticate it does not count as use: last_seen is not
+// written, so a caller that checks on a timer, such as an open event stream, does not keep the session alive.
+func (s *Service) SessionValid(r *http.Request) error {
+	c, err := r.Cookie(CookieName)
+	if err != nil || c.Value == "" {
+		return ErrInvalidCredentials
+	}
+	_, err = s.readSession(r.Context(), c.Value)
+	return err
+}
+
+// readSession resolves a session cookie without writing anything.
+func (s *Service) readSession(ctx context.Context, cookie string) (Principal, error) {
 	now := s.now()
 	idHash := hashOf([]byte(cookie))
 	var userID, username string
@@ -125,10 +151,6 @@ func (s *Service) authSession(ctx context.Context, cookie string) (Principal, er
 		return Principal{}, unavailable(err)
 	case now.Sub(lastSeen) > time.Duration(s.settings().AuthSessionIdle):
 		return Principal{}, ErrInvalidCredentials
-	}
-	if _, err := s.pool.Exec(ctx, `UPDATE sessions SET last_seen = $2 WHERE id_hash = $1 AND last_seen < $3`,
-		idHash, now, now.Add(-time.Minute)); err != nil {
-		s.log.Debug("identity: last_seen not written", "error", err)
 	}
 	return Principal{Kind: KindSession, UserID: userID, IsAdmin: isAdmin, IsAccountAdmin: isAccountAdmin,
 		PasswordChange: passwordChange, MFAPending: !mfaDone, Name: username}, nil
