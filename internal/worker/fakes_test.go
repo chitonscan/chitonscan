@@ -36,7 +36,9 @@ type fake struct {
 	fail   map[string]error // by method name
 	calls  []string         // the calls that changed something, in order
 	events []string         // "user type scan" of each event published
-	beats  []queue.Heartbeat
+	// beforeHead runs, with f.mu held, at the start of each Head: a test makes another request act in between.
+	beforeHead func(key string)
+	beats      []queue.Heartbeat
 
 	jobs       map[string]*queue.Job
 	parts      map[string]map[string]queue.PartResult
@@ -732,6 +734,9 @@ func (f *fake) Head(_ context.Context, key string) (int64, time.Time, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.beforeHead != nil {
+		f.beforeHead(key)
+	}
 	b, ok := f.objects[key]
 	if !ok {
 		return 0, time.Time{}, store.ErrNotFound
@@ -785,6 +790,24 @@ func (r recordsOf) HeldBefore(_ context.Context, t time.Time, limit int) ([]reco
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (r recordsOf) ExpirePlacement(_ context.Context, id, from string) (bool, error) {
+	if err := r.failure("ExpirePlacement"); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.scans[id]
+	if s == nil {
+		return false, records.ErrNotFound
+	}
+	if s.Placement != from {
+		return false, nil
+	}
+	s.Placement = placementExpired
+	r.calls = append(r.calls, "ExpirePlacement "+from)
+	return true, nil
 }
 
 func (r recordsOf) CountHeld(context.Context) (int, error) {

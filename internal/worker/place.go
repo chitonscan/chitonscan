@@ -193,7 +193,7 @@ func (w *Worker) Place(ctx context.Context, scanID string, payload json.RawMessa
 		if gone, err := w.originalGone(ctx, row); err != nil {
 			return err
 		} else if gone {
-			return w.expire(ctx, row)
+			return w.expire(ctx, row, placementPending)
 		}
 	}
 	if t.Kind == placeDiscard {
@@ -284,12 +284,17 @@ func (w *Worker) originalGone(ctx context.Context, row *records.Scan) (bool, err
 	return false, nil
 }
 
-// expire ends a held upload that the bucket no longer has: its placement is expired.
-func (w *Worker) expire(ctx context.Context, row *records.Scan) error {
-	if err := w.Records.SetPlacement(ctx, row.ID, records.Placement{State: placementExpired}); err != nil {
+// expire ends a held upload that the bucket no longer has: its placement is expired, but only from the placement
+// the caller saw (held for retention, pending for a move or discard), so that a move that has completed meanwhile is
+// not overwritten.
+func (w *Worker) expire(ctx context.Context, row *records.Scan, from string) error {
+	changed, err := w.Records.ExpirePlacement(ctx, row.ID, from)
+	if err != nil {
 		return w.fromDB(ctx, err)
 	}
-	w.endEvent(ctx, row, eventExpired, nil)
+	if changed {
+		w.endEvent(ctx, row, eventExpired, nil)
+	}
 	return nil
 }
 

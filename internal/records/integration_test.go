@@ -706,7 +706,7 @@ func TestPendingCallbacks(t *testing.T) {
 	_, err = tx.Exec(ctx, "SET LOCAL enable_seqscan = off")
 	must(t, err)
 	rows, err := tx.Query(ctx, `EXPLAIN SELECT id FROM scans WHERE callback_state = 'pending' AND state = 'completed'
-		AND placement_at < now() ORDER BY placement_at`)
+		AND completed_at < now() ORDER BY completed_at`)
 	must(t, err)
 	for rows.Next() {
 		var line string
@@ -765,7 +765,7 @@ func TestPendingPlacements(t *testing.T) {
 	_, err = tx.Exec(ctx, "SET LOCAL enable_seqscan = off")
 	must(t, err)
 	rows, err := tx.Query(ctx, `EXPLAIN SELECT id FROM scans WHERE placement = 'pending' AND state = 'completed'
-		AND completed_at < now() ORDER BY completed_at`)
+		AND placement_at < now() ORDER BY placement_at`)
 	must(t, err)
 	for rows.Next() {
 		var line string
@@ -895,5 +895,35 @@ func TestRetainKeepsHeldAndPending(t *testing.T) {
 	}
 	if _, err := e.worker.Get(ctx, done.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("the done scan is deleted: %v", err)
+	}
+}
+
+func TestExpirePlacement(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	held, pending, done := e.placementOf(t, "held", nil), e.placementOf(t, "pending", nil), e.placementOf(t, "done", nil)
+	for _, c := range []struct {
+		s    *Scan
+		from string
+		want bool
+	}{
+		{held, "pending", false}, // a move has not claimed it: a pending expiry does not apply
+		{pending, "held", false}, // a claimed one is not expired by retention
+		{done, "held", false},    // a move that completed is left as it is
+		{done, "pending", false},
+		{held, "held", true},
+		{pending, "pending", true},
+	} {
+		got, err := e.worker.ExpirePlacement(ctx, c.s.ID, c.from)
+		must(t, err)
+		if got != c.want {
+			t.Errorf("ExpirePlacement(%s) of scan %s: %v, want %v", c.from, c.s.ID[:4], got, c.want)
+		}
+	}
+	if row, _ := e.worker.Get(ctx, done.ID); row.Placement != "done" {
+		t.Errorf("a completed move was overwritten: %s", row.Placement)
+	}
+	if row, _ := e.worker.Get(ctx, held.ID); row.Placement != "expired" {
+		t.Errorf("held to expired: %s", row.Placement)
 	}
 }

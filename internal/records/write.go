@@ -169,6 +169,18 @@ func (s *Store) ClaimHeld(ctx context.Context, id string) (bool, error) {
 	return tag.RowsAffected() == 1, nil
 }
 
+// ExpirePlacement ends a held upload that the bucket no longer has: placement goes from the state given, held for the
+// retention task and pending for a move or discard that found the original gone, to expired. It says whether it did; a
+// row that has moved on meanwhile (a move that completed, say) is left as it is.
+func (s *Store) ExpirePlacement(ctx context.Context, id, from string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE scans SET placement = 'expired', placement_reason = NULL
+		WHERE id = $1 AND placement = $2`, id, from)
+	if err != nil {
+		return false, fmt.Errorf("records: expire %s: %w", id, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // Unclaim puts a claimed upload back to held, for a task that could not be queued. A row that is no longer pending is
 // left as it is.
 func (s *Store) Unclaim(ctx context.Context, id string) error {

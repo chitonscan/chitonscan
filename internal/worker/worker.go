@@ -95,6 +95,7 @@ type Records interface {
 	PendingPlacements(ctx context.Context, olderThan time.Time) ([]records.Scan, error)
 	HeldBefore(ctx context.Context, t time.Time, limit int) ([]records.Scan, error)
 	CountHeld(ctx context.Context) (int, error)
+	ExpirePlacement(ctx context.Context, scanID, from string) (bool, error)
 }
 
 // Pinger is the inspector, or clamd: whether it answers.

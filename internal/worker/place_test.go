@@ -697,3 +697,43 @@ func TestStorageTaskCountsHeldUploads(t *testing.T) {
 		t.Errorf("held_uploads %v, want 2", got)
 	}
 }
+
+// Retention lists a held upload, its user moves it, and retention then finds the original gone: the placement the
+// move reached is not overwritten.
+func TestRetentionDoesNotExpireAnUploadThatMovedOn(t *testing.T) {
+	e := newEnv(t)
+	now := time.Date(2026, 12, 17, 3, 17, 0, 0, time.UTC)
+	e.w.now = func() time.Time { return now }
+	past := now.Add(-time.Hour)
+	e.f.scans["s"] = &records.Scan{ID: "s", Placement: placementHeld, HeldUntil: &past}
+	e.f.objects[originalKey("s")] = []byte("x")
+	e.f.beforeHead = func(key string) { // the move completes between the listing and the check
+		e.f.scans["s"].Placement = placementDone
+		delete(e.f.objects, key)
+	}
+	if err := e.w.Retention(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.f.scans["s"].Placement; got != placementDone {
+		t.Errorf("placement %q, want done: expiry overwrote the move", got)
+	}
+	if got := e.f.called("Event"); len(got) != 0 {
+		t.Errorf("an expiry that did not happen is in the timeline: %v", got)
+	}
+}
+
+// A move or discard task that finds the original gone expires the upload only while it is pending.
+func TestGoneUploadExpiresOnlyFromPending(t *testing.T) {
+	e := newEnv(t)
+	e.withLocations()
+	e.heldUpload(t)
+	delete(e.f.objects, originalKey("s"))
+	task := e.claim(t, placeTask{Kind: placeDiscard})
+	e.f.beforeHead = func(string) { e.f.scans["s"].Placement = placementDone } // the lost-scan check or another task
+	if err := e.w.Place(t.Context(), "s", task); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.f.scans["s"].Placement; got != placementDone {
+		t.Errorf("placement %q, want done", got)
+	}
+}

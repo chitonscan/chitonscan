@@ -289,7 +289,7 @@ func (w *Worker) Retention(ctx context.Context) error {
 		if !gone {
 			continue
 		}
-		if err := w.expire(ctx, &held[i]); err != nil {
+		if err := w.expire(ctx, &held[i], placementHeld); err != nil {
 			return err
 		}
 		expired++
