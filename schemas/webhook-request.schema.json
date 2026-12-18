@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://chitonscan.io/schemas/webhook-request.schema.json",
   "title": "Webhook request",
-  "description": "The body of POST /v1/webhook. A scan by reference (storage and path) is refused until a storage location can exist.",
+  "description": "The body of POST /v1/webhook. It names an artefact by address (artefactUrl) or in a storage location (storage and path).",
   "type": "object",
   "additionalProperties": false,
   "required": [

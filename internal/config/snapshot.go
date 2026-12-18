@@ -44,6 +44,7 @@ type Location struct {
 		Clean    string `json:"clean"`
 		PUA      string `json:"pua"`
 		Infected string `json:"infected"`
+		Unsure   string `json:"unsure"`
 	} `json:"outcome_paths"`
 
 	S3          S3URL  `json:"-"` // URL, parsed
@@ -232,11 +233,13 @@ func rules(s *Snapshot, dep *Deployment) []Violation {
 			} else if loc.Record == "move" && loc.Type != "volume" {
 				add("location_type", "storage location %s: record move is only for a volume location", name)
 			} else if loc.Record == "move" && loc.OutcomePaths == nil {
-				add("location_type", "storage location %s: record move needs outcome_paths clean, pua and infected", name)
+				add("location_type", "storage location %s: record move needs outcome_paths clean, pua, infected and unsure", name)
 			}
 		}
 		if op := loc.OutcomePaths; op != nil {
-			for _, p := range []struct{ field, path string }{{"clean", op.Clean}, {"pua", op.PUA}, {"infected", op.Infected}} {
+			for _, p := range []struct{ field, path string }{
+				{"clean", op.Clean}, {"pua", op.PUA}, {"infected", op.Infected}, {"unsure", op.Unsure},
+			} {
 				if !validPath(p.path) {
 					add(
 						"location_type",

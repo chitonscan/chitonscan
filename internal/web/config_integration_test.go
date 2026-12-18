@@ -198,7 +198,7 @@ func TestStorage(t *testing.T) {
 	boss := h.admin()
 	hear := h.listen()
 	volume := map[string]any{"config": map[string]any{"type": "volume", "path": "/data/in", "deliver": true,
-		"outcome_paths": map[string]string{"clean": "clean", "pua": "pua", "infected": "infected"}}}
+		"outcome_paths": map[string]string{"clean": "clean", "pua": "pua", "infected": "infected", "unsure": "unsure"}}}
 
 	if a := h.do(&boss, "PUT", "/ui/api/admin/storage/data", volume); a.status != http.StatusNoContent {
 		t.Fatalf("%d %s", a.status, a.body)

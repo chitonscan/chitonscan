@@ -5,6 +5,7 @@ import Login from '../src/pages/Login.svelte';
 import Mfa from '../src/pages/Mfa.svelte';
 import ScanDetail from '../src/pages/ScanDetail.svelte';
 import Scans from '../src/pages/Scans.svelte';
+import Upload from '../src/pages/Upload.svelte';
 import { route } from '../src/lib/router.svelte';
 import { refresh, reset, session } from '../src/lib/session.svelte';
 import { me, problem, scan, serve } from './helpers';
@@ -300,5 +301,29 @@ describe('Keys', () => {
     expect(body).not.toHaveProperty('groupId');
     await fireEvent.click(screen.getByRole('button', { name: 'I have kept them' }));
     expect(screen.queryByText('cs_tok_abc')).toBeNull();
+  });
+});
+
+describe('Upload', () => {
+  it('offers the locations the service lists for the user', async () => {
+    const calls = serve({
+      'GET /ui/api/storage': { status: 200, body: [{ name: 'builds', unsure: 'review', infected: 'delete' }] },
+    });
+    render(Upload);
+    expect(await screen.findByRole('option', { name: 'builds' })).toBeInTheDocument();
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toContain('GET /ui/api/storage');
+    expect(screen.queryByText(/No destination is offered to you yet/)).toBeNull();
+  });
+
+  it('says so when nothing is offered', async () => {
+    serve({ 'GET /ui/api/storage': { status: 200, body: [] } });
+    render(Upload);
+    expect(await screen.findByText(/No destination is offered to you yet/)).toBeInTheDocument();
+  });
+
+  it('shows why the locations could not be read', async () => {
+    serve({ 'GET /ui/api/storage': problem(503, 'dependency_unavailable') });
+    render(Upload);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
   });
 });

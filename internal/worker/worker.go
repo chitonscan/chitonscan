@@ -1,9 +1,6 @@
 // Package worker is what each task does: the stage functions that queue runs, and the worker pod's signature watch.
 // It holds no logic about content (pipeline's) and no storage code (store's and records'). See docs/lld/worker.md in
 // chitonscan-design.
-//
-// References, placement and the periodic tasks are not built yet: scans are uploads and webhooks, in the working
-// store, with no storage location.
 package worker
 
 import (
@@ -22,6 +19,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 	"github.com/chitonscan/chitonscan/internal/store"
 )
 
@@ -75,6 +73,9 @@ type Store interface {
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	GetRange(ctx context.Context, key string, off, n int64) (io.ReadCloser, error)
 	DeleteScan(ctx context.Context, scanID string, keepOriginal bool) error
+	// For an upload that is held, and one whose original may still be there.
+	Hold(ctx context.Context, key string) (time.Time, error)
+	Head(ctx context.Context, key string) (size int64, expires time.Time, err error)
 }
 
 // Records is records.
@@ -90,6 +91,8 @@ type Records interface {
 	Delete(ctx context.Context, scanID string) error
 	SetResume(ctx context.Context, scanID, callbackURL string) error
 	Retain(ctx context.Context, before time.Time) (deleted int, err error)
+	SetPlacement(ctx context.Context, scanID string, p records.Placement) error
+	PendingPlacements(ctx context.Context, olderThan time.Time) ([]records.Scan, error)
 }
 
 // Pinger is the inspector, or clamd: whether it answers.
@@ -106,6 +109,7 @@ type Deps struct {
 	Inspector  Inspector
 	Engine     Pinger
 	Fetcher    Fetcher
+	Locations  Locations
 	Notifier   Notifier
 	Cache      Cache  // nil when there is none
 	Blocklists Loaded // nil when there is none; the version of the lists clamd has
@@ -132,8 +136,8 @@ func New(d Deps) *Worker {
 // Handlers are the stages, for queue.Server.
 func (w *Worker) Handlers() queue.Handlers {
 	return queue.Handlers{Prepare: w.Prepare, Scan: w.Scan, Part: w.Part, Finish: w.Finish, FinishGaveUp: w.FinishGaveUp,
-		Callback: w.Callback, Periodic: map[string]func(context.Context) error{
-			queue.KindLost: w.Lost, queue.KindRetention: w.Retention,
+		Place: w.Place, PlaceGaveUp: w.PlaceGaveUp, Callback: w.Callback, Periodic: map[string]func(context.Context) error{
+			queue.KindLost: w.Lost, queue.KindRetention: w.Retention, queue.KindStorage: w.Storage,
 		}}
 }
 
@@ -182,11 +186,17 @@ func (w *Worker) fromStore(ctx context.Context, err error) error {
 // or clamd. A cancelled ctx is the worker stopping or the scan decided, which the queue tells apart.
 func (w *Worker) fromPipeline(ctx context.Context, err error, tool Pinger) error {
 	var se *storeError
+	var pe *placeError
 	switch {
 	case ctx.Err() != nil:
 		return fmt.Errorf("%w: %w", queue.ErrNotYet, err)
 	case errors.As(err, &se):
 		return w.fromStore(ctx, se.err)
+	case errors.As(err, &pe) && errors.Is(pe.err, storage.ErrGone):
+		// A version that disappears mid-scan ends the scan.
+		return w.fetchFailed(ctx, pe.scanID, "the artefact is gone or has changed")
+	case errors.As(err, &pe):
+		return w.fromLocations(ctx, pe.err)
 	}
 	pctx, cancel := context.WithTimeout(ctx, w.retryDelay)
 	defer cancel()
@@ -270,9 +280,17 @@ func originalKey(scanID string) string { return "artefacts/" + scanID + "/origin
 
 // artefact is the scan's artefact, as pipeline takes it, with the password given for it.
 func (w *Worker) artefact(ctx context.Context, job *queue.Job) (pipeline.Artefact, error) {
+	var rd pipeline.Reader = reader{st: w.Store, key: originalKey(job.ID), size: job.Size}
+	if job.InPlace {
+		in, err := w.inPlace(job)
+		if err != nil {
+			return pipeline.Artefact{}, err
+		}
+		rd = in
+	}
 	a := pipeline.Artefact{
 		ScanID: job.ID,
-		Reader: reader{st: w.Store, key: originalKey(job.ID), size: job.Size},
+		Reader: rd,
 		Hashes: pipeline.Hashes{SHA256: job.SHA256, SHA1: job.SHA1, MD5: job.MD5},
 		Type:   job.Format, SignatureVersion: w.Signatures.Version().Signature, Interactive: job.Via == viaUI,
 	}

@@ -14,9 +14,9 @@ import (
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/netguard"
-	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/storage"
 )
 
 const (
@@ -66,15 +66,14 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Prin
 		return err
 	}
 	owner, err := s.Auth.CanSubmit(r.Context(), p, deref(req.Group))
-	switch {
-	case errors.Is(err, identity.ErrGroupRequired):
-		return problem.New(problem.GroupRequired)
-	case errors.Is(err, identity.ErrGroupForbidden):
-		return problem.New(problem.GroupForbidden)
-	case errors.Is(err, identity.ErrForbidden):
-		return problem.New(problem.PermissionInsufficient)
-	case err != nil:
-		return problem.Down(problem.DepDatabase, err)
+	if err := submitError(err); err != nil {
+		return err
+	}
+	byReference := req.Storage != nil
+	if byReference {
+		if err := s.checkStorage(r.Context(), p, *req.Storage, *req.Path, storage.Reference); err != nil {
+			return err
+		}
 	}
 	record, err := queue.Webhook{URL: artefact, Token: deref(req.Token), CallbackURL: *req.CallbackURL,
 		KeyID: p.TokenID}.Encode()
@@ -86,50 +85,10 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Prin
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
 	defer cancel()
 	u := upload{webhook: &webhookJob{jobID: deref(req.JobID), expiresAt: expires, record: record}}
-	row, err := s.reserve(ctx, p, owner, u, settings)
-	var duplicate *duplicateScan
-	if errors.As(err, &duplicate) {
-		return s.repeated(ctx, w, duplicate.id)
+	if byReference {
+		u.reference, u.storage, u.target = true, *req.Storage, *req.Path
 	}
-	if err != nil {
-		return err
-	}
-	if err := s.insert(ctx, row); err != nil {
-		s.giveUp(ctx, row.ID)
-		return err
-	}
-	if password := deref(req.ArchivePassword); password != "" {
-		if err := s.Queue.StorePassword(ctx, row.ID, password); err != nil {
-			s.giveUp(ctx, row.ID)
-			return problem.Down(problem.DepValkey, err)
-		}
-	}
-	err = s.Queue.SetPhase(ctx, row.ID, queue.PhaseChange{
-		From: queue.PhaseReserved, To: queue.PhaseActive, Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare},
-	})
-	decided := errors.Is(err, queue.ErrAlreadyDecided)
-	switch {
-	case err == nil || decided:
-	case errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrPhase):
-		s.discard(ctx, row.ID) // released by the lost-scan check meanwhile
-		return problem.Down(problem.DepValkey, err)
-	default:
-		s.giveUp(ctx, row.ID)
-		return problem.Down(problem.DepValkey, err)
-	}
-
-	// The scan is active: it goes on whatever happens to its row or its queuing here.
-	if err := s.Records.SetResume(ctx, row.ID, *req.CallbackURL); err != nil {
-		s.Log.Warn("frontdoor: resume not written", "scan", row.ID, "error", err)
-	}
-	obs.ScansRequested.WithLabelValues(viaWebhook).Inc()
-	kind := queue.KindPrepare
-	if decided {
-		kind = queue.KindFinish
-	}
-	s.enqueue(ctx, queue.Task{Kind: kind, ScanID: row.ID})
-	s.answer(ctx, w, row, false)
-	return nil
+	return s.admitAsync(ctx, w, p, owner, u, settings, deref(req.ArchivePassword), *req.CallbackURL, viaWebhook)
 }
 
 // repeated answers a webhook whose jobId was used before: 202 with that scan, and nothing is started.
@@ -220,10 +179,11 @@ func (s *Server) checkWebhook(req *webhookRequest, settings config.Settings, now
 	if err != nil {
 		return bad("expiresAt is a date and time")
 	}
-	if byReference {
-		return "", time.Time{}, problem.New(problem.StorageNotOffered) // no location can exist yet
+	addresses := []string{*req.CallbackURL}
+	if artefact != nil {
+		addresses = append(addresses, *artefact)
 	}
-	for _, u := range []string{*artefact, *req.CallbackURL} {
+	for _, u := range addresses {
 		if _, err := s.Addresses.CheckURL(u); errors.Is(err, netguard.ErrHostNotAllowed) {
 			return "", time.Time{}, problem.New(problem.HostNotAllowed)
 		} else if err != nil {
@@ -236,7 +196,7 @@ func (s *Server) checkWebhook(req *webhookRequest, settings config.Settings, now
 	case expires.After(now.Add(time.Duration(settings.WebhookMaxExpiry))):
 		return "", time.Time{}, problem.New(problem.BadExpiry)
 	}
-	return *artefact, expires, nil
+	return deref(artefact), expires, nil
 }
 
 func deref(s *string) string {

@@ -324,6 +324,13 @@ type OIDCMapRow struct {
 	Permission string `json:"permission"`
 }
 
+// OfferedLocation A location an upload may be delivered to. An unsure or infected result goes to the location of that name, or is deleted when it is delete.
+type OfferedLocation struct {
+	Infected string `json:"infected"`
+	Name     string `json:"name"`
+	Unsure   string `json:"unsure"`
+}
+
 // OpsQueue defines model for OpsQueue.
 type OpsQueue struct {
 	Ingress StatusSample   `json:"ingress"`

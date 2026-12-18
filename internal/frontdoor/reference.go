@@ -1,0 +1,172 @@
+package frontdoor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/obs"
+	"github.com/chitonscan/chitonscan/internal/problem"
+	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/storage"
+)
+
+// maxReferenceBody is the longest body of a reference, in bytes.
+const maxReferenceBody = 64 << 10
+
+// referenceRequest is the body of a reference (schemas/scan-request.schema.json). A field that is absent and one that
+// is null are the same.
+type referenceRequest struct {
+	Group           *string `json:"group"`
+	Storage         *string `json:"storage"`
+	Path            *string `json:"path"`
+	ArchivePassword *string `json:"archivePassword"`
+}
+
+var referenceFields = []string{"group", "storage", "path", "archivePassword"}
+
+// checkStorage is the admission check for a location: it exists, is offered to the caller, allows what is asked, and
+// the path is allowed.
+func (s *Server) checkStorage(ctx context.Context, p identity.Principal, location, path string,
+	need storage.Capability) error {
+	username, groups, err := s.Auth.Offering(ctx, p)
+	if err != nil {
+		return problem.Down(problem.DepDatabase, err)
+	}
+	err = s.Locations.Check(location, path, need, storage.Subject{Username: username, GroupIDs: groups})
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, storage.ErrNotOffered):
+		return problem.New(problem.StorageNotOffered)
+	case errors.Is(err, storage.ErrCapability):
+		return problem.New(problem.StorageCapability)
+	case errors.Is(err, storage.ErrBadPath):
+		return problem.With(problem.Schema, "the path is relative, with no empty, . or .. segment and no control "+
+			"character, at most 255 bytes a segment and 1,024 in all")
+	}
+	return err
+}
+
+// reference answers POST /v1/scans with a JSON body: it admits a scan of an artefact in a storage location and queues
+// its preparation, which reads it. It never waits for the result.
+func (s *Server) reference(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxReferenceBody))
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return problem.New(problem.TooLarge)
+	case err != nil:
+		return problem.New(problem.InvalidJSON)
+	}
+	var fields map[string]json.RawMessage
+	var kind *json.UnmarshalTypeError
+	switch err := json.Unmarshal(body, &fields); {
+	case err == nil:
+	case errors.As(err, &kind):
+		return problem.With(problem.Schema, "the body is not a JSON object")
+	default:
+		return problem.New(problem.InvalidJSON)
+	}
+	for name := range fields {
+		if !slices.Contains(referenceFields, name) {
+			return problem.With(problem.Schema, "the body is not a scan request")
+		}
+	}
+	var req referenceRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return problem.With(problem.Schema, "a field has the wrong type")
+	}
+	switch {
+	case req.Storage == nil || req.Path == nil:
+		return problem.With(problem.Schema, "storage and path are required")
+	case req.Group != nil && !validName(*req.Group):
+		return problem.With(problem.Schema, "group is not a group name")
+	case req.ArchivePassword != nil && len(*req.ArchivePassword) > maxPassword:
+		return problem.With(problem.Schema, "archivePassword is at most 1024 bytes")
+	}
+	settings := s.Config().Settings
+	owner, err := s.Auth.CanSubmit(r.Context(), p, deref(req.Group))
+	if err := submitError(err); err != nil {
+		return err
+	}
+	if err := s.checkStorage(r.Context(), p, *req.Storage, *req.Path, storage.Reference); err != nil {
+		return err
+	}
+	// Once admitted, the scan is carried through whether or not the client stays.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
+	defer cancel()
+	u := upload{reference: true, storage: *req.Storage, target: *req.Path}
+	return s.admitAsync(ctx, w, p, owner, u, settings, deref(req.ArchivePassword), "", viaAPI)
+}
+
+// admitAsync is the rest of a webhook or a reference, which have no body to store: the reservation and the row, the
+// password, the move to active, and the queuing of its preparation, answered with 202. resume is the callback address,
+// or empty for a scan with none.
+func (s *Server) admitAsync(ctx context.Context, w http.ResponseWriter, p identity.Principal, owner identity.Owner,
+	u upload, settings config.Settings, password, resume, via string) error {
+	row, err := s.reserve(ctx, p, owner, u, settings)
+	var duplicate *duplicateScan
+	if errors.As(err, &duplicate) {
+		return s.repeated(ctx, w, duplicate.id)
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.insert(ctx, row); err != nil {
+		s.giveUp(ctx, row.ID)
+		return err
+	}
+	if password != "" {
+		if err := s.Queue.StorePassword(ctx, row.ID, password); err != nil {
+			s.giveUp(ctx, row.ID)
+			return problem.Down(problem.DepValkey, err)
+		}
+	}
+	err = s.Queue.SetPhase(ctx, row.ID, queue.PhaseChange{
+		From: queue.PhaseReserved, To: queue.PhaseActive, Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare},
+	})
+	decided := errors.Is(err, queue.ErrAlreadyDecided)
+	switch {
+	case err == nil || decided:
+	case errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrPhase):
+		s.discard(ctx, row.ID) // released by the lost-scan check meanwhile
+		return problem.Down(problem.DepValkey, err)
+	default:
+		s.giveUp(ctx, row.ID)
+		return problem.Down(problem.DepValkey, err)
+	}
+
+	// The scan is active: it goes on whatever happens to its row or its queuing here.
+	if err := s.Records.SetResume(ctx, row.ID, resume); err != nil {
+		s.Log.Warn("frontdoor: resume not written", "scan", row.ID, "error", err)
+	}
+	obs.ScansRequested.WithLabelValues(via).Inc()
+	kind := queue.KindPrepare
+	if decided {
+		kind = queue.KindFinish
+	}
+	s.enqueue(ctx, queue.Task{Kind: kind, ScanID: row.ID})
+	s.answer(ctx, w, row, false)
+	return nil
+}
+
+// submitError is the problem for an error of CanSubmit, nil for none.
+func submitError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, identity.ErrGroupRequired):
+		return problem.New(problem.GroupRequired)
+	case errors.Is(err, identity.ErrGroupForbidden):
+		return problem.New(problem.GroupForbidden)
+	case errors.Is(err, identity.ErrForbidden):
+		return problem.New(problem.PermissionInsufficient)
+	}
+	return problem.Down(problem.DepDatabase, err)
+}

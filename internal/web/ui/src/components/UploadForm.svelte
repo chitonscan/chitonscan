@@ -1,12 +1,12 @@
 <script lang="ts">
-  import type { Membership } from '../api/types';
+  import type { Membership, OfferedLocation } from '../api/types';
   import ProblemText from './ProblemText.svelte';
   import { bytes } from '../lib/format';
   import { upload } from '../lib/upload';
 
   interface Props {
     /** The `deliver` locations offered to the user; none greys the file control out, with the reason. */
-    targets: string[];
+    targets: OfferedLocation[];
     groups: Membership[];
     defaultGroupId?: string | null;
     uploaded: (scanId: string) => void;
@@ -23,6 +23,10 @@
   let busy = $state(false);
   let error = $state<unknown>(null);
   const ready = $derived(target !== '');
+  const where = $derived(targets.find((t) => t.name === target));
+
+  /** What becomes of a result that is not clean: the location it goes to, or that it is deleted. */
+  const goes = (to: string) => (to === 'delete' ? 'is deleted' : `goes to ${to}`);
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -34,7 +38,7 @@
     const form = new FormData();
     if (password) form.append('archivePassword', password);
     form.append('file', file);
-    const query = new URLSearchParams({ async: 'true', storage: target });
+    const query = new URLSearchParams({ async: 'true', storage: target, name: file.name });
     if (group) query.set('group', group);
     try {
       const r = await upload<{ scanId: string }>(`/v1/scans?${query}`, form, (s, t) => {
@@ -62,9 +66,15 @@
     Send a clean file to
     <select bind:value={target} disabled={targets.length === 0} required>
       <option value="">Choose a destination</option>
-      {#each targets as t (t)}<option value={t}>{t}</option>{/each}
+      {#each targets as t (t.name)}<option value={t.name}>{t.name}</option>{/each}
     </select>
   </label>
+  {#if where}
+    <p class="muted" id="where">
+      A file that is clean goes to {where.name}. A file that is infected {goes(where.infected)}, and one that cannot be
+      called clean or infected {goes(where.unsure)}.
+    </p>
+  {/if}
   <label>
     Group
     <select bind:value={() => group, (v) => (chosen = v)}>

@@ -31,6 +31,7 @@ func routesNeeding() []route {
 		{"GET", "/ui/api/me/sessions", nil, needSession},
 		{"DELETE", "/ui/api/me/sessions/" + anID, nil, needSession},
 		{"DELETE", "/ui/api/me/sessions", nil, needSession},
+		{"GET", "/ui/api/storage", nil, needSession},
 		{"GET", "/ui/api/scans", nil, needSession},
 		{"GET", "/ui/api/scans/" + anID, nil, needSession},
 		{"POST", "/ui/api/scans/" + anID + "/cancel", nil, needSession},

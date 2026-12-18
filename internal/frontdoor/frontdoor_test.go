@@ -27,9 +27,22 @@ import (
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 )
 
 const testMax = 64 << 10
+
+// testLocations are the locations of the tests: builds is alice's and takes both uploads and references; shared is the
+// group g-team's; archive takes references only; drop takes uploads only; nobody's is bob's alone.
+func testLocations() map[string]config.Location {
+	return map[string]config.Location{
+		"builds":  {Name: "builds", Type: "volume", Path: "/v", Users: []string{"alice"}, Deliver: true, Reference: true},
+		"shared":  {Name: "shared", Type: "volume", Path: "/v", Groups: []string{"g-team"}, Deliver: true, Reference: true},
+		"archive": {Name: "archive", Type: "volume", Path: "/v", Users: []string{"alice"}, Reference: true},
+		"drop":    {Name: "drop", Type: "volume", Path: "/v", Users: []string{"alice"}, Deliver: true},
+		"bobs":    {Name: "bobs", Type: "volume", Path: "/v", Users: []string{"bob"}, Deliver: true, Reference: true},
+	}
+}
 
 type env struct {
 	*fake
@@ -43,8 +56,9 @@ func newEnv(t *testing.T) *env {
 	e.settings.ScanMaxTotalBytes = testMax
 	e.settings.APISyncMax = 1 << 10
 	e.settings.APISyncWait = config.Duration(100 * time.Millisecond)
+	snapshot := func() *config.Snapshot { return &config.Snapshot{Settings: e.settings, Locations: testLocations()} }
 	e.s = New(Deps{Auth: e.fake, Queue: e.fake, Records: e.fake, Store: e.fake, Addresses: e.fake, UploadsMax: 2,
-		Config: func() *config.Snapshot { return &config.Snapshot{Settings: e.settings} }})
+		Locations: storage.New(storage.Deps{Config: snapshot}), Config: snapshot})
 	return e
 }
 
@@ -156,7 +170,7 @@ func schema(t *testing.T, name string) *jsonschema.Schema {
 	t.Helper()
 	c := jsonschema.NewCompiler()
 	c.AssertFormat()
-	for _, f := range []string{"callback", "problem", "scan-result", "webhook-request"} {
+	for _, f := range []string{"callback", "problem", "scan-result", "scan-request", "webhook-request"} {
 		b, err := os.ReadFile("../../schemas/" + f + ".schema.json") //nolint:gosec // the repository's own files
 		if err != nil {
 			t.Fatal(err)
@@ -455,7 +469,7 @@ func TestRefusalsLeaveNothing(t *testing.T) {
 		{"long name", stream("alice", "?name="+strings.Repeat("a", 256), small), nil, 400, problem.Schema},
 		{"name with a NUL", stream("alice", "?name=a%00b", small), nil, 400, problem.Schema},
 		{"storage from a token", stream("alice", "?storage=x", small), nil, 400, problem.StorageNotAllowed},
-		{"content type", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "application/json", body: []byte("{}")}, nil, 403, problem.StorageNotOffered},
+		{"a reference without a location", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "application/json", body: []byte("{}")}, nil, 400, problem.Schema},
 		{"no boundary", request{method: "POST", path: "/v1/scans", who: "alice", contentType: "multipart/form-data", body: small}, nil, 415, problem.UnsupportedMediaType},
 		{"group required", stream("alice", "", small), map[string]error{"CanSubmit": identity.ErrGroupRequired}, 400, problem.GroupRequired},
 		{"group forbidden", stream("alice", "", small), map[string]error{"CanSubmit": identity.ErrGroupForbidden}, 403, problem.GroupForbidden},

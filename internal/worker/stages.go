@@ -43,7 +43,12 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 		}
 	}
 
-	if job.SHA256 == "" && job.Via == viaWebhook {
+	switch {
+	case job.SHA256 == "" && job.Ref:
+		if done, err := w.openReference(ctx, job); done || err != nil {
+			return err
+		}
+	case job.SHA256 == "" && job.Via == viaWebhook:
 		if done, err := w.fetch(ctx, job); done || err != nil {
 			return err
 		}
@@ -343,9 +348,13 @@ func setArtefact(c *records.Completion, job *queue.Job) {
 	}
 }
 
-// complete is finish's work after the result: the row, then fin:, then the callback, then the artefact, then the job
-// record. Each step is safe to repeat. Without a storage location there is nothing to place.
+// complete is finish's work after the result: the row, then fin:, then the callback or the placement, then the
+// artefact, then the job record. Each step is safe to repeat. A scan with a storage location has a placement to make:
+// its row is completed with it pending, and the place task follows, which queues the callback and deletes the
+// artefact when it is done.
 func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Completion) error {
+	task, placement := w.plan(job, c)
+	c.Placement = placement
 	if job.Via == viaWebhook {
 		// A repeated finish leaves the row as it was, callback_until included.
 		c.CallbackPending = true
@@ -363,6 +372,16 @@ func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Complet
 		return w.fromQueue(ctx, err)
 	}
 	w.publishCompleted(ctx, job)
+	if task != nil {
+		// A held upload keeps its original; a reference's copy is not needed to record its outcome.
+		if err := w.Store.DeleteScan(ctx, job.ID, task.Kind != placeRecord); err != nil {
+			return w.fromStore(ctx, err)
+		}
+		if err := w.queuePlace(ctx, job.ID, task); err != nil {
+			return err
+		}
+		return w.fromQueue(ctx, w.Queue.Complete(ctx, job.ID))
+	}
 	if job.Via == viaWebhook {
 		if err := w.queueWebhookCallback(ctx, job); err != nil {
 			return err

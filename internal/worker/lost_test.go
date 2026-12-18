@@ -308,6 +308,23 @@ func TestLostCallbacks(t *testing.T) {
 	}
 }
 
+// A callback that follows a placement is queued once the placement ends, not while its place task is still to run.
+func TestLostCallbackWaitsForItsPlacement(t *testing.T) {
+	e := newEnv(t)
+	until := time.Now().Add(time.Hour)
+	at := time.Now().Add(-10 * time.Minute)
+	pending := callbackPending
+	e.f.scans["s"] = &records.Scan{ID: "s", Via: "webhook", Outcome: ptr(queue.OutcomeClean), CallbackState: &pending,
+		CallbackUntil: &until, CompletedAt: &at, Resume: ptr(callbackURL), TokenID: ptr("token-1"), Placement: placementPending}
+	e.f.tasks = append(e.f.tasks, "place:s")
+	if err := e.w.Lost(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if e.f.queued(queue.KindCallback, "s") {
+		t.Errorf("the callback was queued while the placement is pending: %v", e.f.tasks)
+	}
+}
+
 // Finish and a lost callback build the same payload for the same row.
 func TestCallbackBodyIsTheRows(t *testing.T) {
 	e := newEnv(t)

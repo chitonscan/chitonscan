@@ -132,6 +132,19 @@ func partSize(limit int64) int64 {
 	return max(minPartSize, need)
 }
 
+// Hash reads r and returns its hashes as Put would, storing nothing. More than max bytes fails with ErrTooLarge.
+func Hash(r io.Reader, max int64) (Hashes, error) {
+	h256, h1, h5 := sha256.New(), sha1.New(), md5.New() //nolint:gosec // reported hashes
+	n, err := io.Copy(io.MultiWriter(h256, h1, h5), io.LimitReader(r, max+1))
+	if err != nil {
+		return Hashes{}, fmt.Errorf("store: hash: %w", err)
+	}
+	if n > max {
+		return Hashes{}, ErrTooLarge
+	}
+	return Hashes{SHA256: h256.Sum(nil), SHA1: h1.Sum(nil), MD5: h5.Sum(nil), Size: n}, nil
+}
+
 // Put streams r to key, tagged chitonscan=working, hashing as it goes, and returns the hashes. More than max bytes
 // fails with ErrTooLarge, and the upload is aborted. A body that fits in one part is a single PutObject; a larger one
 // is a multipart upload, one part at a time from one buffer, aborted on any error.

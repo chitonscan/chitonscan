@@ -154,6 +154,9 @@ func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) erro
 	if s.Deferred != "" {
 		j.Deferred = s.Deferred
 	}
+	if s.Origin != "" {
+		j.Origin, j.InPlace = s.Origin, s.InPlace
+	}
 	f.calls = append(f.calls, fmt.Sprintf("SetPhase %+v", s))
 	return nil
 }
@@ -321,14 +324,14 @@ func (f *fake) GetRange(_ context.Context, key string, off, n int64) (io.ReadClo
 	return io.NopCloser(bytes.NewReader(f.objects[key][off : off+n])), nil
 }
 
-func (f *fake) DeleteScan(_ context.Context, id string, _ bool) error {
+func (f *fake) DeleteScan(_ context.Context, id string, keepOriginal bool) error {
 	if err := f.failure("DeleteScan"); err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for k := range f.objects {
-		if strings.HasPrefix(k, "artefacts/"+id+"/") {
+		if strings.HasPrefix(k, "artefacts/"+id+"/") && (!keepOriginal || k != originalKey(id)) {
 			delete(f.objects, k)
 		}
 	}
@@ -369,7 +372,7 @@ func (r recordsOf) Complete(_ context.Context, id string, c records.Completion) 
 	}
 	scan := &records.Scan{ID: id, State: "completed", Outcome: &c.Outcome, Size: c.Size, Caution: c.Caution,
 		CautionReasons: c.CautionReasons, CallbackState: &state, CallbackUntil: c.CallbackUntil, CompletedAt: &at,
-		Findings: c.Findings}
+		Findings: c.Findings, Placement: cmp.Or(c.Placement, "none")}
 	for dst, src := range map[**string]string{&scan.Reason: c.Reason, &scan.SHA256: c.SHA256,
 		&scan.Coverage: c.Coverage, &scan.SignatureVersion: c.SignatureVersion} {
 		if src != "" {
@@ -719,4 +722,63 @@ func (f *fake) WriteHeartbeat(_ context.Context, h queue.Heartbeat) error {
 	defer f.mu.Unlock()
 	f.beats = append(f.beats, h)
 	return nil
+}
+
+// Placement.
+
+func (f *fake) Head(_ context.Context, key string) (int64, time.Time, error) {
+	if err := f.failure("Head"); err != nil {
+		return 0, time.Time{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.objects[key]
+	if !ok {
+		return 0, time.Time{}, store.ErrNotFound
+	}
+	return int64(len(b)), time.Time{}, nil
+}
+
+func (f *fake) Hold(_ context.Context, key string) (time.Time, error) {
+	if err := f.failure("Hold"); err != nil {
+		return time.Time{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.objects[key]; !ok {
+		return time.Time{}, store.ErrNotFound
+	}
+	f.calls = append(f.calls, "Hold")
+	return time.Time{}, nil
+}
+
+func (r recordsOf) SetPlacement(_ context.Context, id string, p records.Placement) error {
+	if err := r.failure("SetPlacement"); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.scans[id]
+	if s == nil {
+		return records.ErrNotFound
+	}
+	s.Placement = p.State
+	r.calls = append(r.calls, "SetPlacement "+p.State+" "+p.Reason+" "+p.PlacedTo)
+	return nil
+}
+
+func (r recordsOf) PendingPlacements(_ context.Context, olderThan time.Time) ([]records.Scan, error) {
+	if err := r.failure("PendingPlacements"); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []records.Scan
+	for _, s := range r.scans {
+		if s.Placement == placementPending && s.CompletedAt != nil && s.CompletedAt.Before(olderThan) {
+			out = append(out, *s)
+		}
+	}
+	slices.SortFunc(out, func(a, b records.Scan) int { return a.CompletedAt.Compare(*b.CompletedAt) })
+	return out, nil
 }

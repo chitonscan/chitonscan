@@ -92,6 +92,20 @@ func (f *fake) CanSubmit(_ context.Context, p identity.Principal, group string) 
 	return identity.Owner{ID: p.UserID}, nil
 }
 
+// Offering is who storage is offered to: alice, in the group g-team with the group's token, and bob, in none.
+func (f *fake) Offering(_ context.Context, p identity.Principal) (string, []string, error) {
+	if err := f.failure("Offering"); err != nil {
+		return "", nil, err
+	}
+	switch {
+	case p.Kind == identity.KindGroup:
+		return "", []string{p.GroupID}, nil
+	case p.UserID == "u-alice":
+		return "alice", []string{"g-team"}, nil
+	}
+	return "bob", nil, nil
+}
+
 // CanView lets a user see their own scans and those of the group g-team, which alice and the group's token are in.
 func (f *fake) CanView(_ context.Context, p identity.Principal, s identity.ScanRef) error {
 	if err := f.failure("CanView"); err != nil {

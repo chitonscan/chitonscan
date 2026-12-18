@@ -25,11 +25,12 @@
       "description": "For move: the directories, inside the location, for each outcome.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["clean", "pua", "infected"],
+      "required": ["clean", "pua", "infected", "unsure"],
       "properties": {
         "clean": { "type": "string" },
         "pua": { "type": "string" },
-        "infected": { "type": "string" }
+        "infected": { "type": "string" },
+        "unsure": { "type": "string" }
       }
     }
   },

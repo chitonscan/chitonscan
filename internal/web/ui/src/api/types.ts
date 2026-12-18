@@ -24,6 +24,7 @@ export type Member = S['Member'];
 export type AuditRow = S['AuditRow'];
 export type Setting = S['Setting'];
 export type StorageLocation = S['StorageLocation'];
+export type OfferedLocation = S['OfferedLocation'];
 export type Blocklist = S['Blocklist'];
 export type OIDCMapRow = S['OIDCMapRow'];
 export type ProblemBody = S['Problem'];

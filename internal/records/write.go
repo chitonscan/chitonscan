@@ -124,11 +124,12 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) (received
 			caution = $11, caution_reasons = $12,
 			resume = CASE WHEN $13 THEN resume ELSE NULL END,
 			callback_state = CASE WHEN $13 THEN 'pending' ELSE 'none' END,
-			callback_until = CASE WHEN $13 THEN $14::timestamptz ELSE NULL END
+			callback_until = CASE WHEN $13 THEN $14::timestamptz ELSE NULL END,
+			placement = COALESCE(NULLIF($15, ''), placement), placed_to = COALESCE(NULLIF($16, ''), placed_to)
 		WHERE id = $1 AND state <> 'completed'
 		RETURNING received_at`,
 		id, c.Outcome, c.Reason, c.Detail, c.Mode, c.Coverage, c.SignatureVersion, c.DetectedType, c.Size, sha,
-		c.Caution, reasons, c.CallbackPending, c.CallbackUntil).Scan(&receivedAt)
+		c.Caution, reasons, c.CallbackPending, c.CallbackUntil, c.Placement, c.PlacedTo).Scan(&receivedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, s.absent(ctx, id, "Complete")
 	}

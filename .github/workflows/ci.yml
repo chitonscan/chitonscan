@@ -154,7 +154,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: internal/web/ui/package-lock.json
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - name: Types are generated from the OpenAPI files
         if: matrix.arch == 'amd64'
         run: |

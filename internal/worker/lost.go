@@ -53,11 +53,27 @@ func (w *Worker) Lost(ctx context.Context) error {
 		}
 	}
 
+	placing, err := w.Records.PendingPlacements(ctx, now.Add(-lostAfter))
+	if err != nil {
+		return w.fromDB(ctx, err)
+	}
+	for i := range placing {
+		if err := w.lostPlacement(ctx, &placing[i]); err != nil {
+			if down := w.down(ctx, err); down != nil {
+				return down
+			}
+			w.Log.Warn("worker: lost-scan check", "scan", placing[i].ID, "error", err)
+		}
+	}
+
 	pending, err := w.Records.PendingCallbacks(ctx, now.Add(-lostAfter))
 	if err != nil {
 		return w.fromDB(ctx, err)
 	}
 	for _, row := range pending {
+		if row.Placement == placementPending {
+			continue // a callback that follows a placement is queued once the placement ends
+		}
 		if err := w.lostCallback(ctx, row.ID); err != nil {
 			if down := w.down(ctx, err); down != nil {
 				return down
@@ -172,8 +188,39 @@ func (w *Worker) lostScan(ctx context.Context, row *records.Scan) error {
 			return err
 		}
 	}
-	// An upload whose original is still in S3 is held from 5.2; until then it is deleted with the rest.
+	// An upload whose original is still in S3 is held for its user.
+	if held, err := w.holdLost(ctx, row); held || err != nil {
+		return err
+	}
 	return w.Store.DeleteScan(ctx, row.ID, false)
+}
+
+// holdLost holds an upload whose original is still in the working bucket, with the reason lost. held is false for a
+// scan that is not an interactive upload, or whose original is gone.
+func (w *Worker) holdLost(ctx context.Context, row *records.Scan) (held bool, err error) {
+	if row.Storage == nil || row.ByReference || row.Via != viaUI {
+		return false, nil
+	}
+	if _, _, err := w.Store.Head(ctx, originalKey(row.ID)); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, w.fromStore(ctx, err)
+	}
+	return true, w.hold(ctx, row, placeHold, queue.ReasonLost)
+}
+
+// lostPlacement ends a placement whose task is gone, with the reason lost. An upload still in the working bucket is
+// held for its user; anything else has its placement marked failed.
+func (w *Worker) lostPlacement(ctx context.Context, row *records.Scan) error {
+	queued, err := w.Queue.TaskQueued(ctx, queue.KindPlace, row.ID)
+	if err != nil || queued {
+		return err
+	}
+	if held, err := w.holdLost(ctx, row); held || err != nil {
+		return err
+	}
+	return w.end(ctx, row, placementFailed, queue.ReasonLost, "", placeDeliver)
 }
 
 // admitted takes step 5 for one entry of adm:all.
