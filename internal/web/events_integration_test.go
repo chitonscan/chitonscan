@@ -151,6 +151,20 @@ func TestEventStream(t *testing.T) {
 	}
 }
 
+// A stream ends at its next keepalive once its session is no longer valid, however long it was opened for.
+func TestEventStreamEndsWithItsSession(t *testing.T) {
+	h := newHarness(t)
+	h.srv.keepalive = 100 * time.Millisecond
+	me := h.as()
+	s := h.open(me)
+	h.sql(fmt.Sprintf("UPDATE sessions SET revoked_at = now() WHERE user_id = '%s'", me.id))
+	select {
+	case <-s.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream stayed open after its session was revoked")
+	}
+}
+
 // A stream needs a session; and a stream ends when the server stops.
 func TestEventStreamNeedsASession(t *testing.T) {
 	h := newHarness(t)
