@@ -12,6 +12,8 @@ import (
 // Locations is storage: the locations offered to someone.
 type Locations interface {
 	Offered(s storage.Subject) []config.Location
+	Location(name string) (config.Location, bool)
+	Check(name, path string, need storage.Capability, s storage.Subject) error
 }
 
 func (s *Server) storageRoutes(handle func(string, need, handlerFunc)) {

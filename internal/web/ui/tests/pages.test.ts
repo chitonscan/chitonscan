@@ -158,6 +158,18 @@ describe('Scans', () => {
     expect(within(row('three.zip')).getByText('virus found')).toBeInTheDocument();
   });
 
+  it('marks an upload that is held and waits for its user', async () => {
+    serve({
+      'GET /ui/api/scans': {
+        body: { items: [scan({ id: 'h', fileName: 'held.bin', state: 'completed', outcome: 'failed', placement: 'held' }), rows[2]] },
+      },
+    });
+    render(Scans);
+    const row = (await screen.findByRole('link', { name: 'held.bin' })).closest('tr') as HTMLElement;
+    expect(within(row).getByText('held')).toBeInTheDocument();
+    expect(within(screen.getByRole('link', { name: 'three.zip' }).closest('tr') as HTMLElement).queryByText('held')).toBeNull();
+  });
+
   it('asks for the group and outcome chosen, and for older scans by cursor', async () => {
     const calls = serve({
       'GET /ui/api/scans': (c) => ({ body: c.url.includes('before=') ? { items: [] } : { items: rows.slice(0, 1), next: 'cur1' } }),
@@ -254,6 +266,105 @@ describe('ScanDetail', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Yes, cancel it' }));
     expect(await screen.findByText(/Cancelling\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cancel scan' })).toBeNull();
+  });
+
+  const held = (over: Record<string, unknown> = {}) =>
+    detail(
+      {
+        canAct: true,
+        placementReason: 'target_exists',
+        destinations: [
+          { storage: 'builds', to: 'review' },
+          { storage: 'drop', to: 'delete' },
+        ],
+        ...over,
+      },
+      { state: 'completed', outcome: 'failed', reason: 'cancelled', placement: 'held', fileName: 'x.bin' },
+    );
+
+  it('shows where a held upload will land before the user confirms, and moves it on the second step', async () => {
+    const calls = serve({
+      'GET /ui/api/scans/s1': { body: held() },
+      'POST /ui/api/scans/s1/place': () => ({
+        status: 202,
+        body: detail({}, { state: 'completed', outcome: 'failed', placement: 'pending', fileName: 'x.bin' }),
+      }),
+    });
+    render(ScanDetail, { id: 's1' });
+    await screen.findByRole('heading', { name: 'This upload is held for you' });
+    await fireEvent.change(screen.getByLabelText('Move it to'), { target: { value: 'builds' } });
+    expect(screen.getByRole('status')).toHaveTextContent('It will be placed in review');
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    await fireEvent.input(screen.getByLabelText('Name (optional)'), { target: { value: ' mine.bin ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Move it' }));
+    expect(await screen.findByText('Placing this upload.')).toBeInTheDocument();
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ storage: 'builds', name: 'mine.bin' });
+  });
+
+  it('says a location whose target is delete discards the upload', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: held() } });
+    render(ScanDetail, { id: 's1' });
+    await fireEvent.change(await screen.findByLabelText('Move it to'), { target: { value: 'drop' } });
+    expect(screen.getByRole('status')).toHaveTextContent('discards it');
+    expect(screen.getByRole('button', { name: 'Discard it' })).toBeInTheDocument();
+  });
+
+  it('discards after a second click', async () => {
+    const calls = serve({
+      'GET /ui/api/scans/s1': { body: held() },
+      'POST /ui/api/scans/s1/discard': () => ({ status: 202, body: detail({}, { state: 'completed', placement: 'pending' }) }),
+    });
+    render(ScanDetail, { id: 's1' });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, discard it' }));
+    expect(await screen.findByText('Placing this upload.')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+  });
+
+  it('reads the scan again when another request has already taken the upload', async () => {
+    let taken = false;
+    serve({
+      'GET /ui/api/scans/s1': () => ({ body: taken ? detail({}, { state: 'completed', placement: 'done', fileName: 'x.bin' }) : held() }),
+      'POST /ui/api/scans/s1/discard': () => {
+        taken = true;
+        return problem(409, 'not_held');
+      },
+    });
+    render(ScanDetail, { id: 's1' });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, discard it' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'This upload is held for you' })).toBeNull());
+  });
+
+  it('reads a placement that is under way again every 2 seconds, until it ends', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      let reads = 0;
+      serve({
+        'GET /ui/api/scans/s1': () => {
+          reads++;
+          return { body: detail({}, { state: 'completed', placement: reads < 3 ? 'pending' : 'done', fileName: 'x.bin' }) };
+        },
+      });
+      render(ScanDetail, { id: 's1' });
+      await screen.findByText('Placing this upload.');
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(2000);
+      await waitFor(() => expect(screen.queryByText('Placing this upload.')).toBeNull());
+      const after = reads;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(reads).toBe(after);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers nothing to someone who only sees a held upload', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: held({ canAct: undefined, destinations: undefined }) } });
+    render(ScanDetail, { id: 's1' });
+    await screen.findByText('Placement');
+    expect(screen.queryByRole('heading', { name: 'This upload is held for you' })).toBeNull();
   });
 
   it('shows the findings and where each was found', async () => {

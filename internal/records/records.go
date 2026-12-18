@@ -47,6 +47,7 @@ type Scan struct {
 	PlacementReason  *string    `db:"placement_reason"`
 	PlacedTo         *string    `db:"placed_to"`
 	HeldUntil        *time.Time `db:"held_until"`
+	PlacementAt      *time.Time `db:"placement_at"`
 	Caution          bool       `db:"caution"`
 	CautionReasons   []string   `db:"caution_reasons"`
 	DetectedType     *string    `db:"detected_type"`
@@ -112,7 +113,7 @@ func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 const columns = `id, group_id, via, state, user_id,
 	token_id, submitter, resume, caller_job_id, file_name, size, sha256, outcome, reason, detail,
 	mode, signature_version, callback_state, callback_until, storage, target, by_reference, placement,
-	placement_reason, placed_to, held_until, caution, caution_reasons, detected_type, coverage, received_at,
+	placement_reason, placed_to, held_until, placement_at, caution, caution_reasons, detected_type, coverage, received_at,
 	completed_at`
 
 // Event is one row of scan_events.
@@ -222,11 +223,12 @@ func (s *Store) PendingCallbacks(ctx context.Context, olderThan time.Time) ([]Sc
 	return out, nil
 }
 
-// PendingPlacements is the completed scans whose placement is still pending and that were completed before olderThan,
-// oldest first, without findings. It reads the partial index scans_placement_pending.
+// PendingPlacements is the completed scans whose placement has been pending since before olderThan, oldest first,
+// without findings. It counts from placement_at, which a completion and a claim of a held upload set, and reads the
+// partial index scans_placement_pending_at.
 func (s *Store) PendingPlacements(ctx context.Context, olderThan time.Time) ([]Scan, error) {
 	rows, err := s.pool.Query(ctx, "SELECT "+columns+` FROM scans WHERE placement = 'pending'
-		AND state = 'completed' AND completed_at < $1 ORDER BY completed_at`, olderThan)
+		AND state = 'completed' AND placement_at < $1 ORDER BY placement_at`, olderThan)
 	if err != nil {
 		return nil, fmt.Errorf("records: pending placements: %w", err)
 	}
@@ -235,6 +237,31 @@ func (s *Store) PendingPlacements(ctx context.Context, olderThan time.Time) ([]S
 		return nil, fmt.Errorf("records: pending placements: %w", err)
 	}
 	return out, nil
+}
+
+// HeldBefore is the held uploads whose held_until, the expiry the store reported, is before t, oldest first, without
+// findings. One with no held_until has no lifecycle rule to remove it and is not listed. It reads the partial index
+// scans_placement_held.
+func (s *Store) HeldBefore(ctx context.Context, t time.Time, limit int) ([]Scan, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+columns+` FROM scans WHERE placement = 'held' AND held_until < $1
+		ORDER BY held_until LIMIT $2`, t, limit)
+	if err != nil {
+		return nil, fmt.Errorf("records: held before: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[Scan])
+	if err != nil {
+		return nil, fmt.Errorf("records: held before: %w", err)
+	}
+	return out, nil
+}
+
+// CountHeld is how many scans are held uploads.
+func (s *Store) CountHeld(ctx context.Context) (int, error) {
+	var n int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM scans WHERE placement = 'held'").Scan(&n); err != nil {
+		return 0, fmt.Errorf("records: count held: %w", err)
+	}
+	return n, nil
 }
 
 // Unfinished is the scans that are not completed and were received before olderThan, oldest first, without findings.

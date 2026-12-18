@@ -165,6 +165,25 @@ paths:
       responses:
         '202': {description: Cancelling}
         default: {$ref: '#/components/responses/Problem'}
+  /ui/api/scans/{id}/place:
+    post:
+      operationId: placeScan
+      summary: Move a held upload the user submitted to a location they are offered; where it goes follows its result
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/PlaceRequest'}}}
+      responses:
+        '202': {description: 'Moving: the scan, its placement now pending', content: {application/json: {schema: {$ref: '#/components/schemas/ScanDetail'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/scans/{id}/discard:
+    post:
+      operationId: discardScan
+      summary: Discard a held upload the user submitted
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '202': {description: 'Discarding: the scan, its placement now pending', content: {application/json: {schema: {$ref: '#/components/schemas/ScanDetail'}}}}
+        default: {$ref: '#/components/responses/Problem'}
   /ui/api/events:
     get:
       operationId: events
@@ -503,6 +522,7 @@ components:
           - unsupported_media_type
           - already_completed
           - not_awaiting_password
+          - not_held
           - storage_capability
           - owner_share
           - queue_full
@@ -598,6 +618,21 @@ components:
         name: {type: string}
         unsure: {type: string}
         infected: {type: string}
+    PlaceRequest:
+      type: object
+      additionalProperties: false
+      required: [storage]
+      properties:
+        storage: {type: string, description: "A location the user is offered that takes deliveries"}
+        name: {type: string, description: "The name to deliver under: the upload's own name, else the scan id"}
+    Destination:
+      type: object
+      additionalProperties: false
+      description: Where a held upload would land if moved to the location named, which is a location, or delete.
+      required: [storage, to]
+      properties:
+        storage: {type: string}
+        to: {type: string}
     Me:
       type: object
       additionalProperties: false
@@ -692,6 +727,8 @@ components:
         placementReason: {type: string, nullable: true}
         heldUntil: {type: string, format: date-time, nullable: true}
         canCancel: {type: boolean}
+        canAct: {type: boolean, description: "The caller submitted this held upload, so can move or discard it"}
+        destinations: {type: array, items: {$ref: '#/components/schemas/Destination'}, description: "For a held upload the caller can act on: where each offered location would put it"}
         findings: {type: array, items: {$ref: '#/components/schemas/Finding'}}
         timeline: {type: array, items: {$ref: '#/components/schemas/TimelineEvent'}}
     Event:

@@ -38,6 +38,7 @@ const (
 	UnsupportedMediaType   = "unsupported_media_type"
 	AlreadyCompleted       = "already_completed"
 	NotAwaitingPassword    = "not_awaiting_password"
+	NotHeld                = "not_held"
 	StorageCapability      = "storage_capability"
 	OwnerShare             = "owner_share"
 	QueueFull              = "queue_full"
@@ -96,6 +97,7 @@ var codes = map[string]category{
 	UnsupportedMediaType:   invalid(http.StatusUnsupportedMediaType),
 	AlreadyCompleted:       invalid(http.StatusConflict),
 	NotAwaitingPassword:    invalid(http.StatusConflict),
+	NotHeld:                invalid(http.StatusConflict),
 	StorageCapability:      invalid(http.StatusUnprocessableEntity),
 	OwnerShare:             overCapacity(http.StatusTooManyRequests),
 	QueueFull:              overCapacity(http.StatusServiceUnavailable),

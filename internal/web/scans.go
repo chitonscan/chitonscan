@@ -22,6 +22,8 @@ func (s *Server) scanRoutes(handle routeFunc) {
 	handle("GET /ui/api/scans", needSession, s.listScans)
 	handle("GET /ui/api/scans/{id}", needSession, s.getScan)
 	handle("POST /ui/api/scans/{id}/cancel", needSession, s.cancelScan)
+	handle("POST /ui/api/scans/{id}/place", needSession, s.placeScan)
+	handle("POST /ui/api/scans/{id}/discard", needSession, s.discardScan)
 	handle("GET /ui/api/events", needSession, s.streamEvents)
 }
 
@@ -172,13 +174,24 @@ func (s *Server) getScan(w http.ResponseWriter, r *http.Request, p identity.Prin
 	if err := s.visible(r, p, ref); err != nil {
 		return err
 	}
+	out, err := s.detail(r, p, row, ref)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// detail is the scan as GET /ui/api/scans/{id} gives it.
+func (s *Server) detail(r *http.Request, p identity.Principal, row *records.Scan,
+	ref identity.ScanRef) (ScanDetail, error) {
 	events, err := s.Records.Events(r.Context(), row.ID)
 	if err != nil {
-		return problem.Down(problem.DepDatabase, err)
+		return ScanDetail{}, problem.Down(problem.DepDatabase, err)
 	}
 	prog, err := s.progress(r.Context(), []records.Scan{*row})
 	if err != nil {
-		return err
+		return ScanDetail{}, err
 	}
 	out := ScanDetail{Scan: scanOf(*row, prog), Sha256: row.SHA256, Detail: row.Detail, Mode: row.Mode,
 		Coverage: row.Coverage, DetectedType: row.DetectedType, SignatureVersion: row.SignatureVersion,
@@ -189,6 +202,14 @@ func (s *Server) getScan(w http.ResponseWriter, r *http.Request, p identity.Prin
 	}
 	canCancel := row.State != stateCompleted && s.Identity.IsSubmitter(p, ref)
 	out.CanCancel = &canCancel
+	if row.Placement == placementHeld && s.Identity.IsSubmitter(p, ref) {
+		dests, err := s.destinations(r, p, row)
+		if err != nil {
+			return ScanDetail{}, err
+		}
+		canAct := true
+		out.CanAct, out.Destinations = &canAct, &dests
+	}
 	for _, f := range row.Findings {
 		out.Findings = append(out.Findings, Finding{Signature: f.Signature, Kind: f.Kind, Severity: f.Severity,
 			Location: append([]string{}, f.Location...)})
@@ -201,8 +222,7 @@ func (s *Server) getScan(w http.ResponseWriter, r *http.Request, p identity.Prin
 		}
 		out.Timeline = append(out.Timeline, te)
 	}
-	writeJSON(w, http.StatusOK, out)
-	return nil
+	return out, nil
 }
 
 // stateCompleted is the state of a row that has its result.

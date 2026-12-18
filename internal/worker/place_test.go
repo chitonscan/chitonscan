@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
@@ -22,6 +25,7 @@ import (
 // places is Locations, keeping what it was asked.
 type places struct {
 	delivered []string // "to name"
+	hashes    []storage.Hashes
 	recorded  []string // "to path result"
 	body      []byte   // what the source read
 	err       error    // what Deliver and Record fail with
@@ -31,7 +35,8 @@ type places struct {
 	up        map[string]bool
 }
 
-func (p *places) Deliver(ctx context.Context, src storage.Source, to config.Location, name string, _ storage.Hashes) error {
+func (p *places) Deliver(ctx context.Context, src storage.Source, to config.Location, name string, h storage.Hashes) error {
+	p.hashes = append(p.hashes, h)
 	if p.err != nil {
 		return p.err
 	}
@@ -533,5 +538,202 @@ func TestStorageProbe(t *testing.T) {
 	}
 	if _, ok := e.w.Handlers().Periodic[queue.KindStorage]; !ok {
 		t.Error("the storage task is periodic")
+	}
+}
+
+// heldUpload is an upload held for its user: a cancelled one, placed.
+func (e *env) heldUpload(t *testing.T) {
+	t.Helper()
+	job := e.storing("", "builds", "", false)
+	e.decided(job, queue.OutcomeFailed, queue.ReasonCancelled)
+	if err := e.w.Finish(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.w.Place(t.Context(), "s", e.f.payloads[queue.KindPlace+":s"]); err != nil {
+		t.Fatal(err)
+	}
+	if e.f.scans["s"].Placement != placementHeld {
+		t.Fatalf("not held: %s", e.f.scans["s"].Placement)
+	}
+}
+
+// claim is what the web role does to a held upload before it queues the user's task.
+func (e *env) claim(t *testing.T, task placeTask) json.RawMessage {
+	t.Helper()
+	e.f.scans["s"].Placement = placementPending
+	e.f.calls, e.f.events = nil, nil
+	b, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestHoldPublishesHeld(t *testing.T) {
+	e := newEnv(t)
+	e.withLocations()
+	e.f.scans["s"] = &records.Scan{ID: "s", Via: viaUI, Storage: ptr("builds"), UserID: ptr("u1"), Placement: placementPending}
+	e.heldUpload(t)
+	if len(e.f.events) == 0 || e.f.events[len(e.f.events)-1] != "u1 held s" {
+		t.Errorf("events %v", e.f.events)
+	}
+}
+
+func TestMovedByUser(t *testing.T) {
+	e := newEnv(t)
+	p := e.withLocations()
+	e.heldUpload(t)
+	task := e.claim(t, placeTask{Kind: placeDeliver, To: "review", Name: "mine.bin", ByUser: true})
+	if err := e.w.Place(t.Context(), "s", task); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.delivered) != 1 || p.delivered[0] != "review mine.bin" || string(p.body) != "hello" {
+		t.Errorf("delivered %v %q", p.delivered, p.body)
+	}
+	if len(p.hashes) != 1 || len(p.hashes[0].SHA256) != 64 || p.hashes[0].Size != 5 {
+		t.Errorf("a row with no SHA-256 is hashed for the move: %+v", p.hashes)
+	}
+	if s := e.f.scans["s"]; s.Placement != placementDone || len(e.f.objects) != 0 {
+		t.Errorf("done, and the original is deleted: %q %v", s.Placement, e.f.objects)
+	}
+	if got := e.f.called("Event"); len(got) != 1 || !strings.HasPrefix(got[0], "Event s moved_by_user") {
+		t.Errorf("timeline %v", got)
+	}
+}
+
+func TestMoveThatFailsHoldsAgain(t *testing.T) {
+	e := newEnv(t)
+	p := e.withLocations()
+	e.f.scans["s"] = &records.Scan{ID: "s", Via: viaUI, Storage: ptr("builds"), UserID: ptr("u1"), Placement: placementPending}
+	e.heldUpload(t)
+	p.err = &storage.Error{Reason: storage.ReasonTargetExists, Err: errors.New("x")}
+	task := e.claim(t, placeTask{Kind: placeDeliver, To: "review", Name: "mine.bin", ByUser: true})
+	if err := e.w.Place(t.Context(), "s", task); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.f.called("SetPlacement"); len(got) != 1 || got[0] != "SetPlacement held target_exists " {
+		t.Errorf("%v", got)
+	}
+	if _, ok := e.f.objects[originalKey("s")]; !ok {
+		t.Error("an upload whose move failed keeps its original")
+	}
+	if len(e.f.events) == 0 || e.f.events[len(e.f.events)-1] != "u1 held s" {
+		t.Errorf("held is published again: %v", e.f.events)
+	}
+}
+
+func TestDiscard(t *testing.T) {
+	e := newEnv(t)
+	e.withLocations()
+	e.heldUpload(t)
+	task := e.claim(t, placeTask{Kind: placeDiscard})
+	for range 2 { // a repeat finds the placement made
+		if err := e.w.Place(t.Context(), "s", task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := e.f.scans["s"]; s.Placement != placementDiscard || len(e.f.objects) != 0 {
+		t.Errorf("discarded, and the original is deleted: %q %v", s.Placement, e.f.objects)
+	}
+	if got := e.f.called("Event"); len(got) != 1 || !strings.HasPrefix(got[0], "Event s discarded") {
+		t.Errorf("timeline %v", got)
+	}
+}
+
+func TestMoveAndDiscardOfAGoneUploadExpire(t *testing.T) {
+	for _, task := range []placeTask{
+		{Kind: placeDeliver, To: "review", Name: "n", ByUser: true},
+		{Kind: placeDiscard},
+	} {
+		e := newEnv(t)
+		p := e.withLocations()
+		e.heldUpload(t)
+		delete(e.f.objects, originalKey("s")) // the bucket's lifecycle rule removed it
+		if err := e.w.Place(t.Context(), "s", e.claim(t, task)); err != nil {
+			t.Fatal(err)
+		}
+		if e.f.scans["s"].Placement != placementExpired || len(p.delivered) != 0 {
+			t.Errorf("%s: %q %v", task.Kind, e.f.scans["s"].Placement, p.delivered)
+		}
+		if got := e.f.called("Event"); len(got) != 1 || !strings.HasPrefix(got[0], "Event s expired") {
+			t.Errorf("%s: timeline %v", task.Kind, got)
+		}
+	}
+}
+
+func TestRetentionMarksGoneHeldUploadsExpired(t *testing.T) {
+	e := newEnv(t)
+	now := time.Date(2026, 12, 17, 3, 17, 0, 0, time.UTC)
+	e.w.now = func() time.Time { return now }
+	past, future := now.Add(-time.Hour), now.Add(time.Hour)
+	for id, until := range map[string]*time.Time{"gone": &past, "kept": &past, "later": &future, "norule": nil} {
+		e.f.scans[id] = &records.Scan{ID: id, Placement: placementHeld, HeldUntil: until}
+		if id != "gone" {
+			e.f.objects[originalKey(id)] = []byte("x")
+		}
+	}
+	e.f.objects[originalKey("later")] = []byte("x")
+	if err := e.w.Retention(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"gone": placementExpired, "kept": placementHeld, "later": placementHeld, "norule": placementHeld} {
+		if got := e.f.scans[id].Placement; got != want {
+			t.Errorf("%s: %s, want %s", id, got, want)
+		}
+	}
+}
+
+func TestStorageTaskCountsHeldUploads(t *testing.T) {
+	e := newEnv(t)
+	e.withLocations().up = map[string]bool{}
+	for _, id := range []string{"a", "b"} {
+		e.f.scans[id] = &records.Scan{ID: id, Placement: placementHeld}
+	}
+	e.f.scans["c"] = &records.Scan{ID: "c", Placement: placementDone}
+	if err := e.w.Storage(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := testutil.ToFloat64(obs.HeldUploads); got != 2 {
+		t.Errorf("held_uploads %v, want 2", got)
+	}
+}
+
+// Retention lists a held upload, its user moves it, and retention then finds the original gone: the placement the
+// move reached is not overwritten.
+func TestRetentionDoesNotExpireAnUploadThatMovedOn(t *testing.T) {
+	e := newEnv(t)
+	now := time.Date(2026, 12, 17, 3, 17, 0, 0, time.UTC)
+	e.w.now = func() time.Time { return now }
+	past := now.Add(-time.Hour)
+	e.f.scans["s"] = &records.Scan{ID: "s", Placement: placementHeld, HeldUntil: &past}
+	e.f.objects[originalKey("s")] = []byte("x")
+	e.f.beforeHead = func(key string) { // the move completes between the listing and the check
+		e.f.scans["s"].Placement = placementDone
+		delete(e.f.objects, key)
+	}
+	if err := e.w.Retention(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.f.scans["s"].Placement; got != placementDone {
+		t.Errorf("placement %q, want done: expiry overwrote the move", got)
+	}
+	if got := e.f.called("Event"); len(got) != 0 {
+		t.Errorf("an expiry that did not happen is in the timeline: %v", got)
+	}
+}
+
+// A move or discard task that finds the original gone expires the upload only while it is pending.
+func TestGoneUploadExpiresOnlyFromPending(t *testing.T) {
+	e := newEnv(t)
+	e.withLocations()
+	e.heldUpload(t)
+	delete(e.f.objects, originalKey("s"))
+	task := e.claim(t, placeTask{Kind: placeDiscard})
+	e.f.beforeHead = func(string) { e.f.scans["s"].Placement = placementDone } // the lost-scan check or another task
+	if err := e.w.Place(t.Context(), "s", task); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.f.scans["s"].Placement; got != placementDone {
+		t.Errorf("placement %q, want done", got)
 	}
 }

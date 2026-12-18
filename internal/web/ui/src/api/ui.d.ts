@@ -328,6 +328,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ui/api/scans/{id}/place": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move a held upload the user submitted to a location they are offered; where it goes follows its result */
+        post: operations["placeScan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ui/api/scans/{id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard a held upload the user submitted */
+        post: operations["discardScan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ui/api/events": {
         parameters: {
             query?: never;
@@ -738,7 +772,7 @@ export interface components {
             title: string;
             status: number;
             /** @enum {string} */
-            code: "missing_credentials" | "invalid_credentials" | "mfa_required" | "group_forbidden" | "permission_insufficient" | "password_change_required" | "storage_not_offered" | "csrf" | "invalid_json" | "schema" | "bad_address" | "host_not_allowed" | "bad_expiry" | "expired" | "group_required" | "storage_required" | "storage_not_allowed" | "not_found" | "upload_timeout" | "too_large" | "unsupported_media_type" | "already_completed" | "not_awaiting_password" | "storage_capability" | "owner_share" | "queue_full" | "uploads" | "dependency_unavailable" | "in_progress" | "internal_error" | "too_many_attempts" | "invalid_config" | "bad_name" | "bad_level" | "bad_password" | "exists" | "mapped" | "provider_owned" | "not_local" | "local_accounts_off" | "mfa_enforced";
+            code: "missing_credentials" | "invalid_credentials" | "mfa_required" | "group_forbidden" | "permission_insufficient" | "password_change_required" | "storage_not_offered" | "csrf" | "invalid_json" | "schema" | "bad_address" | "host_not_allowed" | "bad_expiry" | "expired" | "group_required" | "storage_required" | "storage_not_allowed" | "not_found" | "upload_timeout" | "too_large" | "unsupported_media_type" | "already_completed" | "not_awaiting_password" | "not_held" | "storage_capability" | "owner_share" | "queue_full" | "uploads" | "dependency_unavailable" | "in_progress" | "internal_error" | "too_many_attempts" | "invalid_config" | "bad_name" | "bad_level" | "bad_password" | "exists" | "mapped" | "provider_owned" | "not_local" | "local_accounts_off" | "mfa_enforced";
             detail?: string;
             violations?: {
                 rule: string;
@@ -786,6 +820,17 @@ export interface components {
             name: string;
             unsure: string;
             infected: string;
+        };
+        PlaceRequest: {
+            /** @description A location the user is offered that takes deliveries */
+            storage: string;
+            /** @description The name to deliver under: the upload's own name, else the scan id */
+            name?: string;
+        };
+        /** @description Where a held upload would land if moved to the location named, which is a location, or delete. */
+        Destination: {
+            storage: string;
+            to: string;
         };
         Me: {
             id: string;
@@ -873,6 +918,10 @@ export interface components {
             /** Format: date-time */
             heldUntil?: string | null;
             canCancel?: boolean;
+            /** @description The caller submitted this held upload, so can move or discard it */
+            canAct?: boolean;
+            /** @description For a held upload the caller can act on: where each offered location would put it */
+            destinations?: components["schemas"]["Destination"][];
             findings: components["schemas"]["Finding"][];
             timeline: components["schemas"]["TimelineEvent"][];
         };
@@ -1507,6 +1556,56 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    placeScan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Moving: the scan, its placement now pending */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanDetail"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    discardScan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discarding: the scan, its placement now pending */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanDetail"];
+                };
             };
             default: components["responses"]["Problem"];
         };

@@ -732,9 +732,9 @@ func TestPendingPlacements(t *testing.T) {
 	}
 	first, second := make1("pending", ""), make1("pending", "")
 	done, fresh, none := make1("done", ""), make1("pending", ""), make1("", "")
-	e.sql(t, fmt.Sprintf(`UPDATE scans SET completed_at = now() - interval '10 minutes' WHERE id IN ('%s', '%s', '%s', '%s')`,
+	e.sql(t, fmt.Sprintf(`UPDATE scans SET placement_at = now() - interval '10 minutes' WHERE id IN ('%s', '%s', '%s', '%s')`,
 		second.ID, done.ID, none.ID, first.ID),
-		fmt.Sprintf(`UPDATE scans SET completed_at = now() - interval '20 minutes' WHERE id = '%s'`, first.ID))
+		fmt.Sprintf(`UPDATE scans SET placement_at = now() - interval '20 minutes' WHERE id = '%s'`, first.ID))
 
 	got, err := e.worker.PendingPlacements(ctx, now().Add(-2*time.Minute))
 	must(t, err)
@@ -765,7 +765,7 @@ func TestPendingPlacements(t *testing.T) {
 	_, err = tx.Exec(ctx, "SET LOCAL enable_seqscan = off")
 	must(t, err)
 	rows, err := tx.Query(ctx, `EXPLAIN SELECT id FROM scans WHERE placement = 'pending' AND state = 'completed'
-		AND completed_at < now() ORDER BY completed_at`)
+		AND placement_at < now() ORDER BY placement_at`)
 	must(t, err)
 	for rows.Next() {
 		var line string
@@ -773,7 +773,157 @@ func TestPendingPlacements(t *testing.T) {
 		plan.WriteString(line + "\n")
 	}
 	must(t, rows.Err())
-	if !strings.Contains(plan.String(), "scans_placement_pending") {
+	if !strings.Contains(plan.String(), "scans_placement_pending_at") {
 		t.Errorf("the plan does not read the partial index:\n%s", plan.String())
+	}
+}
+
+// placementOf is a completed scan with the placement given.
+func (e *env) placementOf(t *testing.T, placement string, heldUntil *time.Time) *Scan {
+	t.Helper()
+	ctx := t.Context()
+	s := admitted(nil, nil, now().Add(-time.Hour))
+	must(t, e.ingress.Insert(ctx, s))
+	must(t, errOf(e.worker.Complete(ctx, s.ID, Completion{Outcome: "clean", Placement: "pending"})))
+	if placement != "pending" {
+		must(t, e.worker.SetPlacement(ctx, s.ID, Placement{State: placement, HeldUntil: heldUntil}))
+	}
+	return s
+}
+
+func TestClaimHeld(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	held, pending, done := e.placementOf(t, "held", nil), e.placementOf(t, "pending", nil), e.placementOf(t, "done", nil)
+	e.sql(t, fmt.Sprintf(`UPDATE scans SET completed_at = now() - interval '5 days',
+		placement_at = now() - interval '5 days' WHERE id = '%s'`, held.ID))
+
+	won, err := e.worker.ClaimHeld(ctx, held.ID)
+	must(t, err)
+	again, err := e.worker.ClaimHeld(ctx, held.ID)
+	must(t, err)
+	if !won || again {
+		t.Errorf("a held upload is claimed once: %v then %v", won, again)
+	}
+	for _, id := range []string{pending.ID, done.ID} {
+		if ok, err := e.worker.ClaimHeld(ctx, id); err != nil || ok {
+			t.Errorf("a scan that is not held is not claimed: %v %v", ok, err)
+		}
+	}
+	row, err := e.worker.Get(ctx, held.ID)
+	must(t, err)
+	if row.Placement != "pending" || row.PlacementAt == nil || time.Since(*row.PlacementAt) > time.Minute {
+		t.Errorf("claimed row: %s, placement_at %v", row.Placement, row.PlacementAt)
+	}
+	// Completed 5 days ago, claimed just now: not lost until 2 minutes after the claim.
+	got, err := e.worker.PendingPlacements(ctx, now().Add(-2*time.Minute))
+	must(t, err)
+	for _, s := range got {
+		if s.ID == held.ID {
+			t.Errorf("a claim made now is listed as lost: %+v", s)
+		}
+	}
+	must(t, e.worker.Unclaim(ctx, held.ID))
+	must(t, e.worker.Unclaim(ctx, done.ID)) // not pending: left as it is
+	if row, _ := e.worker.Get(ctx, held.ID); row.Placement != "held" {
+		t.Errorf("unclaimed: %s", row.Placement)
+	}
+	if row, _ := e.worker.Get(ctx, done.ID); row.Placement != "done" {
+		t.Errorf("a row that is not pending is left as it is: %s", row.Placement)
+	}
+}
+
+func TestHeldBefore(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	past1, past2, future := now().Add(-2*time.Hour), now().Add(-time.Hour), now().Add(time.Hour)
+	b := e.placementOf(t, "held", &past2)
+	a := e.placementOf(t, "held", &past1)
+	e.placementOf(t, "held", &future)
+	e.placementOf(t, "held", nil) // no lifecycle rule: never listed
+	e.placementOf(t, "done", &past1)
+
+	got, err := e.worker.HeldBefore(ctx, now(), 10)
+	must(t, err)
+	if len(got) != 2 || got[0].ID != a.ID || got[1].ID != b.ID || got[0].Findings != nil {
+		t.Errorf("HeldBefore: %+v, want the two whose expiry has passed, oldest expiry first", got)
+	}
+	if got, err := e.worker.HeldBefore(ctx, now(), 1); err != nil || len(got) != 1 {
+		t.Errorf("the limit: %d %v", len(got), err)
+	}
+	if n, err := e.worker.CountHeld(ctx); err != nil || n != 4 {
+		t.Errorf("CountHeld %d %v, want the four held rows", n, err)
+	}
+
+	var plan strings.Builder
+	conn, err := pgx.Connect(ctx, dbtest.ConnString(t, "chitond_worker", e.name))
+	must(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	tx, err := conn.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SET LOCAL enable_seqscan = off")
+	must(t, err)
+	rows, err := tx.Query(ctx, `EXPLAIN SELECT id FROM scans WHERE placement = 'held' AND held_until < now()
+		ORDER BY held_until LIMIT 10`)
+	must(t, err)
+	for rows.Next() {
+		var line string
+		must(t, rows.Scan(&line))
+		plan.WriteString(line + "\n")
+	}
+	must(t, rows.Err())
+	if !strings.Contains(plan.String(), "scans_placement_held") {
+		t.Errorf("the plan does not read the partial index:\n%s", plan.String())
+	}
+}
+
+func TestRetainKeepsHeldAndPending(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	held, pending, done := e.placementOf(t, "held", nil), e.placementOf(t, "pending", nil), e.placementOf(t, "done", nil)
+	e.sql(t, `UPDATE scans SET completed_at = now() - interval '30 days'`)
+	deleted, err := e.worker.Retain(ctx, now().Add(-7*24*time.Hour))
+	must(t, err)
+	if deleted != 1 {
+		t.Errorf("Retain deleted %d, want only the done one", deleted)
+	}
+	for _, s := range []*Scan{held, pending} {
+		if _, err := e.worker.Get(ctx, s.ID); err != nil {
+			t.Errorf("a held or pending scan was deleted: %v", err)
+		}
+	}
+	if _, err := e.worker.Get(ctx, done.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the done scan is deleted: %v", err)
+	}
+}
+
+func TestExpirePlacement(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	held, pending, done := e.placementOf(t, "held", nil), e.placementOf(t, "pending", nil), e.placementOf(t, "done", nil)
+	for _, c := range []struct {
+		s    *Scan
+		from string
+		want bool
+	}{
+		{held, "pending", false}, // a move has not claimed it: a pending expiry does not apply
+		{pending, "held", false}, // a claimed one is not expired by retention
+		{done, "held", false},    // a move that completed is left as it is
+		{done, "pending", false},
+		{held, "held", true},
+		{pending, "pending", true},
+	} {
+		got, err := e.worker.ExpirePlacement(ctx, c.s.ID, c.from)
+		must(t, err)
+		if got != c.want {
+			t.Errorf("ExpirePlacement(%s) of scan %s: %v, want %v", c.from, c.s.ID[:4], got, c.want)
+		}
+	}
+	if row, _ := e.worker.Get(ctx, done.ID); row.Placement != "done" {
+		t.Errorf("a completed move was overwritten: %s", row.Placement)
+	}
+	if row, _ := e.worker.Get(ctx, held.ID); row.Placement != "expired" {
+		t.Errorf("held to expired: %s", row.Placement)
 	}
 }

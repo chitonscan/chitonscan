@@ -265,14 +265,36 @@ func (w *Worker) lostCallback(ctx context.Context, id string) error {
 	return w.queueCallback(ctx, id, "", true)
 }
 
-// Retention deletes the scan records past records.retention. Held uploads the bucket has removed are marked expired
-// from 5.2.
+// expiryBatch is how many held uploads one run of Retention looks at.
+const expiryBatch = 500
+
+// Retention deletes the scan records past records.retention, which keep a scan that is held or pending, and marks
+// expired the held uploads whose expiry has passed and whose original the bucket has removed.
 func (w *Worker) Retention(ctx context.Context) error {
-	deleted, err := w.Records.Retain(ctx, w.now().Add(-time.Duration(w.Config().Settings.RecordsRetention)))
+	now := w.now()
+	deleted, err := w.Records.Retain(ctx, now.Add(-time.Duration(w.Config().Settings.RecordsRetention)))
 	if err != nil {
 		return w.fromDB(ctx, err)
 	}
-	w.Log.Info("worker: retention", "deleted", deleted)
+	held, err := w.Records.HeldBefore(ctx, now, expiryBatch)
+	if err != nil {
+		return w.fromDB(ctx, err)
+	}
+	expired := 0
+	for i := range held {
+		gone, err := w.originalGone(ctx, &held[i])
+		if err != nil {
+			return err
+		}
+		if !gone {
+			continue
+		}
+		if err := w.expire(ctx, &held[i], placementHeld); err != nil {
+			return err
+		}
+		expired++
+	}
+	w.Log.Info("worker: retention", "deleted", deleted, "expired", expired)
 	return nil
 }
 
