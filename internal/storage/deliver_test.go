@@ -92,12 +92,3 @@ func TestVolumeCannotEscape(t *testing.T) {
 		t.Error("opened through a symbolic link")
 	}
 }
-
-func mustHex(t *testing.T, s string) []byte {
-	t.Helper()
-	b, err := hexDecode(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}

@@ -108,5 +108,3 @@ func reason(err error) string {
 	r, _ := ReasonOf(err)
 	return r
 }
-
-func hexDecode(s string) ([]byte, error) { return hex.DecodeString(s) }

@@ -5,6 +5,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"io"
 	"os"
 	"path/filepath"
@@ -422,4 +423,13 @@ func (e *env) get(key string) ([]byte, error) {
 	}
 	defer func() { _ = out.Body.Close() }()
 	return io.ReadAll(out.Body)
+}
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
