@@ -3,6 +3,7 @@
 deploy/compose
 *.test
 internal/web/ui/node_modules
-internal/web/ui/dist
+internal/web/ui/dist/*
+!internal/web/ui/dist/placeholder.txt
 internal/web/ui/playwright-report
 internal/web/ui/test-results
