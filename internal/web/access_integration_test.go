@@ -5,6 +5,7 @@ package web
 import (
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 
@@ -358,17 +359,22 @@ func TestHeadersAndCrossSite(t *testing.T) {
 	}
 }
 
-// A path that is not served is a problem, never the page; the page's routes answer 503 while there is no build.
+// A path that is not served is a problem, never the page; the page's routes answer 503 while there is no build, and the
+// page when there is one (a build of the application in ui/dist is embedded in this test's binary).
 func TestUnknownPathsAndNoBuild(t *testing.T) {
 	h := newHarness(t)
+	want := http.StatusServiceUnavailable
+	if _, err := os.Stat("ui/dist/index.html"); err == nil {
+		want = http.StatusOK
+	}
 	for _, p := range []string{"/ui/api/nothing", "/auth/nothing"} {
 		if a := h.do(nil, "GET", p, nil); a.status != http.StatusNotFound || a.problem(t) != problem.NotFound {
 			t.Errorf("%s: %d %s", p, a.status, a.body)
 		}
 	}
 	for _, p := range []string{"/", "/dashboard", "/assets/x.js"} {
-		if a := h.do(nil, "GET", p, nil); a.status != http.StatusServiceUnavailable {
-			t.Errorf("%s with no build: %d", p, a.status)
+		if a := h.do(nil, "GET", p, nil); a.status != want {
+			t.Errorf("%s: %d, want %d", p, a.status, want)
 		}
 	}
 	if a := h.do(nil, "POST", "/dashboard", nil); a.status != http.StatusNotFound && a.status != http.StatusMethodNotAllowed {

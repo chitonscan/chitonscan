@@ -15,7 +15,7 @@ Helm chart is in [chitonscan-helm](https://github.com/chitonscan/chitonscan-helm
 | `cmd/chitonscan` | The client, which uses only the public `/v1` API |
 | `internal/<module>` | One package per module of the design |
 | `api/`, `schemas/` | The contracts: OpenAPI and JSON Schema |
-| `ui/` | The web dashboard |
+| `internal/web/ui` | The web dashboard: Svelte, built to static files the service embeds |
 | `deploy/compose` | The stack the integration tests run against |
 
 ## Status

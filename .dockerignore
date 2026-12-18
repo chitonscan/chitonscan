@@ -2,3 +2,7 @@
 .git
 deploy/compose
 *.test
+internal/web/ui/node_modules
+internal/web/ui/dist
+internal/web/ui/playwright-report
+internal/web/ui/test-results

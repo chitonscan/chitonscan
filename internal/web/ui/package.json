@@ -1,0 +1,35 @@
+{
+  "name": "chitonscan-ui",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "types": "openapi-typescript ../../../api/openapi-ui.yaml -o src/api/ui.d.ts && openapi-typescript ../../../api/openapi.yaml -o src/api/v1.d.ts",
+    "test": "vitest run",
+    "e2e": "playwright test"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/svelte": "5.4.2",
+    "@types/node": "24.19.5",
+    "jsdom": "31.3.0",
+    "openapi-typescript": "7.13.0",
+    "svelte": "5.61.1",
+    "svelte-check": "4.8.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "qrcode-generator": "2.0.4"
+  }
+}

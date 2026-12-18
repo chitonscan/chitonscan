@@ -1,7 +1,10 @@
 /chitond
 /chitonscan
 /dist/
-/ui/node_modules/
-/ui/dist/
+/internal/web/ui/node_modules/
+/internal/web/ui/dist/*
+!/internal/web/ui/dist/placeholder.txt
+/internal/web/ui/playwright-report/
+/internal/web/ui/test-results/
 *.test
 *.out
