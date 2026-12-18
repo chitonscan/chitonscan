@@ -119,10 +119,14 @@ func statusClient(caFile string) (*http.Client, error) {
 			return nil, errors.New("tls.ca_file holds no certificate")
 		}
 	}
-	return &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-		MaxIdleConns:    4, IdleConnTimeout: 30 * time.Second,
-	}}, nil
+	return &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			MaxIdleConns:    4, IdleConnTimeout: 30 * time.Second,
+		},
+		// A redirect would leave the configured URL for one that netguard never checked.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
 }
 
 // webRole is the sign-in, the UI API and the single-page application, and web's periodic work.
