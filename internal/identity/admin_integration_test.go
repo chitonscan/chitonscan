@@ -3,6 +3,7 @@
 package identity
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/chitonscan/chitonscan/internal/db/dbtest"
 )
 
 var testSource = netip.MustParseAddr("192.0.2.7")
@@ -713,35 +718,69 @@ func TestAdminResetsRefuseAHigherFlag(t *testing.T) {
 }
 
 // SessionValid refuses a session that does not exist, is revoked, expired or idle, or whose user is disabled, and
-// writes nothing: it is not use, so it does not keep a session from going idle.
+// writes nothing: it is not use, so it does not keep a session from going idle. The service reads the environment's
+// clock, which is fixed when the environment starts, so every time the test writes comes from e.now() and is passed as
+// a parameter, never from the database's now().
 func TestSessionValid(t *testing.T) {
 	e := newEnv(t)
 	idle := time.Duration(e.snap.Settings.AuthSessionIdle)
-	user := e.user(t, uniq("sv"))
-	live := e.session(t, user)
-	must(t, e.web.SessionValid(cookie2(live)))
-
-	stale := fmt.Sprintf("last_seen = now() - interval '%d seconds'", int(idle.Seconds())-30)
-	e.sql(t, fmt.Sprintf("UPDATE sessions SET %s WHERE id_hash = sha256('%s'::bytea)", stale, live))
-	must(t, e.web.SessionValid(cookie2(live)))
-	if e.count(t, fmt.Sprintf("SELECT count(*) FROM sessions WHERE user_id = '%s' AND last_seen < now() - interval '%d seconds'",
-		user, int(idle.Seconds())-60)) != 1 {
-		t.Error("SessionValid wrote last_seen")
+	setSession := func(cookie, column string, at time.Time) {
+		t.Helper()
+		conn, err := pgx.Connect(t.Context(), dbtest.ConnString(t, "postgres", e.name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(context.Background()) }()
+		if _, err := conn.Exec(t.Context(), "UPDATE sessions SET "+column+" = $2 WHERE id_hash = sha256($1::bytea)",
+			cookie, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A session that is live by the environment's clock.
+	fresh := func() (user, cookie string) {
+		user = e.user(t, uniq("sv"))
+		cookie = e.session(t, user)
+		setSession(cookie, "last_seen", e.now())
+		setSession(cookie, "expires_at", e.now().Add(time.Hour))
+		return user, cookie
 	}
 
-	for name, c := range map[string]struct{ change string }{
-		"revoked": {"revoked_at = now()"},
-		"expired": {"expires_at = now() - interval '1 second'"},
-		"idle":    {fmt.Sprintf("last_seen = now() - interval '%d seconds'", int(idle.Seconds())+30)},
+	user, live := fresh()
+	must(t, e.web.SessionValid(cookie2(live)))
+
+	// Nearly idle is still valid, and checking it does not move last_seen.
+	seen := e.now().Add(-idle + 30*time.Second).Truncate(time.Microsecond) // what PostgreSQL stores
+	setSession(live, "last_seen", seen)
+	must(t, e.web.SessionValid(cookie2(live)))
+	var got time.Time
+	e.one(t, fmt.Sprintf("SELECT last_seen FROM sessions WHERE user_id = '%s'", user), &got)
+	if !got.Equal(seen) {
+		t.Errorf("SessionValid wrote last_seen: %v, was %v", got, seen)
+	}
+
+	for name, change := range map[string]struct {
+		column string
+		at     time.Time
+	}{
+		"revoked": {"revoked_at", e.now()},
+		"expired": {"expires_at", e.now().Add(-time.Second)},
+		"idle":    {"last_seen", e.now().Add(-idle - 30*time.Second)},
 	} {
-		ck := e.session(t, e.user(t, uniq("sv")))
-		e.sql(t, fmt.Sprintf("UPDATE sessions SET %s WHERE id_hash = sha256('%s'::bytea)", c.change, ck))
+		_, ck := fresh()
+		setSession(ck, change.column, change.at)
 		isErr(t, name, e.web.SessionValid(cookie2(ck)), ErrInvalidCredentials)
 	}
-	gone := e.user(t, uniq("sv"))
-	ck := e.session(t, gone)
-	e.sql(t, fmt.Sprintf("UPDATE users SET disabled_at = now() WHERE id = '%s'", gone))
+	gone, ck := fresh()
+	conn, err := pgx.Connect(t.Context(), dbtest.ConnString(t, "postgres", e.name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(t.Context(), "UPDATE users SET disabled_at = $2 WHERE id = $1", gone, e.now()); err != nil {
+		t.Fatal(err)
+	}
 	isErr(t, "a disabled user", e.web.SessionValid(cookie2(ck)), ErrInvalidCredentials)
 	isErr(t, "an unknown cookie", e.web.SessionValid(cookie2(uniq("nope"))), ErrInvalidCredentials)
-	isErr(t, "no cookie", e.web.SessionValid(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)), ErrInvalidCredentials)
+	isErr(t, "no cookie", e.web.SessionValid(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)),
+		ErrInvalidCredentials)
 }
