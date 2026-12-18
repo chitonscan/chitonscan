@@ -13,7 +13,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Scan an upload or a stream */
+        /**
+         * Scan an upload or a stream, or an artefact in a storage location
+         * @description A session's upload names the location it is delivered to. A body of JSON names an artefact in a location that allows references; it needs a token, is accepted at once and is never waited for.
+         */
         post: operations["createScan"];
         delete?: never;
         options?: never;
@@ -146,6 +149,13 @@ export interface components {
             storage?: string | null;
             path?: string | null;
         };
+        /** @description See schemas/scan-request.schema.json, which holds the rules this summarises. */
+        ScanRequest: {
+            group?: string | null;
+            storage: string;
+            path: string;
+            archivePassword?: string | null;
+        };
         Finding: {
             signature: string;
             /** @enum {string} */
@@ -235,6 +245,15 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description The storage location does not allow what is asked. */
+        StorageCapability: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description Not a content type that is accepted. */
         UnsupportedMediaType: {
             headers: {
@@ -288,7 +307,7 @@ export interface operations {
                 async?: boolean;
                 /** @description The file name; a multipart upload's is taken from its file part when this is absent. */
                 name?: string;
-                /** @description The storage location a session's upload is delivered to. None is offered yet. */
+                /** @description The storage location a session's upload is delivered to, one that is offered to the user and accepts deliveries. A token's upload that names one is refused. */
                 storage?: string;
             };
             header?: never;
@@ -304,6 +323,7 @@ export interface operations {
                     file: string;
                 };
                 "application/octet-stream": string;
+                "application/json": components["schemas"]["ScanRequest"];
             };
         };
         responses: {
@@ -333,6 +353,7 @@ export interface operations {
             408: components["responses"]["UploadTimeout"];
             413: components["responses"]["TooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["StorageCapability"];
             429: components["responses"]["OwnerShare"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -366,6 +387,7 @@ export interface operations {
             401: components["responses"]["Unauthorised"];
             403: components["responses"]["Forbidden"];
             413: components["responses"]["TooLarge"];
+            422: components["responses"]["StorageCapability"];
             429: components["responses"]["OwnerShare"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];

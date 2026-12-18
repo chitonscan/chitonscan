@@ -449,3 +449,35 @@ func TestRemoveUnmapped(t *testing.T) {
 		t.Errorf("%d system rows, want 1", n)
 	}
 }
+
+// Offering reads who a location is offered to: the username and every live group, whatever the level; a group token's
+// group. A removed membership and a retired group are gone from the next call.
+func TestOffering(t *testing.T) {
+	e := newEnv(t)
+	name := uniq("of")
+	u := e.user(t, name)
+	a, b := e.group(t, uniq("oa")), e.group(t, uniq("ob"))
+	retired := e.group(t, uniq("or"), "deleted_at = now()")
+	e.member(t, u, a, "view")
+	e.member(t, u, b, "submit")
+	e.member(t, u, retired, "submit")
+	for _, p := range []Principal{asSession(u), {Kind: KindPersonal, UserID: u}} {
+		got, groups, err := e.web.Offering(t.Context(), p)
+		want := []string{a, b}
+		slices.Sort(want)
+		if err != nil || got != name || !slices.Equal(groups, want) {
+			t.Errorf("%v: %q %v, %v", p.Kind, got, groups, err)
+		}
+	}
+	if got, groups, err := e.web.Offering(t.Context(), Principal{Kind: KindGroup, GroupID: a}); err != nil || got != "" ||
+		!slices.Equal(groups, []string{a}) {
+		t.Errorf("a group token: %q %v, %v", got, groups, err)
+	}
+	e.sql(t, fmt.Sprintf("DELETE FROM memberships WHERE user_id = '%s' AND group_id = '%s'", u, a))
+	if _, groups, _ := e.web.Offering(t.Context(), asSession(u)); !slices.Equal(groups, []string{b}) {
+		t.Errorf("after removal: %v", groups)
+	}
+	e.sql(t, fmt.Sprintf("UPDATE users SET disabled_at = now() WHERE id = '%s'", u))
+	_, _, err := e.web.Offering(t.Context(), asSession(u))
+	isErr(t, "disabled", err, ErrInvalidCredentials)
+}

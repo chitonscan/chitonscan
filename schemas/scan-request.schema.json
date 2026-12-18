@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chitonscan.io/schemas/scan-request.schema.json",
+  "title": "Scan request",
+  "description": "The body of POST /v1/scans with Content-Type application/json: a scan of an artefact in a storage location that allows references.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "storage",
+    "path"
+  ],
+  "properties": {
+    "group": {
+      "description": "The group the scan is assigned to.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "storage": {
+      "description": "The name of the storage location.",
+      "type": "string"
+    },
+    "path": {
+      "description": "The artefact's path in the location: relative, with no empty or .. segment, at most 255 bytes a segment and 1,024 in all.",
+      "type": "string",
+      "maxLength": 1024
+    },
+    "archivePassword": {
+      "description": "The password of an encrypted archive, at most 1024 bytes.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 1024
+    }
+  }
+}

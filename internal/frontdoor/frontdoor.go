@@ -1,7 +1,5 @@
 // Package frontdoor is the ingress role: the /v1 API, admission, and receiving and storing uploads. See
 // docs/lld/frontdoor.md in chitonscan-design.
-//
-// Scans by reference are not built yet, and no storage location can exist, so a session cannot upload.
 package frontdoor
 
 import (
@@ -22,6 +20,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 	"github.com/chitonscan/chitonscan/internal/store"
 )
 
@@ -31,6 +30,13 @@ type Auth interface {
 	CanSubmit(ctx context.Context, p identity.Principal, group string) (identity.Owner, error)
 	CanView(ctx context.Context, p identity.Principal, scan identity.ScanRef) error
 	IsSubmitter(p identity.Principal, scan identity.ScanRef) bool
+	// Offering is who storage locations are offered to for p: a user's username and group ids, or a group token's group.
+	Offering(ctx context.Context, p identity.Principal) (username string, groupIDs []string, err error)
+}
+
+// Locations is storage: whether a caller may use a location for what is asked.
+type Locations interface {
+	Check(name, path string, need storage.Capability, who storage.Subject) error
 }
 
 // Queue is queue.Client.
@@ -73,6 +79,7 @@ type Deps struct {
 	Queue      Queue
 	Records    Records
 	Store      Store
+	Locations  Locations
 	Addresses  Addresses
 	Config     func() *config.Snapshot
 	UploadsMax int // ingress.uploads_max

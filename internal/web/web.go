@@ -45,6 +45,7 @@ type Identity interface {
 	RevokeSession(ctx context.Context, p identity.Principal, id string) error
 	RevokeOtherSessions(ctx context.Context, p identity.Principal, cookie string, source identity.Actor) error
 	ViewableGroups(ctx context.Context, p identity.Principal) ([]string, error)
+	Offering(ctx context.Context, p identity.Principal) (username string, groupIDs []string, err error)
 
 	ListTokens(ctx context.Context, p identity.Principal) ([]identity.TokenRow, error)
 	CreatePersonalToken(ctx context.Context, userID, label string, expires time.Time) (value, secret string, err error)
@@ -100,6 +101,7 @@ type Deps struct {
 	Pool       *pgxpool.Pool
 	Valkey     *redis.Client // the one subscription for live events
 	Crypt      *crypt.Crypt
+	Locations  Locations
 	Deployment *config.Deployment
 	Config     func() *config.Snapshot
 	StatusHTTP *http.Client // reads the other pods' /status; nil when neither URL is set
@@ -226,6 +228,7 @@ func (s *Server) routes() http.Handler {
 	s.signInRoutes(handle)
 	s.selfRoutes(handle)
 	s.scanRoutes(handle)
+	s.storageRoutes(handle)
 	s.tokenRoutes(handle)
 	s.opsRoutes(handle)
 	s.adminRoutes(handle)

@@ -404,6 +404,14 @@ type Problem struct {
 // ProblemCode defines model for Problem.Code.
 type ProblemCode string
 
+// ScanRequest See schemas/scan-request.schema.json, which holds the rules this summarises.
+type ScanRequest struct {
+	ArchivePassword *string `json:"archivePassword"`
+	Group           *string `json:"group"`
+	Path            string  `json:"path"`
+	Storage         string  `json:"storage"`
+}
+
 // ScanResult defines model for ScanResult.
 type ScanResult struct {
 	Caution          bool                `json:"caution"`
@@ -474,6 +482,9 @@ type NotFound = Problem
 // OwnerShare defines model for OwnerShare.
 type OwnerShare = Problem
 
+// StorageCapability defines model for StorageCapability.
+type StorageCapability = Problem
+
 // TooLarge defines model for TooLarge.
 type TooLarge = Problem
 
@@ -507,9 +518,12 @@ type CreateScanParams struct {
 	// Name The file name; a multipart upload's is taken from its file part when this is absent.
 	Name *string `form:"name,omitempty" json:"name,omitempty"`
 
-	// Storage The storage location a session's upload is delivered to. None is offered yet.
+	// Storage The storage location a session's upload is delivered to, one that is offered to the user and accepts deliveries. A token's upload that names one is refused.
 	Storage *string `form:"storage,omitempty" json:"storage,omitempty"`
 }
+
+// CreateScanJSONRequestBody defines body for CreateScan for application/json ContentType.
+type CreateScanJSONRequestBody = ScanRequest
 
 // CreateScanMultipartRequestBody defines body for CreateScan for multipart/form-data ContentType.
 type CreateScanMultipartRequestBody CreateScanMultipartBody

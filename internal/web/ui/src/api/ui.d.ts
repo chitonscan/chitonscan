@@ -157,6 +157,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ui/api/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The locations an upload may be delivered to, with where each kind of result goes */
+        get: operations["listOfferedStorage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ui/api/me/password": {
         parameters: {
             query?: never;
@@ -764,6 +781,12 @@ export interface components {
             permission: string;
             membersMustAssign: boolean;
         };
+        /** @description A location an upload may be delivered to. An unsure or infected result goes to the location of that name, or is deleted when it is delete. */
+        OfferedLocation: {
+            name: string;
+            unsure: string;
+            infected: string;
+        };
         Me: {
             id: string;
             username: string;
@@ -1246,6 +1269,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listOfferedStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The locations offered to the user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfferedLocation"][];
                 };
             };
             default: components["responses"]["Problem"];

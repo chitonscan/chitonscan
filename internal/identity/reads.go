@@ -250,6 +250,35 @@ func (s *Service) ViewableGroups(ctx context.Context, p Principal) ([]string, er
 	return ids, nil
 }
 
+// Offering is who a storage location is offered to, for the principal: a user's username and the ids of every live
+// group they belong to, whatever their level; a group token's group. A token of a user is offered what the user is.
+// It is read when asked, so a removed membership is gone from the next call.
+func (s *Service) Offering(ctx context.Context, p Principal) (username string, groupIDs []string, err error) {
+	switch p.Kind {
+	case KindGroup:
+		return "", []string{p.GroupID}, nil
+	case KindSession, KindPersonal:
+	default:
+		return "", nil, nil
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT username FROM users WHERE id = $1 AND disabled_at IS NULL`, p.UserID).
+		Scan(&username); err != nil {
+		if pgNoRows(err) {
+			return "", nil, ErrInvalidCredentials
+		}
+		return "", nil, unavailable(err)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT m.group_id FROM memberships m JOIN groups g ON g.id = m.group_id
+		WHERE m.user_id = $1 AND g.deleted_at IS NULL ORDER BY m.group_id`, p.UserID)
+	if err != nil {
+		return "", nil, unavailable(err)
+	}
+	if groupIDs, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return "", nil, unavailable(err)
+	}
+	return username, groupIDs, nil
+}
+
 // Me reads the session's user.
 func (s *Service) Me(ctx context.Context, p Principal) (Me, error) {
 	if p.Kind != KindSession || p.UserID == "" {

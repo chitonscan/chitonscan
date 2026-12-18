@@ -718,3 +718,62 @@ func TestPendingCallbacks(t *testing.T) {
 		t.Errorf("the plan does not read the partial index:\n%s", plan.String())
 	}
 }
+
+// TestPendingPlacements: only completed scans whose placement is pending, older than the time given, oldest first;
+// Complete writes the placement with the completion; the query reads the partial index.
+func TestPendingPlacements(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	make1 := func(placement, placedTo string) *Scan {
+		s := admitted(nil, nil, now().Add(-time.Hour))
+		must(t, e.ingress.Insert(ctx, s))
+		must(t, errOf(e.worker.Complete(ctx, s.ID, Completion{Outcome: "clean", Placement: placement, PlacedTo: placedTo})))
+		return s
+	}
+	first, second := make1("pending", ""), make1("pending", "")
+	done, fresh, none := make1("done", ""), make1("pending", ""), make1("", "")
+	e.sql(t, fmt.Sprintf(`UPDATE scans SET completed_at = now() - interval '10 minutes' WHERE id IN ('%s', '%s', '%s', '%s')`,
+		second.ID, done.ID, none.ID, first.ID),
+		fmt.Sprintf(`UPDATE scans SET completed_at = now() - interval '20 minutes' WHERE id = '%s'`, first.ID))
+
+	got, err := e.worker.PendingPlacements(ctx, now().Add(-2*time.Minute))
+	must(t, err)
+	if len(got) != 2 || got[0].ID != first.ID || got[1].ID != second.ID || got[0].Findings != nil {
+		t.Errorf("PendingPlacements: %+v, want the two old pending ones, oldest first", got)
+	}
+	_ = fresh // completed now: too recent
+	if row, err := e.worker.Get(ctx, done.ID); err != nil || row.Placement != "done" {
+		t.Errorf("a completion with placement done: %+v %v", row, err)
+	}
+	if row, err := e.worker.Get(ctx, none.ID); err != nil || row.Placement != "none" {
+		t.Errorf("a completion with no placement leaves the row's: %+v %v", row, err)
+	}
+	// A repeated Complete leaves the placement the row has reached.
+	must(t, e.worker.SetPlacement(ctx, first.ID, Placement{State: "done", PlacedTo: "s3"}))
+	must(t, errOf(e.worker.Complete(ctx, first.ID, Completion{Outcome: "clean", Placement: "pending"})))
+	if row, _ := e.worker.Get(ctx, first.ID); row.Placement != "done" {
+		t.Errorf("a repeated completion reset the placement: %s", row.Placement)
+	}
+
+	var plan strings.Builder
+	conn, err := pgx.Connect(ctx, dbtest.ConnString(t, "chitond_worker", e.name))
+	must(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	tx, err := conn.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SET LOCAL enable_seqscan = off")
+	must(t, err)
+	rows, err := tx.Query(ctx, `EXPLAIN SELECT id FROM scans WHERE placement = 'pending' AND state = 'completed'
+		AND completed_at < now() ORDER BY completed_at`)
+	must(t, err)
+	for rows.Next() {
+		var line string
+		must(t, rows.Scan(&line))
+		plan.WriteString(line + "\n")
+	}
+	must(t, rows.Err())
+	if !strings.Contains(plan.String(), "scans_placement_pending") {
+		t.Errorf("the plan does not read the partial index:\n%s", plan.String())
+	}
+}

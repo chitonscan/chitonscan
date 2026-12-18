@@ -77,6 +77,13 @@ paths:
       responses:
         '200': {description: The user, content: {application/json: {schema: {$ref: '#/components/schemas/Me'}}}}
         default: {$ref: '#/components/responses/Problem'}
+  /ui/api/storage:
+    get:
+      operationId: listOfferedStorage
+      summary: The locations an upload may be delivered to, with where each kind of result goes
+      responses:
+        '200': {description: The locations offered to the user, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/OfferedLocation'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
   /ui/api/me/password:
     post:
       operationId: changePassword
@@ -582,6 +589,15 @@ components:
         group: {type: string}
         permission: {type: string}
         membersMustAssign: {type: boolean}
+    OfferedLocation:
+      type: object
+      additionalProperties: false
+      description: A location an upload may be delivered to. An unsure or infected result goes to the location of that name, or is deleted when it is delete.
+      required: [name, unsure, infected]
+      properties:
+        name: {type: string}
+        unsure: {type: string}
+        infected: {type: string}
     Me:
       type: object
       additionalProperties: false

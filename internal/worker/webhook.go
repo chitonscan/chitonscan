@@ -56,16 +56,7 @@ func (w *Worker) fetch(ctx context.Context, job *queue.Job) (done bool, err erro
 	case errors.Is(err, store.ErrTooLarge):
 		return true, w.decide(ctx, job.ID, queue.OutcomeRejected, queue.ReasonTooLarge)
 	case errors.As(err, &fetchErr):
-		// The detail is kept as the failed part, for the result.
-		failed, err := pipeline.PartResult{Failed: true, Reason: queue.ReasonFetchFailed,
-			Detail: pipeline.Detail{Text: fetchErr.Detail}}.Queue()
-		if err != nil {
-			return false, err
-		}
-		if err := w.Queue.PartDone(ctx, job.ID, keyPrepare, failed, false); err != nil {
-			return false, w.fromQueue(ctx, err)
-		}
-		return true, w.decide(ctx, job.ID, queue.OutcomeFailed, queue.ReasonFetchFailed)
+		return true, w.fetchFailed(ctx, job.ID, fetchErr.Detail)
 	default:
 		return false, w.fromStore(ctx, err)
 	}
@@ -83,6 +74,20 @@ func (w *Worker) fetch(ctx context.Context, job *queue.Job) (done bool, err erro
 	}
 	job.SHA256, job.SHA1, job.MD5, job.Size = change.SHA256, change.SHA1, change.MD5, change.Size
 	return false, nil
+}
+
+// fetchFailed decides a scan whose artefact could not be fetched or read Failed fetch_failed, keeping the detail as the
+// failed prepare part, for the result.
+func (w *Worker) fetchFailed(ctx context.Context, scanID, detail string) error {
+	failed, err := pipeline.PartResult{Failed: true, Reason: queue.ReasonFetchFailed,
+		Detail: pipeline.Detail{Text: detail}}.Queue()
+	if err != nil {
+		return err
+	}
+	if err := w.Queue.PartDone(ctx, scanID, keyPrepare, failed, false); err != nil {
+		return w.fromQueue(ctx, err)
+	}
+	return w.decide(ctx, scanID, queue.OutcomeFailed, queue.ReasonFetchFailed)
 }
 
 // callbackBody is the body of a callback (schemas/callback.schema.json): the scan's result, as its row has it.

@@ -17,6 +17,7 @@ beforeEach(() => {
   upload.mockReset();
 });
 
+const clean = { name: 'clean', unsure: 'review', infected: 'delete' };
 const groups = [{ groupId: 'g1', group: 'team', permission: 'submit', membersMustAssign: false }];
 
 describe('UploadForm', () => {
@@ -29,21 +30,30 @@ describe('UploadForm', () => {
   });
 
   it('turns the file control on once a destination is chosen', async () => {
-    render(UploadForm, { targets: ['clean'], groups, uploaded: () => {} });
+    render(UploadForm, { targets: [clean], groups, uploaded: () => {} });
     expect(screen.getByLabelText('File')).toBeDisabled();
     await fireEvent.change(screen.getByLabelText(/Send a clean file to/), { target: { value: 'clean' } });
     expect(screen.getByLabelText('File')).toBeEnabled();
   });
 
+  it('says where each kind of result goes, once a destination is chosen', async () => {
+    render(UploadForm, { targets: [clean], groups, uploaded: () => {} });
+    expect(screen.queryByText(/A file that is clean goes to/)).toBeNull();
+    await fireEvent.change(screen.getByLabelText(/Send a clean file to/), { target: { value: 'clean' } });
+    expect(screen.getByText(/A file that is clean goes to clean\. A file that is infected is deleted, and one that/)).toHaveTextContent(
+      'cannot be called clean or infected goes to review',
+    );
+  });
+
   it('preselects the default group', () => {
-    render(UploadForm, { targets: ['clean'], groups, defaultGroupId: 'g1', uploaded: () => {} });
+    render(UploadForm, { targets: [clean], groups, defaultGroupId: 'g1', uploaded: () => {} });
     expect((screen.getByLabelText('Group') as HTMLSelectElement).value).toBe('g1');
   });
 
   it('sends the password before the file, to the chosen destination and group', async () => {
     const uploaded = vi.fn();
     upload.mockResolvedValue({ scanId: 'new1' });
-    render(UploadForm, { targets: ['clean'], groups, defaultGroupId: 'g1', uploaded });
+    render(UploadForm, { targets: [clean], groups, defaultGroupId: 'g1', uploaded });
     await fireEvent.change(screen.getByLabelText(/Send a clean file to/), { target: { value: 'clean' } });
     const file = new File(['x'], 'a.zip');
     await fireEvent.change(screen.getByLabelText('File'), { target: { files: [file] } });
@@ -51,7 +61,7 @@ describe('UploadForm', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Upload and scan' }));
     await waitFor(() => expect(uploaded).toHaveBeenCalledWith('new1'));
     const [path, form] = upload.mock.calls[0] as [string, FormData];
-    expect(path).toBe('/v1/scans?async=true&storage=clean&group=g1');
+    expect(path).toBe('/v1/scans?async=true&storage=clean&name=a.zip&group=g1');
     expect([...form.keys()]).toEqual(['archivePassword', 'file']);
     expect(form.get('archivePassword')).toBe('sec ret');
   });
@@ -59,7 +69,7 @@ describe('UploadForm', () => {
   it('shows what the service refuses with', async () => {
     const { ProblemError } = await import('../src/lib/http');
     upload.mockRejectedValue(new ProblemError(403, { title: 'Not allowed', code: 'group_forbidden' }));
-    render(UploadForm, { targets: ['clean'], groups, uploaded: () => {} });
+    render(UploadForm, { targets: [clean], groups, uploaded: () => {} });
     await fireEvent.change(screen.getByLabelText(/Send a clean file to/), { target: { value: 'clean' } });
     await fireEvent.change(screen.getByLabelText('File'), { target: { files: [new File(['x'], 'a.zip')] } });
     await fireEvent.click(screen.getByRole('button', { name: 'Upload and scan' }));

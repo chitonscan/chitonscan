@@ -23,6 +23,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 	"github.com/chitonscan/chitonscan/internal/store"
 )
 
@@ -43,6 +44,10 @@ type upload struct {
 	name     string // the name parameter
 	async    bool
 	webhook  *webhookJob // set for a webhook, which has no body to store
+	// storage is the clean target of an interactive upload, or the location of a reference; target is an upload's
+	// name, or a reference's path.
+	storage, target string
+	reference       bool // a scan of an artefact in a storage location: JSON, or a webhook that names one
 }
 
 // webhookJob is what a webhook adds to its reservation and its row.
@@ -66,18 +71,23 @@ func parse(r *http.Request, p identity.Principal) (upload, error) {
 	if !validName(u.name) {
 		return u, problem.With(problem.Schema, "name is at most 255 characters, none of them a control character")
 	}
-	// A scan by reference needs a storage location, and none can exist yet.
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && mediaType == "application/json" {
-		return u, problem.New(problem.StorageNotOffered)
+		// A reference is for a token: a session's uploads are the dashboard's, and a webhook's callback is signed with a
+		// token's key.
+		if p.Kind == identity.KindSession {
+			return u, problem.New(problem.PermissionInsufficient)
+		}
+		u.reference = true
+		return u, nil
 	}
 	// A session's upload is delivered to a storage location; a token's is not.
-	switch session, storage := p.Kind == identity.KindSession, q.Has("storage"); {
-	case session && !storage:
+	switch session, loc := p.Kind == identity.KindSession, q.Get("storage"); {
+	case session && loc == "":
 		return u, problem.New(problem.StorageRequired)
 	case session:
-		return u, problem.New(problem.StorageNotOffered) // no location can exist yet
-	case storage:
+		u.storage, u.target = loc, u.name
+	case q.Has("storage"):
 		return u, problem.New(problem.StorageNotAllowed)
 	}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -102,6 +112,9 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, p identity.Princ
 	if err != nil {
 		return err
 	}
+	if u.reference {
+		return s.reference(w, r, p)
+	}
 	settings := s.Config().Settings
 	limit := int64(settings.ScanMaxTotalBytes)
 	if u.boundary != "" {
@@ -122,6 +135,11 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, p identity.Princ
 		return problem.Down(problem.DepDatabase, err)
 	}
 
+	if u.storage != "" {
+		if err := s.checkStorage(r.Context(), p, u.storage, u.target, storage.Deliver); err != nil {
+			return err
+		}
+	}
 	row, hashes, err := s.receiveOne(w, r, p, owner, u, settings)
 	if err != nil {
 		return err
@@ -191,8 +209,8 @@ func (s *Server) reserve(ctx context.Context, p identity.Principal, owner identi
 	res := queue.Reservation{
 		ScanID: id.String(), Owner: ownerID, QueueLimit: settings.AdmissionQueueLimit,
 		OwnerShare: settings.AdmissionOwnerShare,
-		Record: queue.Job{Group: owner.Group, Submitter: submitter, Via: via,
-			QueuedUntil: now.Add(time.Duration(settings.ScanMaxWait)).Unix()},
+		Record: queue.Job{Group: owner.Group, Submitter: submitter, Via: via, Storage: u.storage, Target: u.target,
+			Ref: u.reference, QueuedUntil: now.Add(time.Duration(settings.ScanMaxWait)).Unix()},
 	}
 	if hook := u.webhook; hook != nil {
 		via, res.JobID = viaWebhook, hook.jobID
@@ -215,7 +233,7 @@ func (s *Server) reserve(ctx context.Context, p identity.Principal, owner identi
 	row := &records.Scan{
 		ID: id.String(), GroupID: nonEmpty(owner.Group), Via: via, State: "received", UserID: nonEmpty(owner.ID),
 		TokenID: nonEmpty(p.TokenID), Submitter: p.Name, FileName: nonEmpty(u.name), Placement: placementNone,
-		ReceivedAt: now.UTC(),
+		Storage: nonEmpty(u.storage), Target: nonEmpty(u.target), ByReference: u.reference, ReceivedAt: now.UTC(),
 	}
 	if u.webhook != nil {
 		row.CallerJobID = nonEmpty(u.webhook.jobID)

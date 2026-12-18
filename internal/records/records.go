@@ -75,6 +75,9 @@ type Completion struct {
 	// ends.
 	CallbackPending bool
 	CallbackUntil   *time.Time
+	// Placement, "pending" when a placement is to follow, or "done" when none is to be made, and PlacedTo, are written
+	// with the completion so that no row is completed without it. "" leaves the row's as it is.
+	Placement, PlacedTo string
 }
 
 // Placement is the columns placement, placement_reason, placed_to and held_until.
@@ -215,6 +218,21 @@ func (s *Store) PendingCallbacks(ctx context.Context, olderThan time.Time) ([]Sc
 	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[Scan])
 	if err != nil {
 		return nil, fmt.Errorf("records: pending callbacks: %w", err)
+	}
+	return out, nil
+}
+
+// PendingPlacements is the completed scans whose placement is still pending and that were completed before olderThan,
+// oldest first, without findings. It reads the partial index scans_placement_pending.
+func (s *Store) PendingPlacements(ctx context.Context, olderThan time.Time) ([]Scan, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+columns+` FROM scans WHERE placement = 'pending'
+		AND state = 'completed' AND completed_at < $1 ORDER BY completed_at`, olderThan)
+	if err != nil {
+		return nil, fmt.Errorf("records: pending placements: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[Scan])
+	if err != nil {
+		return nil, fmt.Errorf("records: pending placements: %w", err)
 	}
 	return out, nil
 }

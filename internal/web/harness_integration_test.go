@@ -32,6 +32,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 )
 
 // valkeyDB is this package's Valkey database: a test here queues tasks, and the task servers of other packages' tests
@@ -93,7 +94,7 @@ func newHarness(t *testing.T, opts ...option) *harness {
 	h.ids = identity.New(identity.Deps{Pool: pool, Valkey: h.vk, Crypt: keys, Role: config.RoleWeb, Config: cfg,
 		Deployment: h.dep, Canceller: h.queue})
 	h.srv = New(Deps{Identity: h.ids, Queue: h.queue, Records: h.recs, Pool: pool, Valkey: h.vk, Crypt: keys,
-		Deployment: h.dep, Config: cfg, Log: quietLog()})
+		Locations: storage.New(storage.Deps{Config: cfg}), Deployment: h.dep, Config: cfg, Log: quietLog()})
 	doc, err := openapi3.NewLoader().LoadFromFile("../../api/openapi-ui.yaml")
 	if err != nil {
 		t.Fatal(err)

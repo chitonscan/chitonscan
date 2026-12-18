@@ -33,6 +33,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 	"github.com/chitonscan/chitonscan/internal/store"
 	"github.com/chitonscan/chitonscan/internal/web"
 	"github.com/chitonscan/chitonscan/internal/worker"
@@ -64,6 +65,7 @@ func ingressRole(s shared) (role, error) {
 	}
 	front := frontdoor.New(frontdoor.Deps{
 		Addresses: guard,
+		Locations: storage.New(storage.Deps{Config: s.config.Current}),
 		Auth: identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: crypt.New(s.dep.Encryption.KeyFile),
 			Role: config.RoleIngress, Config: s.config.Current, Log: s.log}),
 		Queue:      queue.NewClient(s.valkey),
@@ -144,6 +146,7 @@ func webRole(s shared) (role, error) {
 		}
 	}
 	srv := web.New(web.Deps{Identity: ids, Queue: qc, Records: rec, Pool: s.pool, Valkey: s.valkey, Crypt: keys,
+		Locations:  storage.New(storage.Deps{Config: s.config.Current}),
 		Deployment: s.dep, Config: s.config.Current, StatusHTTP: reads, Log: s.log})
 	return role{
 		parts: []part{
@@ -196,9 +199,11 @@ func workerRole(s shared, configDir string) (role, error) {
 	}
 	callbacks := identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: crypt.New(s.dep.Encryption.KeyFile),
 		Role: config.RoleWorker, Config: s.config.Current, Log: s.log})
+	locations := storage.New(storage.Deps{Config: s.config.Current, Decrypt: crypt.New(s.dep.Encryption.KeyFile).Decrypt,
+		Log: s.log})
 	w := worker.New(worker.Deps{
 		Queue: queue.NewClient(s.valkey).WithLogger(s.log), Store: st, Records: records.New(s.pool), Pipeline: pipe,
-		Fetcher: fetch.New(guard), Notifier: notify.New(guard, callbacks),
+		Fetcher: fetch.New(guard), Locations: locations, Notifier: notify.New(guard, callbacks),
 		Inspector: inspector, Cache: verdicts, Blocklists: lists, Engine: eng, Signatures: signatures,
 		Config: s.config.Current, Log: s.log,
 	})
