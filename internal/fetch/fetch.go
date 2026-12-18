@@ -47,6 +47,14 @@ type Fetcher struct {
 	attempts int
 	idle     time.Duration
 	wait     func(ctx context.Context, attempt int) error
+	// afterFunc starts the idle timer; a test replaces it with one it fires itself.
+	afterFunc func(d time.Duration, fn func()) idleTimer
+}
+
+// idleTimer is what the reader needs of its timer; *time.Timer satisfies it.
+type idleTimer interface {
+	Reset(d time.Duration) bool
+	Stop() bool
 }
 
 // New returns a fetcher that connects where g allows.
@@ -54,6 +62,7 @@ func New(g *netguard.Guard) *Fetcher {
 	return &Fetcher{
 		guard: g, client: g.Client(config.FetchTimeout, redirects), attempts: config.FetchAttempts,
 		idle: config.FetchIdleTimeout, wait: backoff,
+		afterFunc: func(d time.Duration, fn func()) idleTimer { return time.AfterFunc(d, fn) },
 	}
 }
 
@@ -102,7 +111,7 @@ func (f *Fetcher) once(ctx context.Context, rawURL string, token obs.Secret, sin
 		return &Error{Detail: status(resp), retry: resp.StatusCode >= 500}
 	}
 	body := &reader{r: resp.Body, idle: f.idle}
-	body.timer = time.AfterFunc(f.idle, func() {
+	body.timer = f.afterFunc(f.idle, func() {
 		body.stalled.Store(true)
 		cancel()
 	})
@@ -143,7 +152,7 @@ func status(resp *http.Response) string { return "HTTP " + strconv.Itoa(resp.Sta
 type reader struct {
 	r       io.Reader
 	idle    time.Duration
-	timer   *time.Timer
+	timer   idleTimer
 	stalled atomic.Bool
 	err     error
 }

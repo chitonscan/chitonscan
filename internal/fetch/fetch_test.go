@@ -11,8 +11,10 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -237,45 +239,133 @@ func TestStalled(t *testing.T) {
 
 // The limit is on waiting for the host: a download longer than it succeeds while bytes keep coming, and so does one
 // whose reader takes longer than it between reads.
-func TestSlowButMoving(t *testing.T) {
-	f, n := serve(t, func(w http.ResponseWriter, _ *http.Request) {
-		for range 6 {
+// fakeTimer is the idle timer, fired by the test: nothing here depends on how long anything takes.
+type fakeTimer struct {
+	mu     sync.Mutex
+	active bool
+	fn     func()
+}
+
+func (f *fakeTimer) Reset(time.Duration) bool {
+	f.mu.Lock()
+	was := f.active
+	f.active = true
+	f.mu.Unlock()
+	return was
+}
+
+func (f *fakeTimer) Stop() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	was := f.active
+	f.active = false
+	return was
+}
+
+func (f *fakeTimer) running() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.active
+}
+
+// fire is the timer running out: it does what the timer's function does if the timer is running, and nothing if not.
+func (f *fakeTimer) fire() bool {
+	f.mu.Lock()
+	run := f.active
+	f.active = false
+	f.mu.Unlock()
+	if run {
+		f.fn()
+	}
+	return run
+}
+
+// waitRunning returns once the reader is waiting for the host. It waits for that, not for a time: the limit is only
+// there so that a broken test fails and does not hang.
+func (f *fakeTimer) waitRunning(t *testing.T) {
+	t.Helper()
+	for stop := time.Now().Add(time.Minute); !f.running(); runtime.Gosched() {
+		if time.Now().After(stop) {
+			t.Error("the reader never waited for the host")
+			return
+		}
+	}
+}
+
+func useFakeTimer(f *Fetcher) *fakeTimer {
+	ft := &fakeTimer{}
+	f.afterFunc = func(_ time.Duration, fn func()) idleTimer { ft.fn = fn; return ft }
+	return ft
+}
+
+// The idle timer runs only while a read waits for the host, so a reader that takes its time between reads, however
+// long, does not fail a fetch that is going on.
+func TestIdleTimerRunsOnlyWhileReading(t *testing.T) {
+	var ft *fakeTimer
+	chunks := make(chan struct{})
+	f, n := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).Flush() // the headers, so that the reader can start
+		for range 3 {
+			ft.waitRunning(t) // the reader is waiting for the next chunk, with the timer running
 			_, _ = io.WriteString(w, "part ")
 			_ = http.NewResponseController(w).Flush()
-			time.Sleep(100 * time.Millisecond)
+			select {
+			case chunks <- struct{}{}:
+			case <-r.Context().Done(): // the reader has gone
+				return
+			}
 		}
 	})
-	f.idle = 400 * time.Millisecond // less than the whole download
+	ft = useFakeTimer(f)
 	var got strings.Builder
-	if err := f.Fetch(context.Background(), artefact, "", into(&got)); err != nil || got.Len() != 30 || n.Load() != 1 {
-		t.Errorf("a steady download: %v, %d bytes, %d requests", err, got.Len(), n.Load())
-	}
-
-	f, n = serve(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(make([]byte, 8<<20)) // more than is buffered, so reads go on after the pause
-	})
-	f.idle = 100 * time.Millisecond
-	read := 0
 	err := f.Fetch(context.Background(), artefact, "", func(r io.Reader) error {
-		buf := make([]byte, 32<<10)
-		read = 0
-		for first := true; ; first = false {
-			k, err := r.Read(buf)
-			read += k
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
+		got.Reset()
+		buf := make([]byte, 5)
+		for range 3 {
+			k, err := io.ReadFull(r, buf)
 			if err != nil {
 				return err
 			}
-			if first {
-				time.Sleep(300 * time.Millisecond)
+			got.Write(buf[:k])
+			<-chunks
+			if ft.running() {
+				t.Error("the timer is still running once the read has what it waited for")
+			}
+			// The reader is away with what it has read: the timer running out now does nothing.
+			if ft.fire() {
+				t.Error("the timer ran out while the reader was not reading")
 			}
 		}
+		return nil
 	})
-	if err != nil || read != 8<<20 || n.Load() != 1 {
-		t.Errorf("a slow reader: %v, %d bytes, %d requests", err, read, n.Load())
+	if err != nil || got.String() != "part part part " || n.Load() != 1 {
+		t.Errorf("a reader that takes its time: %v, %q, %d requests", err, got.String(), n.Load())
 	}
+}
+
+// A read that waits for the host until the timer runs out ends the attempt as a timeout.
+func TestIdleTimerRunsOutWhileReading(t *testing.T) {
+	var ft *fakeTimer
+	f, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "part ")
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done() // then nothing more
+	})
+	ft = useFakeTimer(f)
+	f.attempts = 1
+	err := f.Fetch(context.Background(), artefact, "", func(r io.Reader) error {
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return err
+		}
+		go func() {
+			ft.waitRunning(t) // the second read is waiting for the host
+			ft.fire()
+		}()
+		_, err := io.ReadAll(r)
+		return err
+	})
+	detail(t, err, detailTimeout)
 }
 
 // A cancelled task is not a failure to retrieve.
