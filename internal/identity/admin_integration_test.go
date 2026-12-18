@@ -684,3 +684,28 @@ func TestAdminAuditAtomic(t *testing.T) {
 		}
 	}
 }
+
+// An administrator cannot reset the password or the second factor of a user who holds a flag they do not: they would
+// sign in as that user and so gain the flag. One who holds both flags can reset anyone's.
+func TestAdminResetsRefuseAHigherFlag(t *testing.T) {
+	e := newEnv(t)
+	e.snap.Settings.AuthLocalAccounts = true
+	aa, both := e.accountAdmin(t), e.both(t)
+	adminOnly := e.user(t, uniq("adm"), "is_admin = true")
+	for name, target := range map[string]string{"an administrator": adminOnly, "one who holds both": both} {
+		before := e.state(t)
+		_, err := e.web.ResetPassword(t.Context(), actor(aa), target)
+		isErr(t, "a password reset for "+name, err, ErrForbidden)
+		isErr(t, "a second-factor reset for "+name, e.web.ResetMFA(t.Context(), actor(aa), target), ErrForbidden)
+		if e.state(t) != before {
+			t.Errorf("a refused reset for %s changed something", name)
+		}
+	}
+	// One who holds both may reset an administrator's, and an account administrator's.
+	_, err := e.web.ResetPassword(t.Context(), actor(both), adminOnly)
+	must(t, err)
+	must(t, e.web.ResetMFA(t.Context(), actor(both), aa))
+	// An account administrator may reset their own, and a user's who holds no flag.
+	_, err = e.web.ResetPassword(t.Context(), actor(aa), aa)
+	must(t, err)
+}
