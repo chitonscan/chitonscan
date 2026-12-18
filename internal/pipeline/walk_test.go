@@ -203,6 +203,8 @@ type walking struct {
 	parts  *memoryParts
 	queued []queue.Part
 	result PartResult
+	// needs is a walk that stopped to wait for a password, with no result.
+	needs bool
 }
 
 type setup struct {
@@ -213,6 +215,8 @@ type setup struct {
 	checks   int
 	password obs.Secret
 	split    func(*Split)
+	// interactive is a scan the user started from the web interface.
+	interactive bool
 }
 
 // walkOf walks data, as an artefact of type typ.
@@ -233,7 +237,7 @@ func walkOf(t *testing.T, typ string, data []byte, s setup) *walking {
 	if s.bounds != nil {
 		s.bounds(w.p)
 	}
-	w.a = Artefact{ScanID: "s", Reader: &memory{data: data}, Type: typ, Password: s.password,
+	w.a = Artefact{ScanID: "s", Reader: &memory{data: data}, Type: typ, Password: s.password, Interactive: s.interactive,
 		Split: &Split{Stride: int64(settings.ScanChunkSize), Overlap: int64(settings.ScanChunkOverlap)}}
 	if s.split != nil {
 		s.split(w.a.Split)
@@ -241,6 +245,10 @@ func walkOf(t *testing.T, typ string, data []byte, s setup) *walking {
 	got, err := w.p.Scan(t.Context(), w.a, func(p queue.Part) error { w.queued = append(w.queued, p); return nil })
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got.NeedsPassword {
+		w.needs = true
+		return w
 	}
 	if got.Single || got.Walk != nil || !got.Result.Detail.Walked {
 		t.Fatalf("not a walk: %+v", got)
@@ -1060,4 +1068,57 @@ func commented(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return b.Bytes()
+}
+
+// An interactive scan with no password waits at the first encrypted entry, with the parts before it kept; one that
+// was given a password, or is not interactive, does not. What the entries before it hold still decides the scan.
+func TestWalkWaitsForAPassword(t *testing.T) {
+	encrypted := zipOf(t, file{"first", "fine"}, file{"secret", "x"})
+	i := bytes.LastIndex(encrypted, []byte("PK\x01\x02"))
+	binary.LittleEndian.PutUint16(encrypted[i+8:], 1)
+	closed := pack(inspect.Format7z, packed{Closed: true, Entries: []packedEntry{{Name: "a", Data: "fine"}}})
+	entry := holding(inspect.Format7z, packedEntry{Name: "a", Data: "fine", Encrypted: true})
+	plain := zipOf(t, file{"a", strings.Repeat("a", 5000)})
+	infected := zipOf(t, file{"first", "EVIL"}, file{"secret", "x"})
+	binary.LittleEndian.PutUint16(infected[bytes.LastIndex(infected, []byte("PK\x01\x02"))+8:], 1)
+	for name, c := range map[string]struct {
+		typ      string
+		data     []byte
+		set      setup
+		waits    bool
+		reason   string // when it does not wait and is rejected
+		infected bool
+	}{
+		"a ZIP, interactive":           {"zip", encrypted, setup{interactive: true}, true, "", false},
+		"a ZIP, not interactive":       {"zip", encrypted, setup{}, false, ReasonEncryptedNoPassword, false},
+		"a ZIP, interactive, wrong":    {"zip", encrypted, setup{interactive: true, password: "wrong"}, false, ReasonEncryptedWrongPassword, false},
+		"a ZIP, interactive, right":    {"zip", encrypted, setup{interactive: true, password: fakePassword}, false, "", false},
+		"closed 7-Zip, interactive":    {sigSevenZip, closed, setup{interactive: true}, true, "", false},
+		"7-Zip entry, interactive":     {sigSevenZip, entry, setup{interactive: true}, true, "", false},
+		"7-Zip entry, not interactive": {sigSevenZip, entry, setup{}, false, ReasonEncryptedNoPassword, false},
+		"7-Zip entry, interactive, wrong": {sigSevenZip, entry, setup{interactive: true, password: "wrong"}, false,
+			ReasonEncryptedWrongPassword, false},
+		"found before the entry": {"zip", infected, setup{interactive: true}, true, "", false},
+		"listed before the entry": {"zip", encrypted, setup{interactive: true, hashes: &fakeHashes{list: "Blocklist.test"}}, false,
+			ReasonEncryptedNoPassword, true},
+		"a bomb, interactive": {"zip", plain, setup{interactive: true, change: func(s *config.Settings) { s.ArchiveSize = 100 }},
+			false, ReasonBombLimit, false},
+	} {
+		w := walkOf(t, c.typ, c.data, c.set)
+		switch {
+		case w.needs != c.waits:
+			t.Errorf("%s: waits %v, want %v (%+v)", name, w.needs, c.waits, w.result)
+		case c.waits && (w.result.Rejected || w.result.Infected):
+			t.Errorf("%s: a wait has a result: %+v", name, w.result)
+		case !c.waits && w.result.Reason != c.reason:
+			t.Errorf("%s: %+v", name, w.result)
+		case !c.waits && w.result.Infected != c.infected:
+			t.Errorf("%s: infected %v", name, w.result.Infected)
+		}
+	}
+	// The parts emitted before the entry are kept and scanned while the scan waits: malware in them decides it.
+	w := walkOf(t, "zip", infected, setup{interactive: true})
+	if got := w.findings(t); !w.needs || !slices.Equal(got, []string{"first Win.Evil-1"}) {
+		t.Errorf("waiting after an infected entry: waits %v, found %q", w.needs, got)
+	}
 }

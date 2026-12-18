@@ -1,6 +1,7 @@
 package frontdoor
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -84,6 +85,49 @@ func (s *Server) cancel(w http.ResponseWriter, r *http.Request, p identity.Princ
 		return problem.New(problem.AlreadyCompleted)
 	case err != nil:
 		return problem.Down(problem.DepValkey, err) // the lost-scan check queues finish
+	}
+	w.Header().Set("Location", "/v1/scans/"+row.ID)
+	writeJSON(w, http.StatusAccepted, bodyOf(row))
+	return nil
+}
+
+// maxPasswordBody is how much of a password request is read: the password at its longest, with its JSON.
+const maxPasswordBody = 2*maxPassword + 256
+
+// password answers POST /v1/scans/{id}/password: the session of the scan's submitter gives the password of a scan that
+// waits for one. Moving the scan out of the wait stores the password and names the task that resumes it, in one step,
+// and only for a scan that is waiting and has no outcome.
+func (s *Server) password(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
+	row, ref, err := s.scan(r)
+	if err != nil {
+		return err
+	}
+	if p.Kind != identity.KindSession || !s.Auth.IsSubmitter(p, ref) {
+		if err := s.visible(r, p, ref); err != nil {
+			return err
+		}
+		return problem.New(problem.PermissionInsufficient)
+	}
+	var body struct {
+		Password *string `json:"password"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasswordBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil || dec.More() || body.Password == nil || *body.Password == "" ||
+		len(*body.Password) > maxPassword {
+		return problem.With(problem.Schema, "the body is {\"password\": …}, a password of 1 to 1024 bytes")
+	}
+	err = s.Queue.SetPhase(r.Context(), row.ID, queue.PhaseChange{From: queue.PhaseAwaitingPassword,
+		To: queue.PhaseActive, Password: *body.Password, Set: queue.Job{Task: queue.KindScanResume}})
+	switch {
+	case errors.Is(err, queue.ErrPhase) || errors.Is(err, queue.ErrAlreadyDecided) || errors.Is(err, queue.ErrNotFound):
+		return problem.New(problem.NotAwaitingPassword)
+	case err != nil:
+		return problem.Down(problem.DepValkey, err)
+	}
+	// The scan is active with its task named: should this fail, the lost-scan check queues it again.
+	if err := s.Queue.Enqueue(r.Context(), queue.Task{Kind: queue.KindScanResume, ScanID: row.ID}); err != nil {
+		return problem.Down(problem.DepValkey, err)
 	}
 	w.Header().Set("Location", "/v1/scans/"+row.ID)
 	writeJSON(w, http.StatusAccepted, bodyOf(row))

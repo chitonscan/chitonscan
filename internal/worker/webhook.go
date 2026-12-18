@@ -19,7 +19,10 @@ import (
 )
 
 // viaWebhook is how a webhook scan was requested.
-const viaWebhook = "webhook"
+const (
+	viaWebhook = "webhook"
+	viaUI      = "ui"
+)
 
 // The states of a callback in the scan's row.
 const (

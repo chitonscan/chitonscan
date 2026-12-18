@@ -1,0 +1,29 @@
+dn: ou=people,dc=example,dc=org
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=groups,dc=example,dc=org
+objectClass: organizationalUnit
+ou: groups
+
+dn: uid=tester,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tester
+cn: Test User
+sn: User
+mail: tester@example.org
+userPassword: password
+
+dn: uid=other,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: other
+cn: Other User
+sn: User
+mail: other@example.org
+userPassword: password
+
+dn: cn=scanners,ou=groups,dc=example,dc=org
+objectClass: groupOfNames
+cn: scanners
+member: uid=tester,ou=people,dc=example,dc=org
+member: uid=other,ou=people,dc=example,dc=org

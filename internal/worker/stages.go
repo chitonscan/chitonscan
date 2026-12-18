@@ -68,27 +68,17 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 	if err != nil {
 		return w.fromPipeline(ctx, err, w.Inspector)
 	}
-	countHashMatches(prepared.Found)
-	found, err := prepared.Found.Queue()
-	if err != nil {
-		return err
-	}
-	// partDone decides an infected scan itself, and queues finish.
-	if err := w.Queue.PartDone(ctx, job.ID, keyPrepare, found, false); err != nil {
-		return w.fromQueue(ctx, err)
-	}
-	if prepared.Decided {
-		if prepared.Found.Infected {
-			return nil
-		}
-		return w.decide(ctx, job.ID, queue.OutcomeRejected, prepared.Found.Reason)
-	}
-
 	next := queue.Job{Stage: queue.StageScan, Task: queue.KindScan, Format: prepared.Type}
-	if prepared.Split != nil { // an archive at or below the file limit that is to be walked
-		if next.Split, err = splitRecord(prepared.Split); err != nil {
+	if prepared.NeedsPassword {
+		// The checks left are the scan stage's, which waits for the password: nothing is recorded of what Prepare
+		// found, since the run that has the password finds it again.
+		next.Deferred = queue.DeferredPending
+	} else {
+		done, split, err := w.judged(ctx, job, prepared)
+		if done || err != nil {
 			return err
 		}
+		next.Split = split
 	}
 	if done, err := w.set(ctx, job.ID, next); done || err != nil {
 		return err
@@ -97,6 +87,78 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 		return w.fromDB(ctx, err)
 	}
 	return w.enqueue(ctx, queue.Task{Kind: queue.KindScan, ScanID: job.ID})
+}
+
+// judged records what Prepare found and ends the scan if that decides it. done is true when it did, or when the scan
+// was decided meanwhile. split is the record of the split of an archive that is to be walked, if there is one.
+func (w *Worker) judged(ctx context.Context, job *queue.Job, prepared pipeline.Prepared) (done bool, split string,
+	err error) {
+	countHashMatches(prepared.Found)
+	found, err := prepared.Found.Queue()
+	if err != nil {
+		return false, "", err
+	}
+	// partDone decides an infected scan itself, and queues finish.
+	if err := w.Queue.PartDone(ctx, job.ID, keyPrepare, found, false); err != nil {
+		return false, "", w.fromQueue(ctx, err)
+	}
+	if prepared.Decided {
+		if prepared.Found.Infected {
+			return true, "", nil
+		}
+		return true, "", w.decide(ctx, job.ID, queue.OutcomeRejected, prepared.Found.Reason)
+	}
+	if prepared.Split != nil { // an archive at or below the file limit that is to be walked
+		split, err = splitRecord(prepared.Split)
+	}
+	return false, split, err
+}
+
+// checks runs the checks that Prepare left for the password, with the password if there is one: the same Prepare, so
+// that every check runs, in order, before anything is scanned. Without one it is the wait. done is true when the scan
+// was decided or waits.
+func (w *Worker) checks(ctx context.Context, job *queue.Job, a *pipeline.Artefact) (done bool, err error) {
+	prepared, err := w.Pipeline.Prepare(ctx, *a)
+	if err != nil {
+		return true, w.fromPipeline(ctx, err, w.Inspector)
+	}
+	if prepared.NeedsPassword {
+		return true, w.waitForPassword(ctx, job)
+	}
+	done, split, err := w.judged(ctx, job, prepared)
+	if done || err != nil {
+		return true, err
+	}
+	next := queue.Job{Format: prepared.Type, Split: split, Deferred: queue.DeferredDone}
+	if done, err := w.set(ctx, job.ID, next); done || err != nil {
+		return true, err
+	}
+	job.Format, job.Split, job.Deferred = prepared.Type, split, queue.DeferredDone
+	a.Type = prepared.Type
+	return false, nil
+}
+
+// waitForPassword moves the scan to awaiting_password and tells the user, whose scan it is, that it needs one. The wait
+// pushes the deadline out by its own length, so that it cannot use up the scan's time; a scan waits once. A scan
+// already waiting, the task having run before, is left as it is.
+func (w *Worker) waitForPassword(ctx context.Context, job *queue.Job) error {
+	wait := time.Duration(w.Config().Settings.ScanPasswordWait)
+	err := w.Queue.SetPhase(ctx, job.ID, queue.PhaseChange{From: queue.PhaseActive, To: queue.PhaseAwaitingPassword,
+		Set: queue.Job{WaitUntil: w.now().Add(wait).Unix(), Deadline: job.Deadline + int64(wait/time.Second)}})
+	switch {
+	case errors.Is(err, queue.ErrAlreadyDecided):
+		return w.enqueue(ctx, queue.Task{Kind: queue.KindFinish, ScanID: job.ID})
+	case errors.Is(err, queue.ErrPhase):
+		return nil
+	case err != nil:
+		return w.fromQueue(ctx, err)
+	}
+	userID := ""
+	if row, err := w.Records.Get(ctx, job.ID); err == nil && row.UserID != nil {
+		userID = *row.UserID
+	}
+	w.Queue.Publish(ctx, userID, job, queue.Event{Type: queue.EventPasswordRequired, ScanID: job.ID})
+	return nil
 }
 
 // Scan scans the artefact. A whole scan's result is its single part, which decides the scan; a chunked or walked scan
@@ -113,12 +175,20 @@ func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part)
 	if err := w.meetProfile(ctx, job); err != nil {
 		return err
 	}
+	if job.Deferred == queue.DeferredPending {
+		if done, err := w.checks(ctx, job, &a); done || err != nil {
+			return err
+		}
+	}
 	if done, err := w.split(ctx, job, &a); done || err != nil {
 		return err
 	}
 	scanned, err := w.Pipeline.Scan(ctx, a, emit)
 	if err != nil {
 		return w.fromPipeline(ctx, err, w.scanners())
+	}
+	if scanned.NeedsPassword {
+		return w.waitForPassword(ctx, job)
 	}
 	// The profile at the end of the scan, before anything it found can decide the scan, so that finish sees nocache.
 	if err := w.meetProfile(ctx, job); err != nil {
@@ -135,6 +205,9 @@ func (w *Worker) Scan(ctx context.Context, job *queue.Job, emit func(queue.Part)
 		a.Split = scanned.Walk
 		if scanned, err = w.Pipeline.Scan(ctx, a, emit); err != nil {
 			return w.fromPipeline(ctx, err, w.scanners())
+		}
+		if scanned.NeedsPassword {
+			return w.waitForPassword(ctx, job)
 		}
 		if err := w.meetProfile(ctx, job); err != nil {
 			return err

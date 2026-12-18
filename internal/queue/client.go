@@ -123,6 +123,25 @@ func (c *Client) Cancel(ctx context.Context, scanID, reason string) error {
 	return nil
 }
 
+// Phases is the phase of each scan, by id, in one round trip. A scan with no job record has no entry.
+func (c *Client) Phases(ctx context.Context, ids []string) (map[string]string, error) {
+	pipe := c.rdb.Pipeline()
+	cmds := make([]*redis.StringCmd, len(ids))
+	for i, id := range ids {
+		cmds[i] = pipe.HGet(ctx, jobKey(id), "phase")
+	}
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return nil, fmt.Errorf("queue: phases: %w", err)
+	}
+	out := make(map[string]string, len(ids))
+	for i, id := range ids {
+		if phase, err := cmds[i].Result(); err == nil {
+			out[id] = phase
+		}
+	}
+	return out, nil
+}
+
 // SetNoCache marks the scan's verdict as one that must not be cached: ErrNotFound. It is safe to repeat, and at any
 // phase, since a task that sees its profile differ from the scan's, or a password used, may run beside the others.
 func (c *Client) SetNoCache(ctx context.Context, scanID string) error {

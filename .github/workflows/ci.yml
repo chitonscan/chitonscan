@@ -109,6 +109,26 @@ jobs:
       - name: Exit test
         run: go test -tags exit -timeout 30m -run ExitM3 -v -count=1 ./cmd/chitond
 
+  # M4's exit test: Dex over a test directory, two web pods, ingress and a worker, in a compose project of its own. It
+  # waits for the provider's refresh to show a change, which takes up to two refresh intervals plus a margin.
+  exit-m4:
+    name: exit test M4 (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Exit test
+        run: go test -tags exit -timeout 30m -run ExitM4 -v -count=1 ./cmd/chitond
+
   inspector:
     name: inspector image (${{ matrix.arch }})
     needs: test
@@ -130,6 +150,7 @@ jobs:
         run: |
           CGO_ENABLED=0 go test -c -tags inspector -o inspect.test ./internal/inspect
           CGO_ENABLED=0 go test -c -o inspect-exec.test ./cmd/inspect-exec
+          CGO_ENABLED=0 go test -c -tags integration,inspector -o pipeline.test ./internal/pipeline
       # As the pod runs it: the runtime's default seccomp profile, no capabilities and a read-only root.
       - name: Tests in the image
         run: >-
@@ -141,6 +162,11 @@ jobs:
           docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp -v "$PWD":/src:ro -w /src/cmd/inspect-exec
           chitonscan-inspector:ci /src/inspect-exec.test -test.v -test.count=1
+      - name: Prepare on a 7-Zip archive with encrypted headers
+        run: >-
+          docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
+          --tmpfs /tmp -v "$PWD":/src:ro -w /src/internal/pipeline
+          chitonscan-inspector:ci /src/pipeline.test -test.v -test.count=1 -test.run PrepareClosedSevenZip
 
   # The RAR command, with RARLAB's `unrar` from Debian's non-free section in a test image on the inspector's. The shipped
   # image does not hold it.

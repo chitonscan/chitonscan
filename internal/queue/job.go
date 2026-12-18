@@ -42,6 +42,12 @@ const (
 	OutcomeFailed   = "failed"
 )
 
+// The values of a job record's deferred field.
+const (
+	DeferredPending = "1"
+	DeferredDone    = "0"
+)
+
 // Job is the job record, chiton:job:{scanId}: one field for every row of the system design's table, with the same
 // name. Fields that are JSON there (origin, split, webhook) are strings holding JSON, decoded by the stage that uses
 // them. Times are Unix seconds.
@@ -74,8 +80,12 @@ type Job struct {
 	QueuedUntil int64  `redis:"queuedUntil"`
 	Deadline    int64  `redis:"deadline"`
 	WaitUntil   int64  `redis:"waitUntil"`
-	ExpiresAt   int64  `redis:"expiresAt"`
-	JobID       string `redis:"jobId"` // a webhook's jobId, so release can remove its idem: key
+	// Deferred is DeferredPending for an interactive scan whose prepare left checks for the scan stage, because they
+	// need the archive's password, and DeferredDone once the scan stage has run them. A string, because a field that is
+	// zero is never written.
+	Deferred  string `redis:"deferred"`
+	ExpiresAt int64  `redis:"expiresAt"`
+	JobID     string `redis:"jobId"` // a webhook's jobId, so release can remove its idem: key
 }
 
 // Webhook is what the job record's webhook field holds: where the artefact is and what to fetch it with, where the

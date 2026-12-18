@@ -1,0 +1,45 @@
+# Dex for M4's exit test: the ldap connector reads the test directory (slapd). The issuer is the name the pods and the
+# test reach Dex by. Test client and test directory only.
+issuer: http://dex:5556/dex
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+
+staticClients:
+  - id: chitonscan
+    name: ChitonScan (M4 exit test)
+    secret: chitonscan-test-secret
+    redirectURIs:
+      - https://chitonscan.test/auth/oidc/callback
+
+connectors:
+  - type: ldap
+    id: ldap
+    name: Test directory
+    config:
+      host: slapd:389
+      insecureNoSSL: true
+      bindDN: cn=admin,dc=example,dc=org
+      bindPW: admin-secret
+      usernamePrompt: Username
+      userSearch:
+        baseDN: ou=people,dc=example,dc=org
+        filter: "(objectClass=inetOrgPerson)"
+        username: uid
+        idAttr: uid
+        emailAttr: mail
+        nameAttr: cn
+        preferredUsernameAttr: uid
+      groupSearch:
+        baseDN: ou=groups,dc=example,dc=org
+        filter: "(objectClass=groupOfNames)"
+        userMatchers:
+          - userAttr: DN
+            groupAttr: member
+        nameAttr: cn

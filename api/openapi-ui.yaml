@@ -599,7 +599,7 @@ components:
       required: [id, state, via, submitter, receivedAt, placement, caution]
       properties:
         id: {type: string}
-        state: {type: string, enum: [received, running, completed]}
+        state: {type: string, enum: [received, running, awaiting_password, completed], description: 'awaiting_password is a scan that is waiting for its archive password: the row says running'}
         outcome: {type: string, nullable: true}
         reason: {type: string, nullable: true}
         via: {type: string}

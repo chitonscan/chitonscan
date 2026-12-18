@@ -63,9 +63,15 @@ type Artefact struct {
 	// Split is the job record's, for an artefact scanned in chunks or walked; nil for one scanned whole.
 	Split    *Split
 	Password obs.Secret // the archive password given with the request; "" when none was
+	// Interactive is a scan the user started from the web interface (the job's via is ui): one with no password may
+	// wait for one, where the content is first met encrypted, and is not rejected for it. Others are rejected.
+	Interactive bool
 	// SignatureVersion is the worker's clamd's, recorded with what is found.
 	SignatureVersion string
 }
+
+// mayWait is whether encrypted content met with no password waits for one and is not rejected.
+func (a Artefact) mayWait() bool { return a.Interactive && a.Password == "" }
 
 // The rejection reasons the pipeline gives.
 const (

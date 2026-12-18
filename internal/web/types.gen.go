@@ -162,14 +162,17 @@ func (e ProblemCode) Valid() bool {
 
 // Defines values for ScanState.
 const (
-	Completed ScanState = "completed"
-	Received  ScanState = "received"
-	Running   ScanState = "running"
+	AwaitingPassword ScanState = "awaiting_password"
+	Completed        ScanState = "completed"
+	Received         ScanState = "received"
+	Running          ScanState = "running"
 )
 
 // Valid indicates whether the value is a known member of the ScanState enum.
 func (e ScanState) Valid() bool {
 	switch e {
+	case AwaitingPassword:
+		return true
 	case Completed:
 		return true
 	case Received:
@@ -380,12 +383,14 @@ type Scan struct {
 	Reason      *string    `json:"reason"`
 	ReceivedAt  time.Time  `json:"receivedAt"`
 	Size        *int64     `json:"size"`
-	State       ScanState  `json:"state"`
-	Submitter   string     `json:"submitter"`
-	Via         string     `json:"via"`
+
+	// State awaiting_password is a scan that is waiting for its archive password: the row says running
+	State     ScanState `json:"state"`
+	Submitter string    `json:"submitter"`
+	Via       string    `json:"via"`
 }
 
-// ScanState defines model for Scan.State.
+// ScanState awaiting_password is a scan that is waiting for its archive password: the row says running
 type ScanState string
 
 // ScanDetail defines model for ScanDetail.

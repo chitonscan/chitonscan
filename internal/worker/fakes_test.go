@@ -117,8 +117,17 @@ func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) erro
 	if j.Outcome != "" || j.Phase == queue.PhaseDone {
 		return queue.ErrAlreadyDecided
 	}
-	if ch.From != queue.PhaseActive || ch.To != queue.PhaseActive || j.Phase != ch.From {
+	if j.Phase != ch.From || (ch.From != queue.PhaseActive && ch.To != queue.PhaseActive) {
 		return queue.ErrPhase
+	}
+	// The moves of a password wait.
+	switch {
+	case ch.To == queue.PhaseAwaitingPassword:
+		j.Phase = ch.To
+		j.WaitUntil = ch.Set.WaitUntil
+	case ch.From == queue.PhaseAwaitingPassword:
+		j.Phase = ch.To
+		f.passwords[id] = ch.Password
 	}
 	if ch.SHA256 != "" {
 		j.SHA256, j.SHA1, j.MD5, j.Size = ch.SHA256, ch.SHA1, ch.MD5, ch.Size
@@ -141,6 +150,9 @@ func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) erro
 	}
 	if s.Split != "" {
 		j.Split = s.Split
+	}
+	if s.Deferred != "" {
+		j.Deferred = s.Deferred
 	}
 	f.calls = append(f.calls, fmt.Sprintf("SetPhase %+v", s))
 	return nil
@@ -598,6 +610,11 @@ type fakePipeline struct {
 	real     *pipeline.Pipeline // for Result
 	blocked  bool               // the artefact is on a list
 	during   func()             // runs while a part is scanned
+	// prepare, when set, answers Prepare from the artefact; gets counts the calls.
+	prepare func(pipeline.Artefact) pipeline.Prepared
+	gets    int
+	// needs is a scan that stops for a password, until there is one.
+	needs bool
 }
 
 func (p *fakePipeline) Prepare(ctx context.Context, a pipeline.Artefact) (pipeline.Prepared, error) {
@@ -614,6 +631,10 @@ func (p *fakePipeline) Prepare(ctx context.Context, a pipeline.Artefact) (pipeli
 	if _, err := io.Copy(io.Discard, body); err != nil {
 		return pipeline.Prepared{}, fmt.Errorf("pipeline: reading: %w", err)
 	}
+	p.gets++
+	if p.prepare != nil {
+		return p.prepare(a), nil
+	}
 	return p.prepared, nil
 }
 
@@ -623,6 +644,9 @@ func (p *fakePipeline) Scan(_ context.Context, a pipeline.Artefact, _ func(queue
 	p.got = a
 	if p.during != nil {
 		p.during()
+	}
+	if p.needs && a.Password == "" && (p.walk == nil || a.Split != nil) {
+		return pipeline.Scanned{NeedsPassword: true}, nil
 	}
 	if p.walk != nil && a.Split == nil {
 		return pipeline.Scanned{Walk: p.walk, Result: pipeline.PartResult{PUA: true}}, p.err

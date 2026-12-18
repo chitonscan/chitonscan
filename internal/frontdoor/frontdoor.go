@@ -171,6 +171,7 @@ func (s *Server) routes() http.Handler {
 	handle("POST /v1/scans", true, s.submit)
 	handle("POST /v1/webhook", false, s.webhook)
 	handle("GET /v1/scans/{id}", false, s.get)
+	handle("POST /v1/scans/{id}/password", false, s.password)
 	handle("POST /v1/scans/{id}/cancel", false, s.cancel)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		problem.Write(w, problem.New(problem.NotFound), config.RetryAfter)

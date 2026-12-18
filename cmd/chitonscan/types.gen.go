@@ -377,6 +377,12 @@ type FindingKind string
 // FindingSeverity defines model for Finding.Severity.
 type FindingSeverity string
 
+// PasswordRequest defines model for PasswordRequest.
+type PasswordRequest struct {
+	// Password The archive password, at most 1024 bytes.
+	Password string `json:"password"`
+}
+
 // Problem defines model for Problem.
 type Problem struct {
 	Code   ProblemCode `json:"code"`
@@ -507,6 +513,9 @@ type CreateScanParams struct {
 
 // CreateScanMultipartRequestBody defines body for CreateScan for multipart/form-data ContentType.
 type CreateScanMultipartRequestBody CreateScanMultipartBody
+
+// SupplyPasswordJSONRequestBody defines body for SupplyPassword for application/json ContentType.
+type SupplyPasswordJSONRequestBody = PasswordRequest
 
 // CreateWebhookScanJSONRequestBody defines body for CreateWebhookScan for application/json ContentType.
 type CreateWebhookScanJSONRequestBody = WebhookRequest

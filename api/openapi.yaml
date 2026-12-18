@@ -157,6 +157,52 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /v1/scans/{id}/password:
+    post:
+      operationId: supplyPassword
+      summary: Give the archive password of a scan that is waiting for one
+      description: Only the session of the user who started the scan; the scan then goes on.
+      security:
+      - session: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordRequest'
+      responses:
+        '202':
+          description: The password is kept and the scan goes on.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanResult'
+          headers:
+            Location:
+              description: Where to ask for the scan.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorised'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /v1/scans/{id}/cancel:
     post:
       operationId: cancelScan
@@ -202,6 +248,17 @@ components:
       in: cookie
       name: __Host-chiton_session
   schemas:
+    PasswordRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - password
+      properties:
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: The archive password, at most 1024 bytes.
     ScanResult:
       type: object
       additionalProperties: false
@@ -508,7 +565,7 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Conflict:
-      description: The scan has already completed.
+      description: The scan has already completed, or is not waiting for a password.
       content:
         application/problem+json:
           schema:

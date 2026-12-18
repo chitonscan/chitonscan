@@ -78,6 +78,7 @@ type Identity interface {
 // Queue is queue.Client.
 type Queue interface {
 	Cancel(ctx context.Context, scanID, reason string) error
+	Phases(ctx context.Context, ids []string) (map[string]string, error)
 	Workers(ctx context.Context) ([]queue.Heartbeat, error)
 	Stats(ctx context.Context) ([]queue.QueueStats, error)
 }
