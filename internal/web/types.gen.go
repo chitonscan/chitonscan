@@ -52,6 +52,7 @@ const (
 	MissingCredentials     ProblemCode = "missing_credentials"
 	NotAwaitingPassword    ProblemCode = "not_awaiting_password"
 	NotFound               ProblemCode = "not_found"
+	NotHeld                ProblemCode = "not_held"
 	NotLocal               ProblemCode = "not_local"
 	OwnerShare             ProblemCode = "owner_share"
 	PasswordChangeRequired ProblemCode = "password_change_required"
@@ -122,6 +123,8 @@ func (e ProblemCode) Valid() bool {
 	case NotAwaitingPassword:
 		return true
 	case NotFound:
+		return true
+	case NotHeld:
 		return true
 	case NotLocal:
 		return true
@@ -238,6 +241,12 @@ type Code struct {
 type Credentials struct {
 	Password string `json:"password"`
 	Username string `json:"username"`
+}
+
+// Destination Where a held upload would land if moved to the location named, which is a location, or delete.
+type Destination struct {
+	Storage string `json:"storage"`
+	To      string `json:"to"`
 }
 
 // Enrolment defines model for Enrolment.
@@ -363,6 +372,15 @@ type PasswordReset struct {
 	Password string `json:"password"`
 }
 
+// PlaceRequest defines model for PlaceRequest.
+type PlaceRequest struct {
+	// Name The name to deliver under: the upload's own name, else the scan id
+	Name *string `json:"name,omitempty"`
+
+	// Storage A location the user is offered that takes deliveries
+	Storage string `json:"storage"`
+}
+
 // Problem defines model for Problem.
 type Problem struct {
 	Code       ProblemCode `json:"code"`
@@ -424,9 +442,14 @@ type ScanState string
 
 // ScanDetail defines model for ScanDetail.
 type ScanDetail struct {
-	CanCancel        *bool           `json:"canCancel,omitempty"`
-	CautionReasons   *[]string       `json:"cautionReasons,omitempty"`
-	Coverage         *string         `json:"coverage"`
+	// CanAct The caller submitted this held upload, so can move or discard it
+	CanAct         *bool     `json:"canAct,omitempty"`
+	CanCancel      *bool     `json:"canCancel,omitempty"`
+	CautionReasons *[]string `json:"cautionReasons,omitempty"`
+	Coverage       *string   `json:"coverage"`
+
+	// Destinations For a held upload the caller can act on: where each offered location would put it
+	Destinations     *[]Destination  `json:"destinations,omitempty"`
 	Detail           *string         `json:"detail"`
 	DetectedType     *string         `json:"detectedType"`
 	Findings         []Finding       `json:"findings"`
@@ -689,6 +712,9 @@ type ConfirmSecondFactorJSONRequestBody = Code
 
 // ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
 type ChangePasswordJSONRequestBody = PasswordChange
+
+// PlaceScanJSONRequestBody defines body for PlaceScan for application/json ContentType.
+type PlaceScanJSONRequestBody = PlaceRequest
 
 // CreateTokenJSONRequestBody defines body for CreateToken for application/json ContentType.
 type CreateTokenJSONRequestBody = TokenCreate

@@ -125,7 +125,8 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) (received
 			resume = CASE WHEN $13 THEN resume ELSE NULL END,
 			callback_state = CASE WHEN $13 THEN 'pending' ELSE 'none' END,
 			callback_until = CASE WHEN $13 THEN $14::timestamptz ELSE NULL END,
-			placement = COALESCE(NULLIF($15, ''), placement), placed_to = COALESCE(NULLIF($16, ''), placed_to)
+			placement = COALESCE(NULLIF($15, ''), placement), placed_to = COALESCE(NULLIF($16, ''), placed_to),
+			placement_at = CASE WHEN $15 = 'pending' THEN now() ELSE placement_at END
 		WHERE id = $1 AND state <> 'completed'
 		RETURNING received_at`,
 		id, c.Outcome, c.Reason, c.Detail, c.Mode, c.Coverage, c.SignatureVersion, c.DetectedType, c.Size, sha,
@@ -157,12 +158,35 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) (received
 	return receivedAt, nil
 }
 
+// ClaimHeld takes a held upload for a move or a discard: its placement goes from held to pending, atomically, and
+// placement_at is now. It says whether it did; false is a row that is not held, or another claim has it.
+func (s *Store) ClaimHeld(ctx context.Context, id string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE scans SET placement = 'pending', placement_at = now()
+		WHERE id = $1 AND placement = 'held'`, id)
+	if err != nil {
+		return false, fmt.Errorf("records: claim %s: %w", id, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// Unclaim puts a claimed upload back to held, for a task that could not be queued. A row that is no longer pending is
+// left as it is.
+func (s *Store) Unclaim(ctx context.Context, id string) error {
+	if _, err := s.pool.Exec(ctx, `UPDATE scans SET placement = 'held', placement_at = NULL
+		WHERE id = $1 AND placement = 'pending'`, id); err != nil {
+		return fmt.Errorf("records: unclaim %s: %w", id, err)
+	}
+	return nil
+}
+
 // Retain deletes the completed scans completed before the time given, 10 000 at a time, with their findings and
-// events, and then the retired groups left with no scan. It returns how many scans it deleted.
+// events, and then the retired groups left with no scan. A scan whose placement is held or pending is not deleted: its
+// user can still move or discard it, and the held-upload expiry ends it. It returns how many scans it deleted.
 func (s *Store) Retain(ctx context.Context, before time.Time) (deleted int, err error) {
 	for {
 		tag, err := s.pool.Exec(ctx, `DELETE FROM scans WHERE id IN (
-			SELECT id FROM scans WHERE state = 'completed' AND completed_at < $1 LIMIT $2)`, before, batch)
+			SELECT id FROM scans WHERE state = 'completed' AND completed_at < $1
+			AND placement NOT IN ('held', 'pending') LIMIT $2)`, before, batch)
 		if err != nil {
 			return deleted, fmt.Errorf("records: retain: %w", err)
 		}

@@ -530,6 +530,7 @@ components:
           - unsupported_media_type
           - already_completed
           - not_awaiting_password
+          - not_held
           - storage_capability
           - owner_share
           - queue_full

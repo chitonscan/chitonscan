@@ -73,6 +73,7 @@ const (
 	ProblemCodeMissingCredentials     ProblemCode = "missing_credentials"
 	ProblemCodeNotAwaitingPassword    ProblemCode = "not_awaiting_password"
 	ProblemCodeNotFound               ProblemCode = "not_found"
+	ProblemCodeNotHeld                ProblemCode = "not_held"
 	ProblemCodeNotLocal               ProblemCode = "not_local"
 	ProblemCodeOwnerShare             ProblemCode = "owner_share"
 	ProblemCodePasswordChangeRequired ProblemCode = "password_change_required"
@@ -143,6 +144,8 @@ func (e ProblemCode) Valid() bool {
 	case ProblemCodeNotAwaitingPassword:
 		return true
 	case ProblemCodeNotFound:
+		return true
+	case ProblemCodeNotHeld:
 		return true
 	case ProblemCodeNotLocal:
 		return true

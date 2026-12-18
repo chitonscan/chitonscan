@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { ScanDetail } from '../api/types';
+  import HeldUpload from '../components/HeldUpload.svelte';
   import PasswordPrompt from '../components/PasswordPrompt.svelte';
   import ProblemText from '../components/ProblemText.svelte';
   import ScanProgress from '../components/ScanProgress.svelte';
@@ -33,11 +34,20 @@
     void load();
     const stopEvents = watch((e) => (e.scanId === id ? void load() : undefined), () => void load());
     const stopPoll = every(5000, () => (!d || d.scan.state !== 'completed' ? load() : undefined));
+    // Events carry no progress: a placement that is under way is read again until it ends.
+    const stopPlacing = every(2000, () => (d?.scan.placement === 'pending' ? load() : undefined));
     return () => {
       stopEvents();
       stopPoll();
+      stopPlacing();
     };
   });
+
+  // The answer of a move or discard is the scan with its placement pending; null is a scan that must be read again.
+  function placed(next: ScanDetail | null) {
+    if (next) d = next;
+    else void load();
+  }
 
   async function cancel() {
     cancelling = true;
@@ -91,6 +101,12 @@
       <ProblemText error={cancelError} />
     {/if}
   </div>
+
+  {#if d.canAct && d.destinations}
+    <HeldUpload scanId={scan.id} destinations={d.destinations} reason={d.placementReason} sent={placed} />
+  {:else if scan.placement === 'pending'}
+    <p class="notice" role="status">Placing this upload.</p>
+  {/if}
 
   {#if scan.state === 'awaiting_password' && d.canCancel}
     <PasswordPrompt scanId={scan.id} sent={load} />

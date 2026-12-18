@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"unicode"
 
@@ -27,28 +28,22 @@ type Locations interface {
 	Probe(ctx context.Context) map[string]bool
 }
 
-// The kinds of a place task.
+// The kinds of a place task, and the task, which storage defines because the web role makes it too.
 const (
-	placeDeliver = "deliver" // an upload to its target location
-	placeRecord  = "record"  // the outcome at a reference's origin
-	placeHold    = "hold"    // an upload held for its user, whatever is configured
+	placeDeliver = storage.PlaceDeliver
+	placeRecord  = storage.PlaceRecord
+	placeHold    = storage.PlaceHold
+	placeDiscard = storage.PlaceDiscard
 )
 
-// placeTask is what the place task carries: all it needs, so that it does not depend on the job record, which is kept
-// for a day only.
-type placeTask struct {
-	Kind string `json:"kind"`
-	// To is the location delivered to, or the reference's location; Name the name delivered under, or the reference's
-	// path.
-	To     string `json:"to"`
-	Name   string `json:"name"`
-	SHA256 string `json:"sha256,omitempty"`
-	Size   int64  `json:"size,omitempty"`
-	// Reason is why an upload is held.
-	Reason  string          `json:"reason,omitempty"`
-	Outcome storage.Outcome `json:"outcome,omitempty"`
-	Origin  storage.Origin  `json:"origin,omitempty"`
-}
+type placeTask = storage.PlaceTask
+
+// The timeline entries and metric results of a held upload's end.
+const (
+	eventMovedByUser = "moved_by_user"
+	eventDiscarded   = "discarded"
+	eventExpired     = "expired"
+)
 
 // The values of a scan's placement.
 const (
@@ -57,6 +52,8 @@ const (
 	placementDone    = "done"
 	placementFailed  = "failed"
 	placementHeld    = "held"
+	placementDiscard = "discarded"
+	placementExpired = "expired"
 )
 
 // maxSignatures is the longest value of the signatures tag, which S3 limits.
@@ -123,19 +120,12 @@ func (w *Worker) plan(job *queue.Job, c records.Completion) (*placeTask, string)
 	if c.Outcome == queue.OutcomeFailed && c.Reason == queue.ReasonCancelled {
 		return &placeTask{Kind: placeHold, Reason: queue.ReasonCancelled}, placementPending
 	}
-	target := job.Storage
-	if (c.Outcome != queue.OutcomeClean && c.Outcome != queue.OutcomePUA) || c.Caution {
-		loc, ok := w.Config().Locations[job.Storage]
-		switch {
-		case !ok:
-			// The clean target is gone, so where else it goes is not known: held, as a delivery that cannot be made.
-			return &placeTask{Kind: placeHold, Reason: storage.ReasonStorageUnavailable}, placementPending
-		case c.Outcome == queue.OutcomeInfected:
-			target = loc.Infected
-		default:
-			target = loc.Unsure
-		}
+	loc, ok := w.Config().Locations[job.Storage]
+	if !ok {
+		// The clean target is gone, so where else it goes is not known: held, as a delivery that cannot be made.
+		return &placeTask{Kind: placeHold, Reason: storage.ReasonStorageUnavailable}, placementPending
 	}
+	target := storage.Destination(loc, c.Outcome, c.Caution)
 	if target == "delete" {
 		return nil, placementDone
 	}
@@ -199,8 +189,25 @@ func (w *Worker) Place(ctx context.Context, scanID string, payload json.RawMessa
 	case row.Placement != placementPending:
 		return w.placed(ctx, row) // done by an earlier attempt: only what follows is made sure of
 	}
+	if t.Kind == placeDiscard || t.ByUser {
+		if gone, err := w.originalGone(ctx, row); err != nil {
+			return err
+		} else if gone {
+			return w.expire(ctx, row)
+		}
+	}
+	if t.Kind == placeDiscard {
+		return w.discard(ctx, row)
+	}
+	if t.ByUser && t.SHA256 == "" {
+		if err := w.hashOriginal(ctx, row, &t); err != nil {
+			return err
+		}
+	}
 	err = w.placeNow(ctx, row, t)
 	switch {
+	case err == nil && t.ByUser:
+		return w.movedByUser(ctx, row, t)
 	case err == nil:
 		return w.end(ctx, row, placementDone, "", t.To, t.Kind)
 	case ctx.Err() != nil:
@@ -265,6 +272,90 @@ func (w *Worker) failPlacement(ctx context.Context, row *records.Scan, kind, rea
 	return w.hold(ctx, row, kind, reason)
 }
 
+// originalGone is whether a held upload's original is no longer in the working bucket.
+func (w *Worker) originalGone(ctx context.Context, row *records.Scan) (bool, error) {
+	_, _, err := w.Store.Head(ctx, originalKey(row.ID))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return true, nil
+	case err != nil:
+		return false, w.fromStore(ctx, err)
+	}
+	return false, nil
+}
+
+// expire ends a held upload that the bucket no longer has: its placement is expired.
+func (w *Worker) expire(ctx context.Context, row *records.Scan) error {
+	if err := w.Records.SetPlacement(ctx, row.ID, records.Placement{State: placementExpired}); err != nil {
+		return w.fromDB(ctx, err)
+	}
+	w.endEvent(ctx, row, eventExpired, nil)
+	return nil
+}
+
+// discard deletes a held upload's original, at its user's request.
+func (w *Worker) discard(ctx context.Context, row *records.Scan) error {
+	if err := w.Store.DeleteScan(ctx, row.ID, false); err != nil {
+		return w.fromStore(ctx, err)
+	}
+	if err := w.Records.SetPlacement(ctx, row.ID, records.Placement{State: placementDiscard}); err != nil {
+		return w.fromDB(ctx, err)
+	}
+	w.endEvent(ctx, row, eventDiscarded, nil)
+	return nil
+}
+
+// movedByUser ends a held upload's move: delivered, so the original goes, and the timeline says who moved it.
+func (w *Worker) movedByUser(ctx context.Context, row *records.Scan, t placeTask) error {
+	err := w.Records.SetPlacement(ctx, row.ID, records.Placement{State: placementDone, PlacedTo: t.To})
+	if err != nil {
+		return w.fromDB(ctx, err)
+	}
+	w.endEvent(ctx, row, eventMovedByUser, map[string]string{"to": t.To})
+	if err := w.Store.DeleteScan(ctx, row.ID, false); err != nil {
+		return w.fromStore(ctx, err)
+	}
+	return nil
+}
+
+// endEvent writes a held upload's end into the timeline and counts it. A timeline that cannot be written does not
+// undo the end.
+func (w *Worker) endEvent(ctx context.Context, row *records.Scan, event string, detail any) {
+	obs.Placements.WithLabelValues("upload", event, "").Inc()
+	if err := w.Records.Event(ctx, row.ID, event, detail); err != nil {
+		w.Log.Warn("worker: timeline", "scan", row.ID, "event", event, "err", err)
+	}
+}
+
+// hashOriginal gives a move the SHA-256 and size of an original whose row has none, because the service stopped
+// between storing the object and recording them.
+func (w *Worker) hashOriginal(ctx context.Context, row *records.Scan, t *placeTask) error {
+	body, err := w.Store.Get(ctx, originalKey(row.ID))
+	if err != nil {
+		return w.fromStore(ctx, err)
+	}
+	defer func() { _ = body.Close() }()
+	h, err := store.Hash(body, math.MaxInt64-1)
+	if err != nil {
+		return w.fromStore(ctx, err)
+	}
+	t.SHA256, t.Size = hex.EncodeToString(h.SHA256), h.Size
+	return nil
+}
+
+// publishHeld tells the upload's user, and its group while the job record still names one, that it is held.
+func (w *Worker) publishHeld(ctx context.Context, row *records.Scan) {
+	userID := ""
+	if row.UserID != nil {
+		userID = *row.UserID
+	}
+	job, err := w.Queue.Job(ctx, row.ID)
+	if err != nil {
+		job = nil
+	}
+	w.Queue.Publish(ctx, userID, job, queue.Event{Type: queue.EventHeld, ScanID: row.ID})
+}
+
 // hold holds an upload: its original is tagged, its other objects are deleted, and the row says so. An original that
 // is gone cannot be held, and the placement is failed.
 func (w *Worker) hold(ctx context.Context, row *records.Scan, kind, reason string) error {
@@ -286,6 +377,7 @@ func (w *Worker) hold(ctx context.Context, row *records.Scan, kind, reason strin
 		return w.fromDB(ctx, err)
 	}
 	obs.Placements.WithLabelValues(kindOf(row, kind), placementHeld, reason).Inc()
+	w.publishHeld(ctx, row)
 	return w.after(ctx, row)
 }
 
@@ -338,6 +430,9 @@ func (w *Worker) Storage(ctx context.Context) error {
 			v = 1
 		}
 		obs.StorageLocationUp.WithLabelValues(name).Set(v)
+	}
+	if n, err := w.Records.CountHeld(ctx); err == nil {
+		obs.HeldUploads.Set(float64(n))
 	}
 	return nil
 }

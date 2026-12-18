@@ -6,6 +6,7 @@ type S = components['schemas'];
 export type Scan = S['Scan'];
 export type ScanDetail = S['ScanDetail'];
 export type ScanList = S['ScanList'];
+export type Destination = S['Destination'];
 export type Me = S['Me'];
 export type Membership = S['Membership'];
 export type SignedIn = S['SignedIn'];

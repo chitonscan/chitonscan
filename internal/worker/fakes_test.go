@@ -763,8 +763,43 @@ func (r recordsOf) SetPlacement(_ context.Context, id string, p records.Placemen
 		return records.ErrNotFound
 	}
 	s.Placement = p.State
+	s.HeldUntil = p.HeldUntil
 	r.calls = append(r.calls, "SetPlacement "+p.State+" "+p.Reason+" "+p.PlacedTo)
 	return nil
+}
+
+func (r recordsOf) HeldBefore(_ context.Context, t time.Time, limit int) ([]records.Scan, error) {
+	if err := r.failure("HeldBefore"); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []records.Scan
+	for _, s := range r.scans {
+		if s.Placement == placementHeld && s.HeldUntil != nil && s.HeldUntil.Before(t) {
+			out = append(out, *s)
+		}
+	}
+	slices.SortFunc(out, func(a, b records.Scan) int { return a.HeldUntil.Compare(*b.HeldUntil) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (r recordsOf) CountHeld(context.Context) (int, error) {
+	if err := r.failure("CountHeld"); err != nil {
+		return 0, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, s := range r.scans {
+		if s.Placement == placementHeld {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (r recordsOf) PendingPlacements(_ context.Context, olderThan time.Time) ([]records.Scan, error) {

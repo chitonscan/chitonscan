@@ -112,6 +112,7 @@
             <td>
               <StateBadge scan={s} />
               {#if s.reason}<div class="muted">{words(s.reason)}</div>{/if}
+              {#if s.placement === 'held'}<div><span class="badge caution" title="The upload was not delivered and waits for its user">held</span></div>{/if}
             </td>
             <td><ScanProgress scan={s} /></td>
             <td>{groupName(s.groupId)}</td>

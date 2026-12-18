@@ -81,6 +81,7 @@ type Identity interface {
 // Queue is queue.Client.
 type Queue interface {
 	Cancel(ctx context.Context, scanID, reason string) error
+	Requeue(ctx context.Context, t queue.Task) error
 	Progress(ctx context.Context, ids []string) (map[string]queue.Progress, error)
 	Workers(ctx context.Context) ([]queue.Heartbeat, error)
 	Stats(ctx context.Context) ([]queue.QueueStats, error)
@@ -91,6 +92,8 @@ type Records interface {
 	Get(ctx context.Context, id string) (*records.Scan, error)
 	List(ctx context.Context, q records.ListQuery) ([]records.Scan, error)
 	Events(ctx context.Context, id string) ([]records.Event, error)
+	ClaimHeld(ctx context.Context, id string) (bool, error)
+	Unclaim(ctx context.Context, id string) error
 }
 
 // Deps is what New needs.
