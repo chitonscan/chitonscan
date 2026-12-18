@@ -265,21 +265,30 @@ func TestCancelDuringThePasswordWait(t *testing.T) {
 	}
 }
 
-func TestPhases(t *testing.T) {
+func TestProgress(t *testing.T) {
 	rdb := testValkey(t)
 	c := NewClient(rdb)
 	ctx := t.Context()
 	reserve(t, c, "p1", "o")
 	reserve(t, c, "p2", "o")
 	activate(t, c, "p2")
-	got, err := c.Phases(ctx, []string{"p1", "p2", "none"})
+	for n := range 3 {
+		if err := c.emit(ctx, "p2", Part{N: n, SHA256: "h"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.PartDone(ctx, "p2", "0", PartResult{}, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Progress(ctx, []string{"p1", "p2", "none"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got["p1"] != PhaseReserved || got["p2"] != PhaseActive {
-		t.Errorf("phases %v", got)
+	if len(got) != 2 || got["p1"] != (Progress{Phase: PhaseReserved}) ||
+		got["p2"] != (Progress{Phase: PhaseActive, Stage: StagePrepare, Done: 1, Total: 3}) {
+		t.Errorf("progress %v", got)
 	}
-	if got, err := c.Phases(ctx, nil); err != nil || len(got) != 0 {
+	if got, err := c.Progress(ctx, nil); err != nil || len(got) != 0 {
 		t.Errorf("none asked: %v %v", got, err)
 	}
 }

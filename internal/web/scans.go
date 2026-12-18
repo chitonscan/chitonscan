@@ -29,9 +29,9 @@ func (s *Server) scanRoutes(handle routeFunc) {
 // record's phase says it waits.
 const stateAwaitingPassword = "awaiting_password"
 
-// awaiting is the scans among rows that wait for a password, from the job records of those still running, in one round
-// trip.
-func (s *Server) awaiting(ctx context.Context, rows []records.Scan) (map[string]bool, error) {
+// progress is the job records of the rows still running, in one round trip: the phase says which wait for a password,
+// and the stage and the parts say how far the rest are.
+func (s *Server) progress(ctx context.Context, rows []records.Scan) (map[string]queue.Progress, error) {
 	var ids []string
 	for _, r := range rows {
 		if r.State != stateCompleted {
@@ -41,25 +41,29 @@ func (s *Server) awaiting(ctx context.Context, rows []records.Scan) (map[string]
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	phases, err := s.Queue.Phases(ctx, ids)
+	out, err := s.Queue.Progress(ctx, ids)
 	if err != nil {
 		return nil, problem.Down(problem.DepValkey, err)
-	}
-	out := make(map[string]bool)
-	for id, phase := range phases {
-		out[id] = phase == queue.PhaseAwaitingPassword
 	}
 	return out, nil
 }
 
-func scanOf(r records.Scan, waiting map[string]bool) Scan {
-	state := r.State
-	if waiting[r.ID] {
-		state = stateAwaitingPassword
-	}
-	return Scan{Id: r.ID, State: ScanState(state), Outcome: r.Outcome, Reason: r.Reason, Via: r.Via,
+func scanOf(r records.Scan, prog map[string]queue.Progress) Scan {
+	out := Scan{Id: r.ID, State: ScanState(r.State), Outcome: r.Outcome, Reason: r.Reason, Via: r.Via,
 		Submitter: r.Submitter, GroupId: r.GroupID, FileName: r.FileName, Size: r.Size, Placement: r.Placement,
 		Caution: r.Caution, ReceivedAt: r.ReceivedAt, CompletedAt: r.CompletedAt}
+	if p, ok := prog[r.ID]; ok && r.State != stateCompleted {
+		if p.Phase == queue.PhaseAwaitingPassword {
+			out.State = stateAwaitingPassword
+		}
+		if p.Stage != "" {
+			out.Stage = &p.Stage
+		}
+		if p.Total > 0 {
+			out.Part = &PartProgress{Done: p.Done, Total: p.Total}
+		}
+	}
+	return out
 }
 
 // A cursor is the last row of a page: its time and id.
@@ -119,7 +123,7 @@ func (s *Server) listScans(w http.ResponseWriter, r *http.Request, p identity.Pr
 		next := encodeCursor(records.Cursor{ReceivedAt: last.ReceivedAt, ID: last.ID})
 		out.Next = &next
 	}
-	states, err := s.awaiting(r.Context(), rows)
+	states, err := s.progress(r.Context(), rows)
 	if err != nil {
 		return err
 	}
@@ -172,11 +176,11 @@ func (s *Server) getScan(w http.ResponseWriter, r *http.Request, p identity.Prin
 	if err != nil {
 		return problem.Down(problem.DepDatabase, err)
 	}
-	waiting, err := s.awaiting(r.Context(), []records.Scan{*row})
+	prog, err := s.progress(r.Context(), []records.Scan{*row})
 	if err != nil {
 		return err
 	}
-	out := ScanDetail{Scan: scanOf(*row, waiting), Sha256: row.SHA256, Detail: row.Detail, Mode: row.Mode,
+	out := ScanDetail{Scan: scanOf(*row, prog), Sha256: row.SHA256, Detail: row.Detail, Mode: row.Mode,
 		Coverage: row.Coverage, DetectedType: row.DetectedType, SignatureVersion: row.SignatureVersion,
 		CautionReasons: &row.CautionReasons, PlacedTo: row.PlacedTo, PlacementReason: row.PlacementReason,
 		HeldUntil: row.HeldUntil,

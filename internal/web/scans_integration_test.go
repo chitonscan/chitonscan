@@ -262,3 +262,70 @@ func TestScanAwaitingAPassword(t *testing.T) {
 		t.Errorf("job %+v", j)
 	}
 }
+
+func TestScanProgress(t *testing.T) {
+	h := newHarness(t)
+	me := h.as()
+	group := h.group()
+	h.member(me.id, group, "submit")
+
+	parted := h.scan(me.id, group, "api", "running")
+	h.reserve(parted, group)
+	err := h.queue.SetPhase(t.Context(), parted, queue.PhaseChange{From: queue.PhaseReserved, To: queue.PhaseActive,
+		Set: queue.Job{Stage: queue.StageParts, Task: queue.KindScan}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Three parts queued, one with a result, as queue's scripts keep them.
+	if err := h.vk.HSet(t.Context(), "chiton:part:"+parted+":made", "0", "", "1", "", "2", "").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.vk.HSet(t.Context(), "chiton:part:"+parted, "done", 1).Err(); err != nil {
+		t.Fatal(err)
+	}
+	whole := h.scan(me.id, group, "api", "running")
+	h.reserve(whole, group)
+	err = h.queue.SetPhase(t.Context(), whole, queue.PhaseChange{From: queue.PhaseReserved, To: queue.PhaseActive,
+		Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrecorded := h.scan(me.id, group, "api", "received")
+	done := h.scan(me.id, group, "api", "completed")
+
+	var list ScanList
+	h.do(&me, "GET", "/ui/api/scans", nil).into(t, &list)
+	got := map[string]Scan{}
+	for _, s := range list.Items {
+		got[s.Id] = s
+	}
+	if s := got[parted]; s.Stage == nil || *s.Stage != queue.StageParts || s.Part == nil || *s.Part != (PartProgress{Done: 1, Total: 3}) {
+		t.Errorf("a scan in parts: %+v", s)
+	}
+	if s := got[whole]; s.Stage == nil || *s.Stage != queue.StagePrepare || s.Part != nil {
+		t.Errorf("a scan with no parts yet: %+v", s)
+	}
+	for _, id := range []string{unrecorded, done} {
+		if s := got[id]; s.Stage != nil || s.Part != nil {
+			t.Errorf("%s has progress: %+v", id, s)
+		}
+	}
+	var d ScanDetail
+	h.do(&me, "GET", "/ui/api/scans/"+parted, nil).into(t, &d)
+	if d.Scan.Part == nil || *d.Scan.Part != (PartProgress{Done: 1, Total: 3}) {
+		t.Errorf("detail: %+v", d.Scan)
+	}
+}
+
+func TestSignInOptions(t *testing.T) {
+	h := newHarness(t)
+	var got AuthOptions
+	if a := h.do(nil, "GET", "/auth/options", nil); a.status != http.StatusOK || a.header.Get("Cache-Control") != "no-store" {
+		t.Errorf("options: %d, %v", a.status, a.header)
+	} else {
+		a.into(t, &got)
+	}
+	if got.Oidc {
+		t.Errorf("options %+v: no provider is configured here", got)
+	}
+}

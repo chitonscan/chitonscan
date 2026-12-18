@@ -27,6 +27,21 @@ type localUser struct {
 	issuer         *string
 }
 
+// SignInOptions is which sign-in methods are on, for the page shown before there is a session. Local sign-in is on when
+// local accounts are, or when the default administrator can still sign in with a password, since it can when they are
+// not.
+func (s *Service) SignInOptions(ctx context.Context) (oidc, local bool, err error) {
+	local = s.settings().AuthLocalAccounts
+	if !local {
+		err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE username = 'admin' AND oidc_issuer IS NULL
+			AND password_hash IS NOT NULL AND disabled_at IS NULL)`).Scan(&local)
+		if err != nil {
+			return false, false, unavailable(err)
+		}
+	}
+	return s.oidcOn(), local, nil
+}
+
 // SignInLocal checks a username and password and makes a session. The source address and the username are
 // throttled; an unknown name is checked against a fixed hash so that it takes as long as a wrong password.
 func (s *Service) SignInLocal(ctx context.Context, username, password, source string) (Session, error) {
