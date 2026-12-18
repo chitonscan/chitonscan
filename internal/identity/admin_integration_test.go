@@ -3,13 +3,20 @@
 package identity
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/chitonscan/chitonscan/internal/db/dbtest"
 )
 
 var testSource = netip.MustParseAddr("192.0.2.7")
@@ -683,4 +690,97 @@ func TestAdminAuditAtomic(t *testing.T) {
 			before = e.state(t)
 		}
 	}
+}
+
+// An administrator cannot reset the password or the second factor of a user who holds a flag they do not: they would
+// sign in as that user and so gain the flag. One who holds both flags can reset anyone's.
+func TestAdminResetsRefuseAHigherFlag(t *testing.T) {
+	e := newEnv(t)
+	e.snap.Settings.AuthLocalAccounts = true
+	aa, both := e.accountAdmin(t), e.both(t)
+	adminOnly := e.user(t, uniq("adm"), "is_admin = true")
+	for name, target := range map[string]string{"an administrator": adminOnly, "one who holds both": both} {
+		before := e.state(t)
+		_, err := e.web.ResetPassword(t.Context(), actor(aa), target)
+		isErr(t, "a password reset for "+name, err, ErrForbidden)
+		isErr(t, "a second-factor reset for "+name, e.web.ResetMFA(t.Context(), actor(aa), target), ErrForbidden)
+		if e.state(t) != before {
+			t.Errorf("a refused reset for %s changed something", name)
+		}
+	}
+	// One who holds both may reset an administrator's, and an account administrator's.
+	_, err := e.web.ResetPassword(t.Context(), actor(both), adminOnly)
+	must(t, err)
+	must(t, e.web.ResetMFA(t.Context(), actor(both), aa))
+	// An account administrator may reset their own, and a user's who holds no flag.
+	_, err = e.web.ResetPassword(t.Context(), actor(aa), aa)
+	must(t, err)
+}
+
+// SessionValid refuses a session that does not exist, is revoked, expired or idle, or whose user is disabled, and
+// writes nothing: it is not use, so it does not keep a session from going idle. The service reads the environment's
+// clock, which is fixed when the environment starts, so every time the test writes comes from e.now() and is passed as
+// a parameter, never from the database's now().
+func TestSessionValid(t *testing.T) {
+	e := newEnv(t)
+	idle := time.Duration(e.snap.Settings.AuthSessionIdle)
+	setSession := func(cookie, column string, at time.Time) {
+		t.Helper()
+		conn, err := pgx.Connect(t.Context(), dbtest.ConnString(t, "postgres", e.name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(context.Background()) }()
+		if _, err := conn.Exec(t.Context(), "UPDATE sessions SET "+column+" = $2 WHERE id_hash = sha256($1::bytea)",
+			cookie, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A session that is live by the environment's clock.
+	fresh := func() (user, cookie string) {
+		user = e.user(t, uniq("sv"))
+		cookie = e.session(t, user)
+		setSession(cookie, "last_seen", e.now())
+		setSession(cookie, "expires_at", e.now().Add(time.Hour))
+		return user, cookie
+	}
+
+	user, live := fresh()
+	must(t, e.web.SessionValid(cookie2(live)))
+
+	// Nearly idle is still valid, and checking it does not move last_seen.
+	seen := e.now().Add(-idle + 30*time.Second).Truncate(time.Microsecond) // what PostgreSQL stores
+	setSession(live, "last_seen", seen)
+	must(t, e.web.SessionValid(cookie2(live)))
+	var got time.Time
+	e.one(t, fmt.Sprintf("SELECT last_seen FROM sessions WHERE user_id = '%s'", user), &got)
+	if !got.Equal(seen) {
+		t.Errorf("SessionValid wrote last_seen: %v, was %v", got, seen)
+	}
+
+	for name, change := range map[string]struct {
+		column string
+		at     time.Time
+	}{
+		"revoked": {"revoked_at", e.now()},
+		"expired": {"expires_at", e.now().Add(-time.Second)},
+		"idle":    {"last_seen", e.now().Add(-idle - 30*time.Second)},
+	} {
+		_, ck := fresh()
+		setSession(ck, change.column, change.at)
+		isErr(t, name, e.web.SessionValid(cookie2(ck)), ErrInvalidCredentials)
+	}
+	gone, ck := fresh()
+	conn, err := pgx.Connect(t.Context(), dbtest.ConnString(t, "postgres", e.name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(t.Context(), "UPDATE users SET disabled_at = $2 WHERE id = $1", gone, e.now()); err != nil {
+		t.Fatal(err)
+	}
+	isErr(t, "a disabled user", e.web.SessionValid(cookie2(ck)), ErrInvalidCredentials)
+	isErr(t, "an unknown cookie", e.web.SessionValid(cookie2(uniq("nope"))), ErrInvalidCredentials)
+	isErr(t, "no cookie", e.web.SessionValid(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)),
+		ErrInvalidCredentials)
 }

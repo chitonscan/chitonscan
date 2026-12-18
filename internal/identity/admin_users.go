@@ -80,6 +80,20 @@ func lockUser(ctx context.Context, tx pgx.Tx, id string) (username string, oidc 
 	return username, oidc, err
 }
 
+// holdsNoMore refuses the actor a reset of a user who holds an administrator flag that the actor does not: the reset
+// would let the actor sign in as that user and so gain the flag, which SetFlags gives only to one who holds both.
+func holdsNoMore(ctx context.Context, tx pgx.Tx, w who, userID string) error {
+	var admin, account bool
+	if err := tx.QueryRow(ctx, `SELECT is_admin, is_account_admin FROM users WHERE id = $1`, userID).
+		Scan(&admin, &account); err != nil {
+		return err
+	}
+	if (admin && !w.isAdmin) || (account && !w.isAccountAdmin) {
+		return ErrForbidden
+	}
+	return nil
+}
+
 // SetDisabled disables or enables the user. Disabling ends their sessions; their tokens are refused from then on
 // because Authenticate refuses a disabled user's. A change of nothing writes nothing.
 func (s *Service) SetDisabled(ctx context.Context, by Actor, userID string, disabled bool) error {
@@ -185,7 +199,7 @@ func (s *Service) SetFlags(ctx context.Context, by Actor, userID string, isAdmin
 }
 
 // ResetPassword gives a local user a new random password, returned once, makes them change it at next sign-in and ends
-// their sessions.
+// their sessions. It is refused for a user who holds an administrator flag that the actor does not.
 func (s *Service) ResetPassword(ctx context.Context, by Actor, userID string) (password string, err error) {
 	if _, err := s.authorise(ctx, s.pool, by, needAccountAdmin); err != nil {
 		return "", classify(err)
@@ -197,6 +211,9 @@ func (s *Service) ResetPassword(ctx context.Context, by Actor, userID string) (p
 	err = s.do(ctx, by, needAccountAdmin, func(tx pgx.Tx, w who) error {
 		_, oidc, err := lockUser(ctx, tx, userID)
 		if err != nil {
+			return err
+		}
+		if err := holdsNoMore(ctx, tx, w, userID); err != nil {
 			return err
 		}
 		if oidc {
@@ -218,11 +235,15 @@ func (s *Service) ResetPassword(ctx context.Context, by Actor, userID string) (p
 }
 
 // ResetMFA removes a local user's second factor and recovery codes and ends their sessions, so that a session stolen
-// before the reset cannot enrol a new factor.
+// before the reset cannot enrol a new factor. It is refused for a user who holds an administrator flag that the actor
+// does not.
 func (s *Service) ResetMFA(ctx context.Context, by Actor, userID string) error {
 	return s.do(ctx, by, needAccountAdmin, func(tx pgx.Tx, w who) error {
 		_, oidc, err := lockUser(ctx, tx, userID)
 		if err != nil {
+			return err
+		}
+		if err := holdsNoMore(ctx, tx, w, userID); err != nil {
 			return err
 		}
 		if oidc {

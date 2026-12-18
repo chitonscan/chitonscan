@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
@@ -148,6 +149,62 @@ func TestEventStream(t *testing.T) {
 	publish(me.id, "", "own2", queue.EventCompleted)
 	if e, ok := s2.next(t, 2*time.Second); !ok || e.ScanID != "own2" {
 		t.Errorf("after leaving: %+v %v", e, ok)
+	}
+}
+
+// A stream ends at its next keepalive once its session is no longer valid, however long it was opened for.
+func TestEventStreamEndsWithItsSession(t *testing.T) {
+	h := newHarness(t)
+	h.srv.keepalive = 100 * time.Millisecond
+	me := h.as()
+	s := h.open(me)
+	h.sql(fmt.Sprintf("UPDATE sessions SET revoked_at = now() WHERE user_id = '%s'", me.id))
+	select {
+	case <-s.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream stayed open after its session was revoked")
+	}
+}
+
+// An open stream does not keep its session alive: its checks do not write last_seen, so a stream left open with no
+// other requests ends once the session has been idle for auth.session_idle.
+func TestEventStreamDoesNotKeepASessionAlive(t *testing.T) {
+	h := newHarness(t)
+	h.srv.keepalive = 100 * time.Millisecond
+	h.snap.Settings.AuthSessionIdle = config.Duration(90 * time.Second)
+	me := h.as()
+	s := h.open(me)
+	h.sql(fmt.Sprintf("UPDATE sessions SET last_seen = now() - interval '80 seconds' WHERE user_id = '%s'", me.id))
+	// Many checks later the session is as idle as it was, and the stream is open.
+	select {
+	case <-s.closed:
+		t.Fatal("the stream ended before the session was idle")
+	case <-time.After(time.Second):
+	}
+	if n := h.count(fmt.Sprintf("SELECT count(*) FROM sessions WHERE user_id = '%s' AND last_seen < now() - interval '75 seconds'",
+		me.id)); n != 1 {
+		t.Fatal("the stream's checks wrote last_seen")
+	}
+	// Idle past the limit, with no other request, the stream ends.
+	h.sql(fmt.Sprintf("UPDATE sessions SET last_seen = now() - interval '100 seconds' WHERE user_id = '%s'", me.id))
+	select {
+	case <-s.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream stayed open past session_idle")
+	}
+}
+
+// A stream left open with nothing else happening ends when the session's idle time is up.
+func TestEventStreamEndsWhenIdle(t *testing.T) {
+	h := newHarness(t)
+	h.srv.keepalive = 100 * time.Millisecond
+	h.snap.Settings.AuthSessionIdle = config.Duration(time.Second)
+	me := h.as()
+	s := h.open(me)
+	select {
+	case <-s.closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stream stayed open past session_idle")
 	}
 }
 

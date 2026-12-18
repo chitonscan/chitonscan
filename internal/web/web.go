@@ -25,6 +25,7 @@ import (
 // Identity is identity.Service, as far as web calls it.
 type Identity interface {
 	Authenticate(r *http.Request) (identity.Principal, error)
+	SessionValid(r *http.Request) error
 	CanView(ctx context.Context, p identity.Principal, scan identity.ScanRef) error
 	IsSubmitter(p identity.Principal, scan identity.ScanRef) bool
 

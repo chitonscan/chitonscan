@@ -199,3 +199,20 @@ func TestPrepareAppendedRARNeedsAPassword(t *testing.T) {
 		}
 	}
 }
+
+// A blocklisted program with a RAR appended is Infected at once: it is not asked for the RAR's password.
+func TestPrepareAppendedRARBlocklistedFirst(t *testing.T) {
+	rar := pack(inspect.FormatRAR, packed{Closed: true, Entries: []packedEntry{{Name: "a", Data: "fine"}}})
+	data := slices.Concat([]byte("MZ"), make([]byte, 100), rar)
+	s := config.Defaults()
+	p := New(&fakeInspector{d: inspect.Detection{Type: "pe", RAROffsets: []int64{102}}}, &fakeEngine{},
+		&fakeHashes{list: "vendors"}, nil, 1, func() config.Settings { return s }).WithRAR(rarCommand)
+	got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}, Interactive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NeedsPassword || !got.Decided || !got.Found.Infected ||
+		!slices.Equal(signatures(got.Found), []string{"malware critical Blocklist.vendors"}) {
+		t.Errorf("%+v", got)
+	}
+}
