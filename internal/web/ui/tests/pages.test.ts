@@ -1,0 +1,304 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import Keys from '../src/pages/Keys.svelte';
+import Login from '../src/pages/Login.svelte';
+import Mfa from '../src/pages/Mfa.svelte';
+import ScanDetail from '../src/pages/ScanDetail.svelte';
+import Scans from '../src/pages/Scans.svelte';
+import { route } from '../src/lib/router.svelte';
+import { refresh, reset, session } from '../src/lib/session.svelte';
+import { me, problem, scan, serve } from './helpers';
+
+beforeEach(() => {
+  reset();
+  session.phase = 'in';
+  session.me = me() as never;
+});
+
+describe('the session', () => {
+  it('remembers the page asked for when nobody is signed in, to come back to after signing in', async () => {
+    serve({ 'GET /ui/api/me': problem(401, 'missing_credentials') });
+    history.pushState(null, '', '/keys');
+    route.path = '/keys';
+    session.phase = 'loading';
+    await refresh();
+    expect([session.phase, session.next]).toEqual(['out', '/keys']);
+    history.pushState(null, '', '/');
+  });
+
+  it.each([
+    [401, 'missing_credentials', 'out'],
+    [403, 'mfa_required', 'mfa'],
+    [403, 'password_change_required', 'password'],
+  ])('is %i %s: %s', async (status, code, phase) => {
+    serve({ 'GET /ui/api/me': problem(status, code) });
+    session.phase = 'loading';
+    await refresh();
+    expect(session.phase).toBe(phase);
+    expect(session.me).toBeNull();
+  });
+
+  it('is in with a user', async () => {
+    serve({ 'GET /ui/api/me': { body: me() } });
+    session.phase = 'loading';
+    await refresh();
+    expect([session.phase, session.me?.username]).toEqual(['in', 'ann']);
+  });
+});
+
+describe('Login', () => {
+  it('offers only what the installation has on', async () => {
+    serve({ 'GET /auth/options': { body: { oidc: true, local: false } } });
+    render(Login);
+    expect(await screen.findByRole('link', { name: /Sign in with your organisation/ })).toHaveAttribute('href', '/auth/oidc/login');
+    expect(screen.queryByLabelText('Password')).toBeNull();
+  });
+
+  it('offers a local sign-in alone when there is no provider', async () => {
+    serve({ 'GET /auth/options': { body: { oidc: false, local: true } } });
+    render(Login);
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /organisation/ })).toBeNull();
+  });
+
+  it('says so when nothing is on', async () => {
+    serve({ 'GET /auth/options': { body: { oidc: false, local: false } } });
+    render(Login);
+    expect(await screen.findByText(/No way to sign in is on/)).toBeInTheDocument();
+  });
+
+  it('goes on to the second factor, and clears the password it was given', async () => {
+    const calls = serve({
+      'GET /auth/options': { body: { oidc: false, local: true } },
+      'POST /auth/local': { body: { mfaPending: true, enrol: true, passwordChange: false } },
+    });
+    render(Login);
+    await fireEvent.input(await screen.findByLabelText('Username'), { target: { value: 'ann' } });
+    const pw = screen.getByLabelText('Password') as HTMLInputElement;
+    await fireEvent.input(pw, { target: { value: 'hunter2 hunter2' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(session.phase).toBe('mfa'));
+    expect(session.enrol).toBe(true);
+    expect(calls.find((c) => c.url === '/auth/local')?.body).toEqual({ username: 'ann', password: 'hunter2 hunter2' });
+    expect(pw.value).toBe('');
+  });
+
+  it('asks for the code, not for a setup, when the second factor is already set up', async () => {
+    serve({
+      'GET /auth/options': { body: { oidc: false, local: true } },
+      'POST /auth/local': { body: { mfaPending: true, enrol: false, passwordChange: false } },
+    });
+    render(Login);
+    await fireEvent.input(await screen.findByLabelText('Username'), { target: { value: 'ann' } });
+    await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'x' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(session.phase).toBe('mfa'));
+    expect(session.enrol).toBe(false);
+  });
+
+  it('shows a wrong password and the wait a throttled one is given', async () => {
+    serve({
+      'GET /auth/options': { body: { oidc: false, local: true } },
+      'POST /auth/local': problem(429, 'too_many_attempts', 'Too many attempts', { retryAfter: 30 }),
+    });
+    render(Login);
+    await fireEvent.input(await screen.findByLabelText('Username'), { target: { value: 'ann' } });
+    await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'x' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Try again in 30 seconds');
+    expect(session.phase).toBe('in'); // the page's own refusal leaves the session alone
+  });
+});
+
+describe('Mfa', () => {
+  it('sets up a second factor, then shows the recovery codes once', async () => {
+    session.phase = 'mfa';
+    session.enrol = true;
+    const calls = serve({
+      'POST /auth/mfa/enrol': { body: { secret: 'JBSWY3DPEHPK3PXP', uri: 'otpauth://totp/ChitonScan:ann?secret=JBSWY3DPEHPK3PXP' } },
+      'POST /auth/mfa/confirm': { body: { recoveryCodes: ['aaaa-bbbb', 'cccc-dddd'] } },
+      'GET /ui/api/me': { body: me() },
+    });
+    render(Mfa);
+    expect(await screen.findByText('JBSWY3DPEHPK3PXP')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /QR code/ })).toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText('Code'), { target: { value: '123456' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByText('aaaa-bbbb')).toBeInTheDocument();
+    expect(calls.find((c) => c.url === '/auth/mfa/confirm')?.body).toEqual({ code: '123456' });
+  });
+
+  it('asks for the code of a second factor that is set up', async () => {
+    session.phase = 'mfa';
+    const calls = serve({ 'POST /auth/mfa': { status: 204 }, 'GET /ui/api/me': { body: me() } });
+    render(Mfa);
+    await fireEvent.input(screen.getByLabelText('Code'), { target: { value: '654321' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    await waitFor(() => expect(session.phase).toBe('in'));
+    expect(calls[0]?.body).toEqual({ code: '654321' });
+  });
+});
+
+describe('Scans', () => {
+  const rows = [
+    scan({ id: 'a', fileName: 'one.zip', stage: 'scan', part: { done: 1, total: 4 } }),
+    scan({ id: 'b', fileName: 'two.zip', state: 'awaiting_password' }),
+    scan({ id: 'c', fileName: 'three.zip', state: 'completed', outcome: 'infected', reason: 'virus_found' }),
+  ];
+
+  it('lists the scans with their progress, the wait for a password and the outcome', async () => {
+    serve({ 'GET /ui/api/scans': { body: { items: rows } } });
+    render(Scans);
+    expect(await screen.findByRole('link', { name: 'one.zip' })).toHaveAttribute('href', '/scans/a');
+    const row = (name: string) => screen.getByRole('link', { name }).closest('tr') as HTMLElement;
+    expect(within(row('one.zip')).getByRole('progressbar')).toHaveAttribute('value', '1');
+    expect(within(row('two.zip')).getByText('awaiting password')).toBeInTheDocument();
+    expect(within(row('three.zip')).getByText('infected')).toBeInTheDocument();
+    expect(within(row('three.zip')).getByText('virus found')).toBeInTheDocument();
+  });
+
+  it('asks for the group and outcome chosen, and for older scans by cursor', async () => {
+    const calls = serve({
+      'GET /ui/api/scans': (c) => ({ body: c.url.includes('before=') ? { items: [] } : { items: rows.slice(0, 1), next: 'cur1' } }),
+    });
+    render(Scans);
+    await screen.findByRole('link', { name: 'one.zip' });
+    await fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'infected' } });
+    await fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'g1' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    await waitFor(() => expect(calls.at(-1)?.url).toBe('/ui/api/scans?group=g1&outcome=infected&limit=50'));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Older scans' }));
+    await waitFor(() => expect(calls.at(-1)?.url).toContain('before=cur1'));
+  });
+
+  it('reads the list again when an event comes, and when the stream reconnects', async () => {
+    const sources: { onopen: (() => void) | null; onmessage: ((m: MessageEvent<string>) => void) | null }[] = [];
+    vi.stubGlobal(
+      'EventSource',
+      class {
+        onopen: (() => void) | null = null;
+        onmessage: ((m: MessageEvent<string>) => void) | null = null;
+        constructor() {
+          sources.push(this);
+        }
+        close() {}
+      },
+    );
+    let answer = [rows[0]];
+    const calls = serve({ 'GET /ui/api/scans': () => ({ body: { items: answer } }) });
+    render(Scans);
+    await screen.findByRole('link', { name: 'one.zip' });
+    answer = [rows[0], rows[2]];
+    sources[0]?.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ type: 'completed', scanId: 'c' }) }));
+    expect(await screen.findByRole('link', { name: 'three.zip' })).toBeInTheDocument();
+    const seen = calls.length;
+    sources[0]?.onopen?.(); // the first connection
+    sources[0]?.onopen?.(); // a reconnection
+    await waitFor(() => expect(calls.length).toBeGreaterThan(seen));
+    sources[0]?.onmessage?.(new MessageEvent('message', { data: 'not an event' })); // ignored
+  });
+
+  it('says so when nothing matches', async () => {
+    serve({ 'GET /ui/api/scans': { body: { items: [] } } });
+    render(Scans);
+    expect(await screen.findByText('No scans match.')).toBeInTheDocument();
+  });
+});
+
+describe('ScanDetail', () => {
+  const detail = (over: Record<string, unknown>, scanOver: Record<string, unknown> = {}) => ({
+    scan: scan(scanOver),
+    findings: [],
+    timeline: [{ at: '2026-12-01T10:00:00Z', event: 'received' }],
+    ...over,
+  });
+
+  it('asks the submitter of a scan that waits for the archive password', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: detail({ canCancel: true }, { state: 'awaiting_password', fileName: 'x.zip' }) } });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByRole('heading', { name: 'This archive needs a password' })).toBeInTheDocument();
+  });
+
+  it('does not ask someone who only sees it', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: detail({ canCancel: false }, { state: 'awaiting_password', fileName: 'x.zip' }) } });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByText(/only the person who submitted it can give/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Archive password')).toBeNull();
+  });
+
+  it('cancels after a second click, then reads the scan again', async () => {
+    let cancelled = false;
+    const calls = serve({
+      'GET /ui/api/scans/s1': () => ({ body: detail({ canCancel: !cancelled }, cancelled ? { state: 'completed', outcome: 'failed', reason: 'cancelled' } : {}) }),
+      'POST /ui/api/scans/s1/cancel': () => {
+        cancelled = true;
+        return { status: 202 };
+      },
+    });
+    render(ScanDetail, { id: 's1' });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Cancel scan' }));
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, cancel it' }));
+    expect(await screen.findByText('cancelled')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel scan' })).toBeNull();
+  });
+
+  it('says it is cancelling while the scan has not ended yet, and offers no second click', async () => {
+    serve({
+      'GET /ui/api/scans/s1': { body: detail({ canCancel: true }) },
+      'POST /ui/api/scans/s1/cancel': { status: 202 },
+    });
+    render(ScanDetail, { id: 's1' });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Cancel scan' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, cancel it' }));
+    expect(await screen.findByText(/Cancelling\./)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel scan' })).toBeNull();
+  });
+
+  it('shows the findings and where each was found', async () => {
+    serve({
+      'GET /ui/api/scans/s1': {
+        body: detail(
+          { findings: [{ signature: 'Eicar-Test', kind: 'virus', severity: 'high', location: ['a.zip', 'b.txt'] }] },
+          { state: 'completed', outcome: 'infected' },
+        ),
+      },
+    });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByText('Eicar-Test')).toBeInTheDocument();
+    expect(screen.getByText('a.zip › b.txt')).toBeInTheDocument();
+  });
+});
+
+describe('Keys', () => {
+  it('makes a group key for the group and level chosen', async () => {
+    const calls = serve({
+      'GET /ui/api/tokens': { body: [] },
+      'POST /ui/api/tokens': { status: 201, body: { token: 'cs_tok_g', callbackSecret: 'cb_g' } },
+    });
+    render(Keys);
+    await fireEvent.input(screen.getByLabelText('Label'), { target: { value: 'team ci' } });
+    await fireEvent.change(screen.getByLabelText('For'), { target: { value: 'g1' } });
+    await fireEvent.input(await screen.findByLabelText('Permission'), { target: { value: 'submit' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Make key' }));
+    await screen.findByText('cs_tok_g');
+    expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ label: 'team ci', groupId: 'g1', permission: 'submit' });
+  });
+
+  it('shows a made key and its callback secret once', async () => {
+    const calls = serve({
+      'GET /ui/api/tokens': { body: [] },
+      'POST /ui/api/tokens': { status: 201, body: { token: 'cs_tok_abc', callbackSecret: 'cb_secret_xyz' } },
+    });
+    render(Keys);
+    await fireEvent.input(screen.getByLabelText('Label'), { target: { value: 'ci' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Make key' }));
+    expect(await screen.findByText('cs_tok_abc')).toBeInTheDocument();
+    expect(screen.getByText('cb_secret_xyz')).toBeInTheDocument();
+    const body = calls.find((c) => c.method === 'POST')?.body as Record<string, string>;
+    expect(body.label).toBe('ci');
+    expect(body).not.toHaveProperty('groupId');
+    await fireEvent.click(screen.getByRole('button', { name: 'I have kept them' }));
+    expect(screen.queryByText('cs_tok_abc')).toBeNull();
+  });
+});

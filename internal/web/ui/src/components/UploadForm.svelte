@@ -1,0 +1,97 @@
+<script lang="ts">
+  import type { Membership } from '../api/types';
+  import ProblemText from './ProblemText.svelte';
+  import { bytes } from '../lib/format';
+  import { upload } from '../lib/upload';
+
+  interface Props {
+    /** The `deliver` locations offered to the user; none greys the file control out, with the reason. */
+    targets: string[];
+    groups: Membership[];
+    defaultGroupId?: string | null;
+    uploaded: (scanId: string) => void;
+  }
+  let { targets, groups, defaultGroupId = null, uploaded }: Props = $props();
+
+  let target = $state('');
+  let chosen = $state<string | null>(null);
+  const group = $derived(chosen ?? defaultGroupId ?? '');
+  let password = $state('');
+  let file = $state<File | null>(null);
+  let sent = $state(0);
+  let total = $state(0);
+  let busy = $state(false);
+  let error = $state<unknown>(null);
+  const ready = $derived(target !== '');
+
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
+    if (!file || !ready) return;
+    busy = true;
+    error = null;
+    sent = 0;
+    // The password goes before the file, as the API reads the form in order.
+    const form = new FormData();
+    if (password) form.append('archivePassword', password);
+    form.append('file', file);
+    const query = new URLSearchParams({ async: 'true', storage: target });
+    if (group) query.set('group', group);
+    try {
+      const r = await upload<{ scanId: string }>(`/v1/scans?${query}`, form, (s, t) => {
+        sent = s;
+        total = t;
+      });
+      password = '';
+      uploaded(r.scanId);
+    } catch (err) {
+      error = err;
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<form class="panel stack" onsubmit={submit}>
+  {#if targets.length === 0}
+    <p class="notice" id="no-targets">
+      No destination is offered to you yet, so a file cannot be uploaded. Ask your administrator to set one up for your
+      group.
+    </p>
+  {/if}
+  <label>
+    Send a clean file to
+    <select bind:value={target} disabled={targets.length === 0} required>
+      <option value="">Choose a destination</option>
+      {#each targets as t (t)}<option value={t}>{t}</option>{/each}
+    </select>
+  </label>
+  <label>
+    Group
+    <select bind:value={() => group, (v) => (chosen = v)}>
+      <option value="">No group</option>
+      {#each groups as g (g.groupId)}<option value={g.groupId}>{g.group}</option>{/each}
+    </select>
+  </label>
+  <label>
+    File
+    <input
+      type="file"
+      name="file"
+      disabled={!ready}
+      aria-describedby={targets.length === 0 ? 'no-targets' : undefined}
+      onchange={(e) => (file = e.currentTarget.files?.[0] ?? null)}
+    />
+  </label>
+  <label>
+    Archive password, if you know it
+    <input type="password" name="archivePassword" autocomplete="off" maxlength="1024" disabled={!ready} bind:value={password} />
+  </label>
+  {#if busy}
+    <div>
+      <progress max={total || 1} value={sent} aria-label="Upload"></progress>
+      <span class="muted">{bytes(sent)} of {bytes(total)}</span>
+    </div>
+  {/if}
+  <ProblemText {error} />
+  <div><button class="primary" disabled={!ready || !file || busy}>Upload and scan</button></div>
+</form>

@@ -1351,3 +1351,43 @@ func TestCallbackSecret(t *testing.T) {
 		t.Errorf("no database: revoked %v, %v", revoked, err)
 	}
 }
+
+func TestSignInOptions(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	options := func() (oidc, local bool) {
+		t.Helper()
+		oidc, local, err := e.web.SignInOptions(ctx)
+		must(t, err)
+		return oidc, local
+	}
+	e.snap.Settings.AuthLocalAccounts = true
+	if oidc, local := options(); oidc || !local {
+		t.Errorf("local accounts on: oidc %v, local %v", oidc, local)
+	}
+	// The provider is on when the deployment names one.
+	dep := &config.Deployment{}
+	dep.OIDC.Issuer = "https://idp.test"
+	e.web.dep = dep
+	if oidc, _ := options(); !oidc {
+		t.Error("a provider is configured: oidc is off")
+	}
+	e.web.dep = nil
+	// With local accounts off, local sign-in is still on while the default administrator can use a password.
+	e.snap.Settings.AuthLocalAccounts = false
+	if _, local := options(); local {
+		t.Error("local accounts off, nobody who may sign in: local is on")
+	}
+	root := e.user(t, "admin")
+	if _, local := options(); !local {
+		t.Error("local accounts off, the default administrator enabled: local is off")
+	}
+	e.sql(t, fmt.Sprintf("UPDATE users SET disabled_at = now() WHERE id = '%s'", root))
+	if _, local := options(); local {
+		t.Error("the default administrator disabled: local is on")
+	}
+	e.sql(t, fmt.Sprintf("UPDATE users SET disabled_at = NULL, oidc_issuer = 'https://idp.test', oidc_subject = 'a' WHERE id = '%s'", root))
+	if _, local := options(); local {
+		t.Error("a user named admin that belongs to a provider: local is on")
+	}
+}

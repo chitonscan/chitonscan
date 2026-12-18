@@ -123,21 +123,40 @@ func (c *Client) Cancel(ctx context.Context, scanID, reason string) error {
 	return nil
 }
 
-// Phases is the phase of each scan, by id, in one round trip. A scan with no job record has no entry.
-func (c *Client) Phases(ctx context.Context, ids []string) (map[string]string, error) {
+// Progress is what a page shows of an unfinished scan, from its job record and its parts.
+type Progress struct {
+	Phase, Stage string
+	// Done and Total count the parts with a result and the parts queued; both are zero until a part is queued.
+	Done, Total int
+}
+
+// Progress is the progress of each scan, by id, in one round trip. A scan with no job record has no entry.
+func (c *Client) Progress(ctx context.Context, ids []string) (map[string]Progress, error) {
 	pipe := c.rdb.Pipeline()
-	cmds := make([]*redis.StringCmd, len(ids))
+	type reads struct {
+		job  *redis.SliceCmd
+		made *redis.IntCmd
+		done *redis.StringCmd
+	}
+	cmds := make([]reads, len(ids))
 	for i, id := range ids {
-		cmds[i] = pipe.HGet(ctx, jobKey(id), "phase")
+		cmds[i] = reads{pipe.HMGet(ctx, jobKey(id), "phase", "stage"), pipe.HLen(ctx, partMadeKey(id)),
+			pipe.HGet(ctx, partKey(id), "done")}
 	}
 	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
-		return nil, fmt.Errorf("queue: phases: %w", err)
+		return nil, fmt.Errorf("queue: progress: %w", err)
 	}
-	out := make(map[string]string, len(ids))
+	out := make(map[string]Progress, len(ids))
 	for i, id := range ids {
-		if phase, err := cmds[i].Result(); err == nil {
-			out[id] = phase
+		vals, err := cmds[i].job.Result()
+		if err != nil || len(vals) != 2 || vals[0] == nil {
+			continue // no record
 		}
+		done, _ := strconv.Atoi(cmds[i].done.Val()) // absent until a part has a result
+		p := Progress{Done: done, Total: int(cmds[i].made.Val())}
+		p.Phase, _ = vals[0].(string)
+		p.Stage, _ = vals[1].(string)
+		out[id] = p
 	}
 	return out, nil
 }

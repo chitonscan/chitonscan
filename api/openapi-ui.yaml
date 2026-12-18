@@ -8,6 +8,14 @@ info:
 security:
 - session: []
 paths:
+  /auth/options:
+    get:
+      operationId: signInOptions
+      summary: Which sign-in methods are on, for the page shown before there is a session
+      security: []
+      responses:
+        '200': {description: The methods, content: {application/json: {schema: {$ref: '#/components/schemas/AuthOptions'}}}}
+        default: {$ref: '#/components/responses/Problem'}
   /auth/local:
     post:
       operationId: signInLocal
@@ -530,6 +538,13 @@ components:
       required: [code]
       properties:
         code: {type: string}
+    AuthOptions:
+      type: object
+      additionalProperties: false
+      required: [oidc, local]
+      properties:
+        oidc: {type: boolean, description: The provider is configured}
+        local: {type: boolean, description: 'Local accounts are on, or the default administrator can sign in with a password'}
     SignedIn:
       type: object
       additionalProperties: false
@@ -611,6 +626,15 @@ components:
         caution: {type: boolean}
         receivedAt: {type: string, format: date-time}
         completedAt: {type: string, format: date-time, nullable: true}
+        stage: {type: string, description: 'The stage of a scan that is not completed; absent when it has no job record'}
+        part: {$ref: '#/components/schemas/PartProgress'}
+    PartProgress:
+      type: object
+      additionalProperties: false
+      required: [done, total]
+      properties:
+        done: {type: integer, description: The parts with a result}
+        total: {type: integer, description: The parts queued so far}
     ScanList:
       type: object
       additionalProperties: false

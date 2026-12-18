@@ -1,0 +1,128 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { Scan, ScanList } from '../api/types';
+  import ProblemText from '../components/ProblemText.svelte';
+  import ScanProgress from '../components/ScanProgress.svelte';
+  import StateBadge from '../components/StateBadge.svelte';
+  import { watch } from '../lib/events';
+  import { bytes, when, whenExact, words } from '../lib/format';
+  import { get } from '../lib/http';
+  import { every } from '../lib/poll';
+  import { session } from '../lib/session.svelte';
+
+  const pageSize = 50;
+  const refreshEvery = 5000;
+
+  let items = $state<Scan[]>([]);
+  let next = $state<string | undefined>();
+  let group = $state('');
+  let outcome = $state('');
+  let error = $state<unknown>(null);
+  let loaded = $state(false);
+  const groups = $derived(session.me?.groups ?? []);
+  const groupName = (id: string | null | undefined) => groups.find((g) => g.groupId === id)?.group ?? '';
+  const unfinished = $derived(items.some((s) => s.state !== 'completed'));
+
+  async function load(more = false) {
+    try {
+      const page = await get<ScanList>('/ui/api/scans', { group, outcome, limit: pageSize, before: more ? next : undefined });
+      items = more ? [...items, ...page.items] : page.items;
+      next = page.next;
+      error = null;
+    } catch (e) {
+      error = e;
+    } finally {
+      loaded = true;
+    }
+  }
+
+  // Read again what is shown, as one request for the rows already loaded (up to the most a request gives), and keep the
+  // older rows after them.
+  async function reread() {
+    try {
+      const page = await get<ScanList>('/ui/api/scans', { group, outcome, limit: Math.min(Math.max(items.length, pageSize), 200) });
+      const fresh = new Set(page.items.map((s) => s.id));
+      const last = page.items.at(-1);
+      const older = page.next === undefined || !last ? [] : items.filter((s) => !fresh.has(s.id) && Date.parse(s.receivedAt) < Date.parse(last.receivedAt));
+      items = [...page.items, ...older];
+      if (older.length === 0) next = page.next;
+      error = null;
+    } catch (e) {
+      error = e;
+    }
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function soon() {
+    clearTimeout(timer);
+    timer = setTimeout(() => void reread(), 300);
+  }
+
+  onMount(() => {
+    void load();
+    const stopEvents = watch(soon, () => void reread());
+    const stopPoll = every(refreshEvery, () => (unfinished ? reread() : undefined));
+    return () => {
+      stopEvents();
+      stopPoll();
+      clearTimeout(timer);
+    };
+  });
+
+  function filter(e: SubmitEvent) {
+    e.preventDefault();
+    void load();
+  }
+</script>
+
+<h1>Scans</h1>
+
+<form class="row panel" onsubmit={filter}>
+  <label>
+    Group
+    <select bind:value={group}>
+      <option value="">All</option>
+      {#each groups as g (g.groupId)}<option value={g.groupId}>{g.group}</option>{/each}
+    </select>
+  </label>
+  <label>
+    Outcome
+    <select bind:value={outcome}>
+      <option value="">All</option>
+      {#each ['clean', 'infected', 'pua', 'rejected', 'failed'] as o (o)}<option value={o}>{o}</option>{/each}
+    </select>
+  </label>
+  <button>Show</button>
+</form>
+
+<ProblemText {error} />
+
+{#if loaded && items.length === 0 && !error}
+  <p class="muted">No scans match.</p>
+{:else if items.length}
+  <div class="scroll">
+    <table>
+      <thead>
+        <tr><th>File</th><th>Result</th><th>Progress</th><th>Group</th><th>Size</th><th>Received</th></tr>
+      </thead>
+      <tbody>
+        {#each items as s (s.id)}
+          <tr>
+            <td><a href="/scans/{s.id}">{s.fileName || s.id}</a></td>
+            <td>
+              <StateBadge scan={s} />
+              {#if s.reason}<div class="muted">{words(s.reason)}</div>{/if}
+            </td>
+            <td><ScanProgress scan={s} /></td>
+            <td>{groupName(s.groupId)}</td>
+            <td>{bytes(s.size)}</td>
+            <td title={whenExact(s.receivedAt)}>{when(s.receivedAt)}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+  {#if next}
+    <p><button onclick={() => load(true)}>Older scans</button></p>
+  {/if}
+{/if}

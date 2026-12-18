@@ -214,6 +214,15 @@ type AuditRow struct {
 	Target    string         `json:"target"`
 }
 
+// AuthOptions defines model for AuthOptions.
+type AuthOptions struct {
+	// Local Local accounts are on, or the default administrator can sign in with a password
+	Local bool `json:"local"`
+
+	// Oidc The provider is configured
+	Oidc bool `json:"oidc"`
+}
+
 // Blocklist defines model for Blocklist.
 type Blocklist struct {
 	Entries int    `json:"entries"`
@@ -327,6 +336,15 @@ type OpsWorkers struct {
 	Workers []Worker     `json:"workers"`
 }
 
+// PartProgress defines model for PartProgress.
+type PartProgress struct {
+	// Done The parts with a result
+	Done int `json:"done"`
+
+	// Total The parts queued so far
+	Total int `json:"total"`
+}
+
 // PasswordChange defines model for PasswordChange.
 type PasswordChange struct {
 	Current string `json:"current"`
@@ -373,16 +391,20 @@ type RecoveryCodes struct {
 
 // Scan defines model for Scan.
 type Scan struct {
-	Caution     bool       `json:"caution"`
-	CompletedAt *time.Time `json:"completedAt"`
-	FileName    *string    `json:"fileName"`
-	GroupId     *string    `json:"groupId"`
-	Id          string     `json:"id"`
-	Outcome     *string    `json:"outcome"`
-	Placement   string     `json:"placement"`
-	Reason      *string    `json:"reason"`
-	ReceivedAt  time.Time  `json:"receivedAt"`
-	Size        *int64     `json:"size"`
+	Caution     bool          `json:"caution"`
+	CompletedAt *time.Time    `json:"completedAt"`
+	FileName    *string       `json:"fileName"`
+	GroupId     *string       `json:"groupId"`
+	Id          string        `json:"id"`
+	Outcome     *string       `json:"outcome"`
+	Part        *PartProgress `json:"part,omitempty"`
+	Placement   string        `json:"placement"`
+	Reason      *string       `json:"reason"`
+	ReceivedAt  time.Time     `json:"receivedAt"`
+	Size        *int64        `json:"size"`
+
+	// Stage The stage of a scan that is not completed; absent when it has no job record
+	Stage *string `json:"stage,omitempty"`
 
 	// State awaiting_password is a scan that is waiting for its archive password: the row says running
 	State     ScanState `json:"state"`

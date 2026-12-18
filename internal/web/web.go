@@ -29,6 +29,7 @@ type Identity interface {
 	CanView(ctx context.Context, p identity.Principal, scan identity.ScanRef) error
 	IsSubmitter(p identity.Principal, scan identity.ScanRef) bool
 
+	SignInOptions(ctx context.Context) (oidc, local bool, err error)
 	SignInLocal(ctx context.Context, username, password, source string) (identity.Session, error)
 	VerifyMFA(ctx context.Context, cookie, code, source string) error
 	SignOut(ctx context.Context, cookie string) error
@@ -79,7 +80,7 @@ type Identity interface {
 // Queue is queue.Client.
 type Queue interface {
 	Cancel(ctx context.Context, scanID, reason string) error
-	Phases(ctx context.Context, ids []string) (map[string]string, error)
+	Progress(ctx context.Context, ids []string) (map[string]queue.Progress, error)
 	Workers(ctx context.Context) ([]queue.Heartbeat, error)
 	Stats(ctx context.Context) ([]queue.QueueStats, error)
 }

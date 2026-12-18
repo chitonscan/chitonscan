@@ -78,6 +78,32 @@ CI runs all of this on amd64 and arm64, plus `golangci-lint`.
 kernels with 16 KB pages, which is the Pi 5's default (`getconf PAGESIZE` prints 16384). Drop `-race` there; CI runs
 with it on hosted runners, and a change to concurrent code must pass it there before it is merged.
 
+## The dashboard
+
+The dashboard is in `internal/web/ui`: Svelte 5, Vite and TypeScript, with no component library. A Go build needs no Node,
+because only a placeholder is embedded until the application is built. Node 24 is needed to work on it:
+
+```sh
+cd internal/web/ui
+npm ci
+npm run types   # regenerate src/api from the two OpenAPI files; commit the result
+npm run check   # types
+npm test        # component tests (Vitest)
+npm run build   # into dist, which the Go build embeds
+```
+
+The end-to-end tests (Playwright) run through a Go test that starts the web role over the compose stack's PostgreSQL and
+Valkey, with seeded users and scans. Build the application first, install the browser once, then:
+
+```sh
+npx playwright install chromium
+CHITOND_TEST_POSTGRES=127.0.0.1:5432 CHITOND_TEST_VALKEY=127.0.0.1:6379 \
+  go test -tags 'integration uie2e' -run UIEndToEnd -v -count=1 ./internal/web
+```
+
+The page's policy allows only the application's own files, so there is no inline script or style: a component that
+sets a style attribute fails the end-to-end run.
+
 ## Rules the build checks
 
 - **Dependencies.** `architecture_test.go` checks the design's dependency rule, and that each library is imported only

@@ -10,6 +10,7 @@ import (
 type routeFunc func(pattern string, n need, h handlerFunc)
 
 func (s *Server) signInRoutes(handle routeFunc) {
+	handle("GET /auth/options", needAnyone, s.signInOptions)
 	handle("POST /auth/local", needAnyone, s.signInLocal)
 	handle("POST /auth/mfa", needPending, s.verifyMFA)
 	handle("POST /auth/mfa/enrol", needPending, s.enrol)
@@ -30,6 +31,16 @@ func (s *Server) signInRoutes(handle routeFunc) {
 func setCookie(w http.ResponseWriter, value string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{Name: identity.CookieName, Value: value, Path: "/", Expires: expires,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+}
+
+func (s *Server) signInOptions(w http.ResponseWriter, r *http.Request, _ identity.Principal) error {
+	oidc, local, err := s.Identity.SignInOptions(r.Context())
+	if err != nil {
+		return fromIdentity(err)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, AuthOptions{Oidc: oidc, Local: local})
+	return nil
 }
 
 func (s *Server) signInLocal(w http.ResponseWriter, r *http.Request, _ identity.Principal) error {
