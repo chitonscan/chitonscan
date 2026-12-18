@@ -180,9 +180,10 @@ func sameFile(root *os.Root, name string, h Hashes) (bool, error) {
 
 // fileReader reads a volume file, through the root, which each read opens again so that none is kept open between.
 type fileReader struct {
-	loc  config.Location
-	path string
-	size int64
+	loc    config.Location
+	path   string
+	size   int64
+	origin Origin // what the file was when it was found: what each open must still find
 }
 
 func (r fileReader) Size() int64 { return r.size }
@@ -199,6 +200,18 @@ func (r fileReader) open() (*os.File, error) {
 		return nil, fmt.Errorf("%w: %w", ErrGone, err)
 	case err != nil:
 		return nil, unavailable(err)
+	}
+	// Root.Open follows links inside the root, so the path may name another file than the one that was scanned, or
+	// the same one only for a moment: what was opened must be the recorded file.
+	fi, err := f.Stat()
+	switch {
+	case err != nil:
+		_ = f.Close()
+		return nil, unavailable(err)
+	case !fi.Mode().IsRegular() || fi.Size() != r.origin.Size || fi.ModTime().UnixNano() != r.origin.ModTime ||
+		inode(fi) != r.origin.Inode:
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: the file is not the one that was scanned", ErrGone)
 	}
 	return f, nil
 }
@@ -257,7 +270,7 @@ func (l *Locations) openVolumeFile(loc config.Location, p string) (Reader, Origi
 		return nil, Origin{}, fmt.Errorf("%w: not a regular file", ErrGone)
 	}
 	o := originOf(fi)
-	return fileReader{loc: loc, path: p, size: o.Size}, o, nil
+	return fileReader{loc: loc, path: p, size: o.Size, origin: o}, o, nil
 }
 
 // sidecar is what is written beside a moved file: the fields the tags of an S3 object hold.
@@ -301,8 +314,15 @@ func (l *Locations) moveVolume(ctx context.Context, loc config.Location, p strin
 		inode(src) != o.Inode {
 		return fail(ReasonOriginChanged, errors.New("the file is not the one that was scanned"))
 	}
+	beforeLink()
 	switch err := root.Link(p, dest); {
 	case err == nil:
+		// A path swapped after the check above is linked as it was then: a symbolic link, or another file. What was
+		// linked must be the file that was scanned, or it is taken out of the outcome directory again.
+		if fi, err := root.Lstat(dest); err != nil || !fi.Mode().IsRegular() || (o.Inode != 0 && inode(fi) != o.Inode) {
+			_ = root.Remove(dest)
+			return fail(ReasonOriginChanged, errors.New("the file was changed as it was moved"))
+		}
 	case errors.Is(err, fs.ErrExist):
 		fi, derr := root.Lstat(dest)
 		if derr != nil || !fi.Mode().IsRegular() || inode(fi) != o.Inode || o.Inode == 0 {
@@ -324,6 +344,9 @@ func (l *Locations) moveVolume(ctx context.Context, loc config.Location, p strin
 	}
 	return nil
 }
+
+// beforeLink is called between the check of a file and its link; a test swaps the path there.
+var beforeLink = func() {}
 
 // writeSidecar writes <dest>.chitonscan.json as a delivery writes a file; the same one already there is done.
 func writeSidecar(ctx context.Context, root *os.Root, dest string, r Outcome) error {
