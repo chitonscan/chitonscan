@@ -35,6 +35,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/db/dbtest"
 	"github.com/chitonscan/chitonscan/internal/identity"
@@ -248,12 +250,37 @@ func until(t *testing.T, d time.Duration, what string, output func() string, ok 
 	t.Fatalf("%s: not within %s; output:\n%s", what, d, output())
 }
 
-func TestExitM4(t *testing.T) {
+// idOptions is what differs between the exit tests that run M4's project.
+type idOptions struct {
+	project  string
+	settings string            // what config apply is given, with any storage locations
+	files    map[string]string // more files for the containers, by name
+	compose  []string          // more compose files, merged with the profile
+	env      []string          // more environment for compose
+	// beforeApp runs once the services the application needs are up and before it starts: a test makes its buckets here.
+	beforeApp func(t *testing.T)
+}
+
+// idStack is M4's project, up and with the group the directory group is mapped to: Dex over the test directory, two web
+// pods, ingress and a worker, and the gateway that stands in for the cluster's.
+type idStack struct {
+	s      stack
+	dir    string
+	health *http.Client
+	web    *pgxpool.Pool // as the web role
+	gw     *gateway
+	output func(service string) func() string
+}
+
+// startIdentityStack starts the project and waits until every role is healthy and the web pods have read the group map.
+// It stops the project when the test ends, and prints its logs if the test failed.
+func startIdentityStack(t *testing.T, o idOptions) *idStack {
+	t.Helper()
 	t.Setenv("CHITOND_TEST_POSTGRES", "127.0.0.1:5432")
 	dir := t.TempDir()
-	s := stack{dir: dir, project: "chitonscan-exit-m4"}
+	s := stack{dir: dir, project: o.project, files: o.compose, env: o.env}
 
-	_, _, _ = exitFilesWith(t, dir, m2Settings, "net: {cluster_ranges: [10.42.0.0/16]}\n")
+	_, _, _ = exitFilesWith(t, dir, o.settings, "net: {cluster_ranges: [10.42.0.0/16]}\n")
 	roots := publicCertificate(t, dir)
 	// The web pods: the public address, and the provider.
 	webYAML, err := os.ReadFile(filepath.Join(dir, "web.yaml")) //nolint:gosec // the test's own path
@@ -264,10 +291,13 @@ func TestExitM4(t *testing.T) {
 		"oidc: {issuer: \"http://dex:5556/dex\", client_id: chitonscan, client_secret_file: /etc/chitond/oidc-secret, "+
 		"groups_claim: groups}\n")
 	write(t, filepath.Join(dir, "oidc-secret"), "chitonscan-test-secret\n")
-	// The two configuration changes of check 3. The files are read by the containers, which run as another user.
-	write(t, filepath.Join(dir, "bad.yaml"), "settings:\n  auth.session_idle: 48h\n")
-	write(t, filepath.Join(dir, "good.yaml"), "settings:\n  auth.session_idle: 30m\n")
-	for _, f := range []string{"web.yaml", "oidc-secret", "bad.yaml", "good.yaml", "tls.crt", "tls.key", "ca.crt"} {
+	names := []string{"web.yaml", "oidc-secret", "tls.crt", "tls.key", "ca.crt"}
+	for name, content := range o.files {
+		write(t, filepath.Join(dir, name), content)
+		names = append(names, name)
+	}
+	// The files are read by the containers, which run as another user.
+	for _, f := range names {
 		if err := os.Chmod(filepath.Join(dir, f), 0o644); err != nil { //nolint:gosec // test credentials
 			t.Fatal(err)
 		}
@@ -285,6 +315,9 @@ func TestExitM4(t *testing.T) {
 	s.run(t, "build", "migrate", "inspector", "slapd")
 	s.run(t, "up", "-d", "--wait", "postgres", "valkey", "seaweedfs", "slapd")
 	workingBucket(t)
+	if o.beforeApp != nil {
+		o.beforeApp(t)
+	}
 	s.run(t, "up", "-d", "worker", "ingress", "web-a", "web-b")
 	health := &http.Client{Timeout: 5 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
@@ -315,12 +348,27 @@ func TestExitM4(t *testing.T) {
 	tlsConfig := &tls.Config{RootCAs: roots, ServerName: publicHost, MinVersion: tls.VersionTLS12}
 	gw := &gateway{ingress: fixed(m4Ingress, tlsConfig), dex: fixed(m4DexPort, nil),
 		webs: []*http.Transport{fixed("127.0.0.1:8444", tlsConfig), fixed("127.0.0.1:8445", tlsConfig)}}
+	return &idStack{s: s, dir: dir, health: health, web: web, gw: gw, output: output}
+}
+
+// newM4 is a client of the gateway with a cookie jar of its own, which is a user's browser.
+func (st *idStack) newM4(t *testing.T) *m4 {
+	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &m4{t: t, s: s, health: health, user: &http.Client{Transport: gw, Jar: jar, Timeout: 30 * time.Second},
-		plain: &http.Client{Transport: gw, Timeout: 30 * time.Second}}
+	return &m4{t: t, s: st.s, health: st.health, user: &http.Client{Transport: st.gw, Jar: jar, Timeout: 30 * time.Second},
+		plain: &http.Client{Transport: st.gw, Timeout: 30 * time.Second}}
+}
+
+func TestExitM4(t *testing.T) {
+	// The two configuration changes of check 3.
+	st := startIdentityStack(t, idOptions{project: "chitonscan-exit-m4", settings: m2Settings,
+		files: map[string]string{"bad.yaml": "settings:\n  auth.session_idle: 48h\n",
+			"good.yaml": "settings:\n  auth.session_idle: 30m\n"}})
+	s, health, web, output := st.s, st.health, st.web, st.output
+	m := st.newM4(t)
 
 	// 1. Sign in through Dex, which reads the directory. The mapped group is theirs, and a token made with the session
 	// submits a clean file to it.

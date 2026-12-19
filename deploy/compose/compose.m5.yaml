@@ -1,0 +1,6 @@
+# M5's exit test (cmd/chitond/exit_m5_test.go) merges this file with the profile: the worker gets the volume that the
+# test's `vol` location is, at the path its configuration names. The other exit tests do not use it.
+services:
+  worker:
+    volumes:
+      - ${EXIT_VOL:?the test sets the directory}:/srv/vol
