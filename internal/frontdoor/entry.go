@@ -96,6 +96,9 @@ func (s *Server) admit(ctx context.Context, p identity.Principal, sub Submission
 		return nil, problem.New(problem.StorageRequired)
 	case !session && upload && sub.Storage != "":
 		return nil, problem.New(problem.StorageNotAllowed)
+	case (sub.Webhook != nil || sub.Resume != "") && (session || p.TokenID == ""):
+		// A callback is signed with the key of the token that asked for it.
+		return nil, problem.New(problem.PermissionInsufficient)
 	}
 	if upload {
 		limit := int64(settings.ScanMaxTotalBytes)

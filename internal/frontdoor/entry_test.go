@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
@@ -92,6 +93,19 @@ func TestSubmitRefusals(t *testing.T) {
 	} {
 		if _, err := e.s.Submit(ctx, e.principals[c.who], c.sub); codeOf(t, err) != c.code {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A callback is signed with a token's key: a session, or a caller with no token, may not ask for one.
+	hook := &Hook{JobID: "job-1", ExpiresAt: time.Now().Add(time.Hour), Record: `{"url":"https://a.example/x"}`}
+	noToken := identity.Principal{Kind: identity.KindPersonal, UserID: "u-alice", Name: "ident-alice"}
+	for who, p := range map[string]identity.Principal{"a session": e.principals["session"], "a caller with no token": noToken} {
+		for what, sub := range map[string]Submission{
+			"a webhook":          {Via: viaWebhook, Webhook: hook},
+			"a callback address": {Reference: true, Storage: "builds", Target: "a.zip", Resume: "https://a.example/cb"},
+		} {
+			if _, err := e.s.Submit(ctx, p, sub); codeOf(t, err) != problem.PermissionInsufficient {
+				t.Errorf("%s from %s: %v", what, who, err)
+			}
 		}
 	}
 	if left := e.left(); left != [4]int{} {
