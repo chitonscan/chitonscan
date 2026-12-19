@@ -16,7 +16,6 @@ import (
 	"github.com/chitonscan/chitonscan/internal/netguard"
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
-	"github.com/chitonscan/chitonscan/internal/storage"
 )
 
 const (
@@ -65,30 +64,20 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Prin
 	if err != nil {
 		return err
 	}
-	owner, err := s.Auth.CanSubmit(r.Context(), p, deref(req.Group))
-	if err := submitError(err); err != nil {
-		return err
-	}
-	byReference := req.Storage != nil
-	if byReference {
-		if err := s.checkStorage(r.Context(), p, *req.Storage, *req.Path, storage.Reference); err != nil {
-			return err
-		}
-	}
 	record, err := queue.Webhook{URL: artefact, Token: deref(req.Token), CallbackURL: *req.CallbackURL,
 		KeyID: p.TokenID}.Encode()
 	if err != nil {
 		return err
 	}
-
-	// Once admitted, the scan is carried through whether or not the client stays.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
-	defer cancel()
-	u := upload{webhook: &webhookJob{jobID: deref(req.JobID), expiresAt: expires, record: record}}
-	if byReference {
-		u.reference, u.storage, u.target = true, *req.Storage, *req.Path
+	sub := Submission{
+		Via: viaWebhook, Group: deref(req.Group), Password: deref(req.ArchivePassword), Resume: *req.CallbackURL,
+		Webhook: &Hook{JobID: deref(req.JobID), ExpiresAt: expires, Record: record},
 	}
-	return s.admitAsync(ctx, w, p, owner, u, settings, deref(req.ArchivePassword), *req.CallbackURL, viaWebhook)
+	if req.Storage != nil {
+		sub.Reference, sub.Storage, sub.Target = true, *req.Storage, *req.Path
+	}
+	row, err := s.admit(r.Context(), p, sub)
+	return s.accepted202(w, r, row, err)
 }
 
 // repeated answers a webhook whose jobId was used before: 202 with that scan, and nothing is started.

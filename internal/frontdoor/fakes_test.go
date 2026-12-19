@@ -34,6 +34,7 @@ type fake struct {
 	objects   map[string][]byte
 	waiters   map[string][]chan struct{}
 	idem      map[string]string // owner and job id to scan id
+	progress  map[string]queue.Progress
 
 	// onEnqueue plays the worker: it runs when a prepare task is queued.
 	onEnqueue func(f *fake, id string)
@@ -54,7 +55,7 @@ func newFake() *fake {
 		},
 		fail: map[string]error{}, jobs: map[string]*queue.Job{}, passwords: map[string]string{},
 		rows: map[string]*records.Scan{}, objects: map[string][]byte{}, waiters: map[string][]chan struct{}{},
-		idem: map[string]string{},
+		idem: map[string]string{}, progress: map[string]queue.Progress{},
 	}
 }
 
@@ -124,7 +125,10 @@ func (f *fake) IsSubmitter(p identity.Principal, s identity.ScanRef) bool {
 	return s.UserID != "" && s.UserID == p.UserID
 }
 
-func (f *fake) Reserve(_ context.Context, r queue.Reservation) error {
+func (f *fake) Reserve(ctx context.Context, r queue.Reservation) error {
+	if err := ctx.Err(); err != nil { // as a client of Valkey or PostgreSQL would
+		return err
+	}
 	if err := f.failure("Reserve"); err != nil {
 		return err
 	}
@@ -188,7 +192,10 @@ func (f *fake) Release(ctx context.Context, id string) error {
 	return nil
 }
 
-func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) error {
+func (f *fake) SetPhase(ctx context.Context, id string, ch queue.PhaseChange) error {
+	if err := ctx.Err(); err != nil { // as a client of Valkey or PostgreSQL would
+		return err
+	}
 	if err := f.failure("SetPhase"); err != nil {
 		return err
 	}
@@ -228,7 +235,10 @@ func (f *fake) Decide(_ context.Context, id, outcome, reason string) error {
 	return nil
 }
 
-func (f *fake) Enqueue(_ context.Context, t queue.Task) error {
+func (f *fake) Enqueue(ctx context.Context, t queue.Task) error {
+	if err := ctx.Err(); err != nil { // as a client of Valkey or PostgreSQL would
+		return err
+	}
 	if err := f.failure("Enqueue"); err != nil {
 		return err
 	}
@@ -250,6 +260,21 @@ func (f *fake) StorePassword(_ context.Context, id, password string) error {
 	defer f.mu.Unlock()
 	f.passwords[id] = password
 	return nil
+}
+
+func (f *fake) Progress(_ context.Context, ids []string) (map[string]queue.Progress, error) {
+	if err := f.failure("Progress"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]queue.Progress{}
+	for _, id := range ids {
+		if p, ok := f.progress[id]; ok {
+			out[id] = p
+		}
+	}
+	return out, nil
 }
 
 func (f *fake) Job(_ context.Context, id string) (*queue.Job, error) {
@@ -302,7 +327,10 @@ func (f *fake) complete(id string) {
 	}
 }
 
-func (f *fake) Insert(_ context.Context, s *records.Scan) error {
+func (f *fake) Insert(ctx context.Context, s *records.Scan) error {
+	if err := ctx.Err(); err != nil { // as a client of Valkey or PostgreSQL would
+		return err
+	}
 	if err := f.failure("Insert"); err != nil {
 		return err
 	}
