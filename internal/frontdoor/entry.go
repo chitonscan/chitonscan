@@ -87,6 +87,16 @@ func (s *Server) admit(ctx context.Context, p identity.Principal, sub Submission
 	case !validName(sub.Name):
 		return nil, problem.With(problem.Schema, "name is at most 255 characters, none of them a control character")
 	}
+	// A session's uploads are the dashboard's, and are delivered to a storage location; a token's are not. A reference is
+	// for a token: a webhook's callback is signed with a token's key.
+	switch session := p.Kind == identity.KindSession; {
+	case session && sub.Reference:
+		return nil, problem.New(problem.PermissionInsufficient)
+	case session && upload && sub.Storage == "":
+		return nil, problem.New(problem.StorageRequired)
+	case !session && upload && sub.Storage != "":
+		return nil, problem.New(problem.StorageNotAllowed)
+	}
 	if upload {
 		limit := int64(settings.ScanMaxTotalBytes)
 		if sub.Boundary != "" {

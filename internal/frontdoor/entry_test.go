@@ -64,7 +64,6 @@ func TestSubmitRefusals(t *testing.T) {
 	}{
 		"a name with a control character": {Submission{Name: "a\nb", Body: body(), Length: 1}, problem.Schema},
 		"a body above the limit":          {Submission{Body: body(), Length: testMax + 1}, problem.TooLarge},
-		"a location nobody offers":        {Submission{Body: body(), Length: 1, Storage: "bobs", Target: "a"}, problem.StorageNotOffered},
 		"a reference to a location that delivers only": {
 			Submission{Reference: true, Storage: "drop", Target: "a"}, problem.StorageCapability},
 	} {
@@ -74,6 +73,26 @@ func TestSubmitRefusals(t *testing.T) {
 	}
 	if _, err := e.s.Submit(ctx, alice, Submission{}); err == nil {
 		t.Error("a submission with nothing to scan was admitted")
+	}
+	if _, err := e.s.Submit(ctx, e.principals["session"],
+		Submission{Body: body(), Length: 1, Storage: "bobs", Target: "a"}); codeOf(t, err) != problem.StorageNotOffered {
+		t.Errorf("a location nobody offers: %v", err)
+	}
+	// What a session or a token may not do is refused whoever calls Submit.
+	for name, c := range map[string]struct {
+		who  string
+		sub  Submission
+		code string
+	}{
+		"a session's upload that names no storage": {"session", Submission{Body: body(), Length: 1}, problem.StorageRequired},
+		"a token's upload that names a storage location": {"alice",
+			Submission{Body: body(), Length: 1, Storage: "builds", Target: "a"}, problem.StorageNotAllowed},
+		"a session's reference": {"session",
+			Submission{Reference: true, Storage: "builds", Target: "a.zip"}, problem.PermissionInsufficient},
+	} {
+		if _, err := e.s.Submit(ctx, e.principals[c.who], c.sub); codeOf(t, err) != c.code {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 	if left := e.left(); left != [4]int{} {
 		t.Errorf("left behind: %v", left)

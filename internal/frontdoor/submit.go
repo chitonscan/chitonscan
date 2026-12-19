@@ -47,7 +47,7 @@ type upload struct {
 	reference       bool // a scan of an artefact in a storage location: JSON
 }
 
-// parse reads the query parameters and the content type, and refuses what this principal may not ask for.
+// parse reads the query parameters and the content type, and refuses what a token may not ask for in a query.
 func parse(r *http.Request, p identity.Principal) (upload, error) {
 	q := r.URL.Query()
 	u := upload{name: q.Get("name")}
@@ -63,18 +63,11 @@ func parse(r *http.Request, p identity.Principal) (upload, error) {
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && mediaType == "application/json" {
-		// A reference is for a token: a session's uploads are the dashboard's, and a webhook's callback is signed with a
-		// token's key.
-		if p.Kind == identity.KindSession {
-			return u, problem.New(problem.PermissionInsufficient)
-		}
 		u.reference = true
 		return u, nil
 	}
-	// A session's upload is delivered to a storage location; a token's is not.
+	// A session's upload is delivered to a storage location, which admit requires; a token's is not.
 	switch session, loc := p.Kind == identity.KindSession, q.Get("storage"); {
-	case session && loc == "":
-		return u, problem.New(problem.StorageRequired)
 	case session:
 		u.storage, u.target = loc, u.name
 	case q.Has("storage"):
