@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -56,6 +57,44 @@ func TestMoveVolume(t *testing.T) {
 	// A retry after the original was removed completes.
 	if err := e.l.Record(ctx, loc, "in.bin", o, out); err != nil {
 		t.Errorf("a retry after the move: %v", err)
+	}
+}
+
+// The record is readable by whoever can read the file, whatever the umask, and writable by its owner alone: a
+// writable file does not make a writable verdict.
+func TestMoveVolumeRecordMode(t *testing.T) {
+	for _, c := range []struct{ file, record os.FileMode }{
+		{0o600, 0o600}, {0o640, 0o640}, {0o644, 0o644}, {0o660, 0o640}, {0o666, 0o644}, {0o604, 0o604}, {0o400, 0o600},
+	} {
+		t.Run(c.file.String(), func(t *testing.T) {
+			// A strict umask, which would cut the record's mode if it were not set exactly.
+			defer syscall.Umask(syscall.Umask(0o077))
+			e := newEnv(t, false)
+			ctx := t.Context()
+			loc := e.loc("vol")
+			file := filepath.Join(e.dir, "in.bin")
+			if err := os.WriteFile(file, []byte("payload"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(file, c.file); err != nil {
+				t.Fatal(err)
+			}
+			_, o, err := e.l.Open(ctx, loc, "in.bin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.l.Record(ctx, loc, "in.bin", o, Outcome{Result: "clean", ScanID: "s1"}); err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range map[string]os.FileMode{"clean/in.bin": c.file, "clean/in.bin.chitonscan.json": c.record} {
+				fi, err := os.Stat(filepath.Join(e.dir, name))
+				if err != nil {
+					t.Errorf("%s: %v", name, err)
+				} else if fi.Mode().Perm() != want {
+					t.Errorf("%s: mode %v, want %v", name, fi.Mode().Perm(), want)
+				}
+			}
+		})
 	}
 }
 

@@ -62,7 +62,7 @@ func (l *Locations) deliverVolume(ctx context.Context, src Source, loc config.Lo
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	return writeFile(ctx, root, name, h, func(w io.Writer) error {
+	return writeFile(ctx, root, name, fileMode, false, h, func(w io.Writer) error {
 		body, err := src(ctx)
 		if err != nil {
 			return unavailable(err)
@@ -76,8 +76,9 @@ func (l *Locations) deliverVolume(ctx context.Context, src Source, loc config.Lo
 }
 
 // writeFile puts what fill writes at name, never over a file. h is what it must hash and measure as; a zero Hashes is
-// no check.
-func writeFile(ctx context.Context, root *os.Root, name string, h Hashes, fill func(io.Writer) error) error {
+// no check. The file is made with mode, less the process's umask, or with exactly mode when exact is set.
+func writeFile(ctx context.Context, root *os.Root, name string, mode os.FileMode, exact bool, h Hashes,
+	fill func(io.Writer) error) error {
 	dir := path.Dir(name)
 	if dir != "." {
 		if err := root.MkdirAll(dir, dirMode); err != nil {
@@ -92,9 +93,16 @@ func writeFile(ctx context.Context, root *os.Root, name string, h Hashes, fill f
 	if err != nil {
 		return unavailable(err)
 	}
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return unavailable(err)
+	}
+	if exact {
+		if err := f.Chmod(mode); err != nil {
+			_ = f.Close()
+			_ = root.Remove(tmp)
+			return unavailable(err)
+		}
 	}
 	cleaned := false
 	cleanup := func() {
@@ -348,17 +356,27 @@ func (l *Locations) moveVolume(ctx context.Context, loc config.Location, p strin
 // beforeLink is called between the check of a file and its link; a test swaps the path there.
 var beforeLink = func() {}
 
-// writeSidecar writes <dest>.chitonscan.json as a delivery writes a file; the same one already there is done.
+// writeSidecar writes <dest>.chitonscan.json as a delivery writes a file; the same one already there is done. The
+// record is readable by whoever can read the file it describes, and writable by its owner alone: the file's read bits
+// for group and other are copied, its write bits never, so that a writable file does not make a writable verdict.
 func writeSidecar(ctx context.Context, root *os.Root, dest string, r Outcome) error {
 	b, err := json.Marshal(sidecar{Outcome: r.Result, Scan: r.ScanID, Signatures: r.Signatures, SHA256: r.SHA256})
 	if err != nil {
 		return fail(ReasonRecordFailed, err)
 	}
+	fi, err := root.Stat(dest)
+	if err != nil {
+		return unavailable(err)
+	}
 	sum := sha256.Sum256(b)
-	return writeFile(ctx, root, dest+".chitonscan.json",
+	return writeFile(ctx, root, dest+".chitonscan.json", recordMode(fi.Mode()), true,
 		Hashes{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(b))},
 		func(w io.Writer) error { _, err := io.Copy(w, bytes.NewReader(b)); return err })
 }
+
+// recordMode is the mode of a record: read and write for its owner, and read for group and other where the file it
+// describes can be read by them.
+func recordMode(file os.FileMode) os.FileMode { return 0o600 | file.Perm()&0o044 }
 
 // outcomeDir is the location's directory for the result.
 func outcomeDir(loc config.Location, result string) string {
