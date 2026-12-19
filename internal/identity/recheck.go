@@ -27,7 +27,16 @@ type Canceller interface {
 // whose submitter may no longer run them: disabled, an OIDC user with no grant, or, for a scan with a group, a level
 // there below submit. A submitter that no longer exists fails too, since it cannot be verified. A scan started with an
 // API key was authorised when it started and is not listed.
-func (s *Service) RecheckScans(ctx context.Context) error {
+func (s *Service) RecheckScans(ctx context.Context) error { return s.recheck(ctx, "") }
+
+// recheckUser is RecheckScans for one user's scans: RefreshGrants runs it when a refresh has narrowed the user's
+// access.
+func (s *Service) recheckUser(ctx context.Context, userID string) error {
+	return s.recheck(ctx, userID)
+}
+
+// recheck checks the running interactive scans, those of one user when userID is not empty.
+func (s *Service) recheck(ctx context.Context, userID string) error {
 	if s.scans == nil || s.cancel == nil {
 		return errors.New("identity: RecheckScans has no Scans or Canceller")
 	}
@@ -41,6 +50,9 @@ func (s *Service) RecheckScans(ctx context.Context) error {
 	}
 	var errs []error
 	for _, sc := range list {
+		if userID != "" && sc.UserID != userID {
+			continue
+		}
 		ok, err := s.mayRun(ctx, sc, submit)
 		if err != nil {
 			errs = append(errs, err)

@@ -911,3 +911,90 @@ func TestOIDCDex(t *testing.T) {
 		t.Errorf("the session after a refresh: %v", err)
 	}
 }
+
+// A refresh that narrows a user's access checks that user's running scans in the same pass, so a removal does not wait
+// for the recheck timer, which runs on its own: the test never calls RecheckScans.
+func TestRefreshGrantsRecheckScans(t *testing.T) {
+	e := newEnv(t)
+	idp := newFakeIDP(t)
+	group := e.group(t, uniq("team"))
+	e.mapClaim("team", group, "submit")
+	e.mapClaim("readers", group, "view")
+	idp.set(func(p *fakeIDP) { p.groups, p.groupsSet, p.rotate = []any{"team"}, true, true })
+	scans, cancel := &fakeScans{}, &fakeCancel{}
+	svc := e.oidcWeb(t, idp.srv.URL, "groups", "test-secret", scans, cancel)
+	_, id := e.signedIn(t, svc, idp)
+	// Another user who is not in the group, and so would fail a recheck: the pass checks only the user it refreshed.
+	stranger := e.user(t, uniq("stranger"))
+	scans.list = []RunningScan{{ID: "mine", UserID: id, GroupID: group}, {ID: "mine-no-group", UserID: id},
+		{ID: "strangers", UserID: stranger, GroupID: group}}
+	refresh := func() {
+		t.Helper()
+		e.advance(config.OIDCRefresh + time.Second)
+		if err := svc.RefreshGrants(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancelled := func() []string {
+		var got []string
+		for _, c := range cancel.got {
+			if c[1] != "permission_revoked" {
+				t.Errorf("%s was cancelled with %q", c[0], c[1])
+			}
+			got = append(got, c[0])
+		}
+		cancel.got = nil
+		return got
+	}
+
+	refresh()
+	if got := cancelled(); len(got) != 0 {
+		t.Errorf("a refresh that changed nothing cancelled %v", got)
+	}
+
+	idp.set(func(p *fakeIDP) { p.groups = []any{"readers"} })
+	refresh()
+	if got := cancelled(); !slices.Equal(got, []string{"mine"}) {
+		t.Errorf("after a permission lowered below submit: cancelled %v, want [mine]", got)
+	}
+
+	idp.set(func(p *fakeIDP) { p.groups = []any{"team"} })
+	refresh()
+	if got := cancelled(); len(got) != 0 {
+		t.Errorf("after the permission came back: cancelled %v", got)
+	}
+
+	idp.set(func(p *fakeIDP) { p.groups = []any{} })
+	refresh()
+	if got := cancelled(); !slices.Equal(got, []string{"mine"}) {
+		t.Errorf("after the group was removed: cancelled %v, want [mine] and not the stranger's", got)
+	}
+
+	// A scan that cannot be cancelled does not fail the refresh: the grant moves on, and the periodic recheck is the
+	// backstop.
+	idp.set(func(p *fakeIDP) { p.groups = []any{"team"} })
+	refresh()
+	cancelled()
+	cancel.err = errors.New("valkey is down")
+	idp.set(func(p *fakeIDP) { p.groups = []any{} })
+	refresh()
+	if len(cancel.got) != 1 {
+		t.Errorf("a failing cancel: %d attempts, want 1", len(cancel.got))
+	}
+	var due time.Time
+	e.one(t, fmt.Sprintf("SELECT due_at FROM oidc_grants WHERE user_id = '%s'", id), &due)
+	if !due.After(e.now()) {
+		t.Error("the grant was not scheduled again after a failed cancel")
+	}
+	cancel.err, cancel.got = nil, nil
+
+	// The provider's invalid_grant ends the grant and the memberships, and the scans with them.
+	idp.set(func(p *fakeIDP) { p.groups = []any{"team"} })
+	refresh()
+	cancelled()
+	idp.set(func(p *fakeIDP) { p.invalidGrant = true })
+	refresh()
+	if got := cancelled(); !slices.Equal(got, []string{"mine", "mine-no-group"}) {
+		t.Errorf("after invalid_grant: cancelled %v, want both of the user's scans", got)
+	}
+}
