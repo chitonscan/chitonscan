@@ -129,6 +129,26 @@ jobs:
       - name: Exit test
         run: go test -tags exit -timeout 30m -run ExitM4 -v -count=1 ./cmd/chitond
 
+  # M5's exit test: M4's project with S3 buckets, storage locations and a volume of its own. Its last check waits for the
+  # provider to show a user's removal, which takes up to two refresh intervals plus a margin, while the others run.
+  exit-m5:
+    name: exit test M5 (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Exit test
+        run: go test -tags exit -timeout 30m -run ExitM5 -v -count=1 ./cmd/chitond
+
   # The dashboard (internal/web/ui). Its checks and tests run on amd64 only, since the application runs in the browser and
   # the server's architecture changes nothing it does. The Go build with the real ui/dist runs on both.
   ui:

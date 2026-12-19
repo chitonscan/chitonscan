@@ -45,15 +45,20 @@ const (
 
 // stack is the compose project.
 type stack struct {
-	dir     string // EXIT_DIR
-	project string // the compose project, chitonscan-exit when empty
+	dir     string   // EXIT_DIR
+	project string   // the compose project, chitonscan-exit when empty
+	files   []string // compose files merged with the profile's, by path from this package
+	env     []string // more environment for compose
 }
 
 func (s stack) command(ctx context.Context, args ...string) *exec.Cmd {
-	all := append([]string{"compose", "-p", cmp.Or(s.project, "chitonscan-exit"), "-f", "../../deploy/compose/compose.yaml",
-		"--profile", "exit", "--profile", "exit-commands"}, args...)
+	all := []string{"compose", "-p", cmp.Or(s.project, "chitonscan-exit"), "-f", "../../deploy/compose/compose.yaml"}
+	for _, f := range s.files {
+		all = append(all, "-f", f)
+	}
+	all = append(append(all, "--profile", "exit", "--profile", "exit-commands"), args...)
 	cmd := exec.CommandContext(ctx, "docker", all...) //nolint:gosec // the test's own arguments
-	cmd.Env = append(os.Environ(), "EXIT_DIR="+s.dir)
+	cmd.Env = append(append(os.Environ(), "EXIT_DIR="+s.dir), s.env...)
 	return cmd
 }
 
