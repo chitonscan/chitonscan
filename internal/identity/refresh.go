@@ -56,7 +56,8 @@ func (s *Service) refreshOne(ctx context.Context, tried []string) (string, bool,
 	case err != nil:
 		return "", false, unavailable(err)
 	}
-	if err := s.refreshGrant(ctx, tx, userID, subject, enc); err != nil {
+	narrowed, err := s.refreshGrant(ctx, tx, userID, subject, enc)
+	if err != nil {
 		if errors.Is(err, ErrUnavailable) || errors.Is(err, context.Canceled) {
 			return "", false, err
 		}
@@ -66,59 +67,68 @@ func (s *Service) refreshOne(ctx context.Context, tried []string) (string, bool,
 	if err := tx.Commit(ctx); err != nil {
 		return "", false, unavailable(err)
 	}
+	if narrowed {
+		// The user's running scans are checked now, not at the next turn of RecheckScans, which runs on a timer of its own:
+		// a removal would otherwise take up to a refresh and a recheck interval to end them.
+		if err := s.recheckUser(ctx, userID); err != nil {
+			s.log.Warn("scan recheck after a refresh failed; the periodic recheck follows", "user", userID, "error", err)
+		}
+	}
 	return userID, true, nil
 }
 
 // refreshGrant does one grant in its transaction. An error other than ErrUnavailable means the provider could not be
-// asked, and the transaction is rolled back.
-func (s *Service) refreshGrant(ctx context.Context, tx pgx.Tx, userID, subject string, enc []byte) error {
+// asked, and the transaction is rolled back. narrowed is whether the user's access to groups was reduced: the grant
+// revoked, a membership removed, or a permission lowered.
+func (s *Service) refreshGrant(ctx context.Context, tx pgx.Tx, userID, subject string,
+	enc []byte) (narrowed bool, err error) {
 	now := s.now()
 	keep, err := s.needsGrant(ctx, tx, userID, now)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !keep {
 		_, err := tx.Exec(ctx, `DELETE FROM oidc_grants WHERE user_id = $1`, userID)
-		return unavailable(err)
+		return false, unavailable(err)
 	}
 	refresh, err := s.crypt.Decrypt(enc)
 	if err != nil {
-		return fmt.Errorf("identity: decrypting the refresh token: %w", err)
+		return false, fmt.Errorf("identity: decrypting the refresh token: %w", err)
 	}
 	prov, err := s.provider(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	cfg, err := s.oauthConfig(prov)
 	if err != nil {
-		return err
+		return false, err
 	}
 	tok, err := cfg.TokenSource(ctx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
 	if err != nil {
 		var re *oauth2.RetrieveError
 		if errors.As(err, &re) && re.ErrorCode == "invalid_grant" {
-			return s.revokeGrant(ctx, tx, userID)
+			return true, s.revokeGrant(ctx, tx, userID)
 		}
-		return fmt.Errorf("token refresh: %w", err)
+		return false, fmt.Errorf("token refresh: %w", err)
 	}
 	p, err := s.userinfo(ctx, prov, tok, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if p.Subject != subject {
-		return errors.New("userinfo: the subject is not the grant's user")
+		return false, errors.New("userinfo: the subject is not the grant's user")
 	}
-	if err := s.applyGroups(ctx, tx, userID, p.Groups, p.HasGroups); err != nil {
-		return err
+	if narrowed, err = s.applyGroups(ctx, tx, userID, p.Groups, p.HasGroups); err != nil {
+		return false, err
 	}
 	if tok.RefreshToken != "" && tok.RefreshToken != string(refresh) {
 		if enc, err = s.crypt.Encrypt([]byte(tok.RefreshToken)); err != nil {
-			return fmt.Errorf("identity: encrypting the refresh token: %w", err)
+			return false, fmt.Errorf("identity: encrypting the refresh token: %w", err)
 		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE oidc_grants SET refresh = $2, due_at = $3 WHERE user_id = $1`,
 		userID, enc, now.Add(config.OIDCRefresh))
-	return unavailable(err)
+	return narrowed, unavailable(err)
 }
 
 // needsGrant is whether anything still needs the user's grant: a live session, a personal token that is neither

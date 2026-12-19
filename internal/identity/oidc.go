@@ -385,7 +385,7 @@ func (s *Service) oidcUserOnce(ctx context.Context, p profile, enc []byte) (_ Se
 		return Session{}, unavailable(err)
 	}
 
-	if err := s.applyGroups(ctx, tx, id, p.Groups, p.HasGroups); err != nil {
+	if _, err := s.applyGroups(ctx, tx, id, p.Groups, p.HasGroups); err != nil {
 		return Session{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO oidc_grants (user_id, refresh, due_at) VALUES ($1, $2, $3)
@@ -407,15 +407,17 @@ func (s *Service) oidcUserOnce(ctx context.Context, p profile, enc []byte) (_ Se
 type held struct{ permission, source string }
 
 // applyGroups sets the user's memberships in the groups of the map from the groups the provider gave, as the system
-// design describes. Every change has its audit row, and one that changes nothing writes none.
-func (s *Service) applyGroups(ctx context.Context, tx pgx.Tx, userID string, groups []string, has bool) error {
+// design describes. Every change has its audit row, and one that changes nothing writes none. narrowed is whether the
+// user lost a membership or has a lower permission in one.
+func (s *Service) applyGroups(ctx context.Context, tx pgx.Tx, userID string, groups []string,
+	has bool) (narrowed bool, err error) {
 	mapping := s.cfg().GroupMap
 	if !has || len(mapping) == 0 {
-		return nil
+		return false, nil
 	}
 	ranks, err := readRanks(ctx, tx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var mapped []string
 	for _, m := range mapping {
@@ -423,7 +425,7 @@ func (s *Service) applyGroups(ctx context.Context, tx pgx.Tx, userID string, gro
 	}
 	live, err := idsOf(ctx, tx, `SELECT id FROM groups WHERE id = ANY($1) AND deleted_at IS NULL`, mapped)
 	if err != nil {
-		return err
+		return false, err
 	}
 	want := map[string]string{} // group id → permission, the highest rank where several claim values give a group
 	for _, m := range mapping {
@@ -439,27 +441,30 @@ func (s *Service) applyGroups(ctx context.Context, tx pgx.Tx, userID string, gro
 	rows, err := tx.Query(ctx, `SELECT group_id, permission, source FROM memberships
 		WHERE user_id = $1 AND group_id = ANY($2)`, userID, mapped)
 	if err != nil {
-		return unavailable(err)
+		return false, unavailable(err)
 	}
 	for rows.Next() {
 		var g string
 		var h held
 		if err := rows.Scan(&g, &h.permission, &h.source); err != nil {
 			rows.Close()
-			return unavailable(err)
+			return false, unavailable(err)
 		}
 		have[g] = h
 	}
 	if err := rows.Err(); err != nil {
-		return unavailable(err)
+		return false, unavailable(err)
 	}
 	now := s.now()
 	for _, g := range slices.Sorted(maps.Keys(want)) {
 		perm, cur := want[g], have[g]
+		if cur.source != "" && cur.permission != perm && ranks[perm] < ranks[cur.permission] {
+			narrowed = true
+		}
 		if cur.source == "oidc" && cur.permission == perm {
 			if _, err := tx.Exec(ctx, `UPDATE memberships SET synced_at = $3 WHERE user_id = $1 AND group_id = $2`,
 				userID, g, now); err != nil {
-				return unavailable(err)
+				return false, unavailable(err)
 			}
 			continue
 		}
@@ -467,7 +472,7 @@ func (s *Service) applyGroups(ctx context.Context, tx pgx.Tx, userID string, gro
 			VALUES ($1, $2, $3, 'oidc', $4) ON CONFLICT (user_id, group_id)
 			DO UPDATE SET permission = EXCLUDED.permission, source = 'oidc', synced_at = EXCLUDED.synced_at`,
 			userID, g, perm, now); err != nil {
-			return unavailable(err)
+			return false, unavailable(err)
 		}
 		detail := map[string]any{"group": g, "permission": perm}
 		if cur.source != "" {
@@ -475,7 +480,7 @@ func (s *Service) applyGroups(ctx context.Context, tx pgx.Tx, userID string, gro
 		}
 		if err := audit.Write(ctx, tx, audit.Entry{ActorName: "oidc", Action: audit.MembershipSet,
 			Target: "user:" + userID, Detail: detail}); err != nil {
-			return unavailable(err)
+			return false, unavailable(err)
 		}
 	}
 	for _, g := range slices.Sorted(maps.Keys(have)) {
@@ -484,14 +489,15 @@ func (s *Service) applyGroups(ctx context.Context, tx pgx.Tx, userID string, gro
 			continue // a local row in a mapped group is the administrator's, until the provider gives the group
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM memberships WHERE user_id = $1 AND group_id = $2`, userID, g); err != nil {
-			return unavailable(err)
+			return false, unavailable(err)
 		}
+		narrowed = true
 		if err := audit.Write(ctx, tx, audit.Entry{ActorName: "oidc", Action: audit.MembershipRemove,
 			Target: "user:" + userID, Detail: map[string]any{"group": g, "permission": cur.permission}}); err != nil {
-			return unavailable(err)
+			return false, unavailable(err)
 		}
 	}
-	return nil
+	return narrowed, nil
 }
 
 func readRanks(ctx context.Context, tx pgx.Tx) (map[string]int, error) {
