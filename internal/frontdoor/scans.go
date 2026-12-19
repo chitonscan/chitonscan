@@ -1,6 +1,7 @@
 package frontdoor
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -18,12 +19,17 @@ const stateCompleted = "completed"
 
 // scan reads the row of the scan the path names, and what identity needs to know of it.
 func (s *Server) scan(r *http.Request) (*records.Scan, identity.ScanRef, error) {
+	return s.read(r.Context(), r.PathValue("id"))
+}
+
+// read reads the row of the scan with this id, written with or without hyphens, and what identity needs to know of it.
+func (s *Server) read(ctx context.Context, scanID string) (*records.Scan, identity.ScanRef, error) {
 	var ref identity.ScanRef
-	id, err := uuid.Parse(r.PathValue("id"))
+	id, err := uuid.Parse(scanID)
 	if err != nil {
 		return nil, ref, problem.New(problem.NotFound)
 	}
-	row, err := s.Records.Get(r.Context(), id.String())
+	row, err := s.Records.Get(ctx, id.String())
 	switch {
 	case errors.Is(err, records.ErrNotFound):
 		return nil, ref, problem.New(problem.NotFound)
@@ -40,8 +46,8 @@ func (s *Server) scan(r *http.Request) (*records.Scan, identity.ScanRef, error) 
 }
 
 // visible refuses a scan the principal may not see as one that does not exist.
-func (s *Server) visible(r *http.Request, p identity.Principal, ref identity.ScanRef) error {
-	err := s.Auth.CanView(r.Context(), p, ref)
+func (s *Server) visible(ctx context.Context, p identity.Principal, ref identity.ScanRef) error {
+	err := s.Auth.CanView(ctx, p, ref)
 	switch {
 	case errors.Is(err, identity.ErrForbidden):
 		return problem.New(problem.NotFound)
@@ -51,40 +57,59 @@ func (s *Server) visible(r *http.Request, p identity.Principal, ref identity.Sca
 	return nil
 }
 
+// view reads the scan with this id, for a principal who may see it.
+func (s *Server) view(ctx context.Context, p identity.Principal, scanID string) (*records.Scan, error) {
+	row, ref, err := s.read(ctx, scanID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.visible(ctx, p, ref); err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
 // get answers GET /v1/scans/{id}.
 func (s *Server) get(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
-	row, ref, err := s.scan(r)
+	row, err := s.view(r.Context(), p, r.PathValue("id"))
 	if err != nil {
-		return err
-	}
-	if err := s.visible(r, p, ref); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, bodyOf(row))
 	return nil
 }
 
-// cancel answers POST /v1/scans/{id}/cancel: only the submitter may, and only before the outcome is decided.
-func (s *Server) cancel(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
-	row, ref, err := s.scan(r)
+// cancel cancels a scan: only its submitter may, and only before the outcome is decided. It returns the scan's row as
+// it was read.
+func (s *Server) cancel(ctx context.Context, p identity.Principal, scanID string) (*records.Scan, error) {
+	row, ref, err := s.read(ctx, scanID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !s.Auth.IsSubmitter(p, ref) {
-		if err := s.visible(r, p, ref); err != nil {
-			return err
+		if err := s.visible(ctx, p, ref); err != nil {
+			return nil, err
 		}
-		return problem.New(problem.PermissionInsufficient)
+		return nil, problem.New(problem.PermissionInsufficient)
 	}
 	if row.State == stateCompleted {
-		return problem.New(problem.AlreadyCompleted)
+		return nil, problem.New(problem.AlreadyCompleted)
 	}
-	err = s.Queue.Cancel(r.Context(), row.ID, queue.ReasonCancelled)
+	err = s.Queue.Cancel(ctx, row.ID, queue.ReasonCancelled)
 	switch {
 	case errors.Is(err, queue.ErrAlreadyDecided) || errors.Is(err, queue.ErrNotFound):
-		return problem.New(problem.AlreadyCompleted)
+		return nil, problem.New(problem.AlreadyCompleted)
 	case err != nil:
-		return problem.Down(problem.DepValkey, err) // the lost-scan check queues finish
+		return nil, problem.Down(problem.DepValkey, err) // the lost-scan check queues finish
+	}
+	return row, nil
+}
+
+// cancelScan answers POST /v1/scans/{id}/cancel.
+func (s *Server) cancelScan(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
+	row, err := s.cancel(r.Context(), p, r.PathValue("id"))
+	if err != nil {
+		return err
 	}
 	w.Header().Set("Location", "/v1/scans/"+row.ID)
 	writeJSON(w, http.StatusAccepted, bodyOf(row))
@@ -103,7 +128,7 @@ func (s *Server) password(w http.ResponseWriter, r *http.Request, p identity.Pri
 		return err
 	}
 	if p.Kind != identity.KindSession || !s.Auth.IsSubmitter(p, ref) {
-		if err := s.visible(r, p, ref); err != nil {
+		if err := s.visible(r.Context(), p, ref); err != nil {
 			return err
 		}
 		return problem.New(problem.PermissionInsufficient)

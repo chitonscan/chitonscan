@@ -13,6 +13,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/records"
 	"github.com/chitonscan/chitonscan/internal/storage"
 )
 
@@ -90,42 +91,48 @@ func (s *Server) reference(w http.ResponseWriter, r *http.Request, p identity.Pr
 	case req.ArchivePassword != nil && len(*req.ArchivePassword) > maxPassword:
 		return problem.With(problem.Schema, "archivePassword is at most 1024 bytes")
 	}
-	settings := s.Config().Settings
-	owner, err := s.Auth.CanSubmit(r.Context(), p, deref(req.Group))
-	if err := submitError(err); err != nil {
-		return err
-	}
-	if err := s.checkStorage(r.Context(), p, *req.Storage, *req.Path, storage.Reference); err != nil {
-		return err
-	}
-	// Once admitted, the scan is carried through whether or not the client stays.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
-	defer cancel()
-	u := upload{reference: true, storage: *req.Storage, target: *req.Path}
-	return s.admitAsync(ctx, w, p, owner, u, settings, deref(req.ArchivePassword), "", viaAPI)
+	row, err := s.admit(r.Context(), p, Submission{
+		Group: deref(req.Group), Reference: true, Storage: *req.Storage, Target: *req.Path,
+		Password: deref(req.ArchivePassword),
+	})
+	return s.accepted202(w, r, row, err)
 }
 
-// admitAsync is the rest of a webhook or a reference, which have no body to store: the reservation and the row, the
-// password, the move to active, and the queuing of its preparation, answered with 202. resume is the callback address,
-// or empty for a scan with none.
-func (s *Server) admitAsync(ctx context.Context, w http.ResponseWriter, p identity.Principal, owner identity.Owner,
-	u upload, settings config.Settings, password, resume, via string) error {
-	row, err := s.reserve(ctx, p, owner, u, settings)
+// accepted202 answers a request that has no body to store, for a scan that was admitted or an error that refused
+// it: 202 with the scan, and for a job id used before, with the scan that has it. It never waits for the result.
+func (s *Server) accepted202(w http.ResponseWriter, r *http.Request, row *records.Scan, err error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
+	defer cancel()
 	var duplicate *duplicateScan
-	if errors.As(err, &duplicate) {
+	switch {
+	case errors.As(err, &duplicate):
 		return s.repeated(ctx, w, duplicate.id)
-	}
-	if err != nil {
+	case err != nil:
 		return err
+	}
+	s.answer(ctx, w, row, false)
+	return nil
+}
+
+// admitAsync is the rest of a scan that has no body to store, a webhook's or a reference: the reservation and the row,
+// the password, the move to active, and the queuing of its preparation. Once admitted, the scan is carried through
+// whether or not the caller stays. Sub.Resume, or the callback address of the webhook, is where its callback goes.
+func (s *Server) admitAsync(ctx context.Context, p identity.Principal, owner identity.Owner, sub Submission,
+	settings config.Settings) (*records.Scan, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	row, err := s.reserve(ctx, p, owner, sub, settings)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.insert(ctx, row); err != nil {
 		s.giveUp(ctx, row.ID)
-		return err
+		return nil, err
 	}
-	if password != "" {
-		if err := s.Queue.StorePassword(ctx, row.ID, password); err != nil {
+	if sub.Password != "" {
+		if err := s.Queue.StorePassword(ctx, row.ID, sub.Password); err != nil {
 			s.giveUp(ctx, row.ID)
-			return problem.Down(problem.DepValkey, err)
+			return nil, problem.Down(problem.DepValkey, err)
 		}
 	}
 	err = s.Queue.SetPhase(ctx, row.ID, queue.PhaseChange{
@@ -136,24 +143,23 @@ func (s *Server) admitAsync(ctx context.Context, w http.ResponseWriter, p identi
 	case err == nil || decided:
 	case errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrPhase):
 		s.discard(ctx, row.ID) // released by the lost-scan check meanwhile
-		return problem.Down(problem.DepValkey, err)
+		return nil, problem.Down(problem.DepValkey, err)
 	default:
 		s.giveUp(ctx, row.ID)
-		return problem.Down(problem.DepValkey, err)
+		return nil, problem.Down(problem.DepValkey, err)
 	}
 
 	// The scan is active: it goes on whatever happens to its row or its queuing here.
-	if err := s.Records.SetResume(ctx, row.ID, resume); err != nil {
+	if err := s.Records.SetResume(ctx, row.ID, sub.Resume); err != nil {
 		s.Log.Warn("frontdoor: resume not written", "scan", row.ID, "error", err)
 	}
-	obs.ScansRequested.WithLabelValues(via).Inc()
+	obs.ScansRequested.WithLabelValues(row.Via).Inc()
 	kind := queue.KindPrepare
 	if decided {
 		kind = queue.KindFinish
 	}
 	s.enqueue(ctx, queue.Task{Kind: kind, ScanID: row.ID})
-	s.answer(ctx, w, row, false)
-	return nil
+	return row, nil
 }
 
 // submitError is the problem for an error of CanSubmit, nil for none.

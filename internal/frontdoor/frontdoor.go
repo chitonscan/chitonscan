@@ -49,6 +49,7 @@ type Queue interface {
 	StorePassword(ctx context.Context, scanID, password string) error
 	Subscribe(ctx context.Context, scanID string) (queue.Waiter, error)
 	Job(ctx context.Context, scanID string) (*queue.Job, error)
+	Progress(ctx context.Context, ids []string) (map[string]queue.Progress, error)
 }
 
 // Records is records.
@@ -90,6 +91,7 @@ type Deps struct {
 type Server struct {
 	Deps
 	uploads chan struct{} // a token for each upload being received
+	mux     *http.ServeMux
 	handler http.Handler
 
 	uploadTimeout, unreadTimeout, stopDelay, drainTimeout time.Duration
@@ -136,6 +138,7 @@ type handlerFunc func(w http.ResponseWriter, r *http.Request, p identity.Princip
 func (s *Server) routes() http.Handler {
 	protect := http.NewCrossOriginProtection()
 	mux := http.NewServeMux()
+	s.mux = mux
 	// Every request: the cross-site check for a session's, then authentication, then the route's own handler.
 	handle := func(pattern string, upload bool, h handlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +182,7 @@ func (s *Server) routes() http.Handler {
 	handle("POST /v1/webhook", false, s.webhook)
 	handle("GET /v1/scans/{id}", false, s.get)
 	handle("POST /v1/scans/{id}/password", false, s.password)
-	handle("POST /v1/scans/{id}/cancel", false, s.cancel)
+	handle("POST /v1/scans/{id}/cancel", false, s.cancelScan)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		problem.Write(w, problem.New(problem.NotFound), config.RetryAfter)
 	})
