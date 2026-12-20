@@ -318,8 +318,10 @@ func TestUploadsToTheirResult(t *testing.T) {
 			!slices.Equal(row.Findings[0].Location, []string{"bytes=40960-86015"})) {
 			t.Errorf("found across the boundary: %+v", row.Findings)
 		}
+		// The scan is decided by whichever part finds the test file first: the nested archive, scanned as a file, at
+		// "inner.zip", or its entry, at "inner.zip", "eicar.com". Either is the finding, and the design allows both.
 		if id == walkedInfected && !slices.ContainsFunc(row.Findings, func(f records.Finding) bool {
-			return slices.Equal(f.Location, []string{"inner.zip", "eicar.com"})
+			return f.Signature == "ChitonScan.Test.EICAR.UNOFFICIAL" && len(f.Location) > 0 && f.Location[0] == "inner.zip"
 		}) {
 			t.Errorf("found in the walk: %+v", row.Findings)
 		}
