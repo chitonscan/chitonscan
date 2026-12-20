@@ -86,7 +86,7 @@ func TestRAR(t *testing.T) {
 	}
 
 	// RAR4 is told to 7-Zip as such, and a password goes by standard input.
-	job.Password = obs.Secret("sec ret")
+	job.Passwords = []obs.Secret{"sec ret"}
 	if _, _, err := read(t, i, bytes.NewReader(rarOf(t, rar4Mark, s)), job); err != nil {
 		t.Error(err)
 	}

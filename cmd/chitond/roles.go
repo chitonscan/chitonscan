@@ -75,6 +75,7 @@ func ingressRole(s shared) (role, error) {
 		UploadsMax: s.dep.Ingress.UploadsMax,
 		Log:        s.log,
 	})
+	mountMetadefender(front, func() config.Settings { return s.config.Current().Settings })
 	return role{
 		parts: []part{func(ctx context.Context) error {
 			return front.Run(ctx, config.Listen, s.dep.TLS.CertFile, s.dep.TLS.KeyFile)
@@ -205,7 +206,7 @@ func workerRole(s shared, configDir string) (role, error) {
 		Queue: queue.NewClient(s.valkey).WithLogger(s.log), Store: st, Records: records.New(s.pool), Pipeline: pipe,
 		Fetcher: fetch.New(guard), Locations: locations, Notifier: notify.New(guard, callbacks),
 		Inspector: inspector, Cache: verdicts, Blocklists: lists, Engine: eng, Signatures: signatures,
-		Config: s.config.Current, Log: s.log,
+		Config: s.config.Current, Log: s.log, Render: renderCallback(settings),
 	})
 	// A stopping worker waits for its running tasks, which the pod's grace covers.
 	tasks := queue.NewServer(s.valkey, w.Handlers(), s.dep.Worker.Slots, config.CallbackConcurrency, config.TaskTimeout,

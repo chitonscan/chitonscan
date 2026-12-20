@@ -178,8 +178,8 @@ type PhaseChange struct {
 	// Set's non-zero fields are written with the move: stage and task; waitUntil when entering a wait; the new task
 	// when leaving it.
 	Set Job
-	// Password, when leaving a wait, is stored in pw:.
-	Password string
+	// Passwords, when leaving a wait, are stored in pw:.
+	Passwords []string
 }
 
 // SetPhase moves the phase: ErrPhase, ErrAlreadyDecided, ErrNotFound.
@@ -191,31 +191,53 @@ func (c *Client) SetPhase(ctx context.Context, scanID string, ch PhaseChange) er
 		return fmt.Errorf("queue: no move from %q to %q", ch.From, ch.To)
 	}
 	always := fields(&Job{SHA256: ch.SHA256, SHA1: ch.SHA1, MD5: ch.MD5, Size: ch.Size})
-	args := append([]any{ch.From, ch.To, ch.Password, len(always) / 2}, always...)
+	args := append([]any{ch.From, ch.To, encodePasswords(ch.Passwords), len(always) / 2}, always...)
 	args = append(args, fields(&ch.Set)...)
 	_, err := run(ctx, c.rdb, setPhaseScript, []string{jobKey(scanID), pwKey(scanID)}, args...)
 	return err
 }
 
-// StorePassword keeps the archive password given with a request until the scan completes.
-func (c *Client) StorePassword(ctx context.Context, scanID, password string) error {
-	if err := c.rdb.Set(ctx, pwKey(scanID), password, 0).Err(); err != nil {
-		return fmt.Errorf("queue: store password: %w", err)
+// StorePasswords keeps the archive passwords given with a request, in order, until the scan completes. They are
+// stored as
+// a JSON list.
+func (c *Client) StorePasswords(ctx context.Context, scanID string, passwords []string) error {
+	if err := c.rdb.Set(ctx, pwKey(scanID), encodePasswords(passwords), 0).Err(); err != nil {
+		return fmt.Errorf("queue: store passwords: %w", err)
 	}
 	return nil
 }
 
-// Password is the archive password kept for a scan, "" when none was given. It is an obs.Secret, so that it is never
-// logged.
-func (c *Client) Password(ctx context.Context, scanID string) (obs.Secret, error) {
-	p, err := c.rdb.Get(ctx, pwKey(scanID)).Result()
-	if errors.Is(err, redis.Nil) {
-		return "", nil
+// encodePasswords is the value of pw:, "" for no password.
+func encodePasswords(passwords []string) string {
+	if len(passwords) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(passwords)
+	if err != nil { // a list of strings always encodes
+		panic(err)
+	}
+	return string(b)
+}
+
+// Passwords are the archive passwords kept for a scan, in order; nil when none was given. They are obs.Secrets, so that
+// they are never logged. A value that is not a list is an error, which does not quote it.
+func (c *Client) Passwords(ctx context.Context, scanID string) ([]obs.Secret, error) {
+	v, err := c.rdb.Get(ctx, pwKey(scanID)).Result()
+	if errors.Is(err, redis.Nil) || err == nil && v == "" {
+		return nil, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("queue: password: %w", err)
+		return nil, fmt.Errorf("queue: passwords: %w", err)
 	}
-	return obs.Secret(p), nil
+	var list []string
+	if json.Unmarshal([]byte(v), &list) != nil {
+		return nil, fmt.Errorf("queue: passwords of %s are not a list", scanID)
+	}
+	out := make([]obs.Secret, len(list))
+	for i, p := range list {
+		out[i] = obs.Secret(p)
+	}
+	return out, nil
 }
 
 // Part is one part of a chunked or walked scan.

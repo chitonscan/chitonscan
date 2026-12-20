@@ -70,8 +70,8 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Prin
 		return err
 	}
 	sub := Submission{
-		Via: viaWebhook, Group: deref(req.Group), Password: deref(req.ArchivePassword), Resume: *req.CallbackURL,
-		Webhook: &Hook{JobID: deref(req.JobID), ExpiresAt: expires, Record: record},
+		Via: viaWebhook, Group: deref(req.Group), Passwords: passwordList(req.ArchivePassword), Resume: *req.CallbackURL,
+		Webhook: &Hook{JobID: deref(req.JobID), ExpiresAt: expires, Record: record, URL: artefact},
 	}
 	if req.Storage != nil {
 		sub.Reference, sub.Storage, sub.Target = true, *req.Storage, *req.Path
@@ -186,6 +186,14 @@ func (s *Server) checkWebhook(req *webhookRequest, settings config.Settings, now
 		return "", time.Time{}, problem.New(problem.BadExpiry)
 	}
 	return deref(artefact), expires, nil
+}
+
+// passwordList is the archive passwords a request's one archivePassword gives: none when it is absent or empty.
+func passwordList(p *string) []string {
+	if p == nil || *p == "" {
+		return nil
+	}
+	return []string{*p}
 }
 
 func deref(s *string) string {

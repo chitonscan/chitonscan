@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestReferenceAccepted(t *testing.T) {
 		*row.Target != "release/app-1.4.2.tar.gz" || row.Resume == nil || *row.Resume != "" || row.Via != "api" {
 		t.Errorf("row %+v", row)
 	}
-	if e.passwords[b.ScanID] != hookPassword || len(e.objects) != 0 {
+	if !slices.Equal(e.passwords[b.ScanID], []string{hookPassword}) || len(e.objects) != 0 {
 		t.Error("the password is kept, and nothing is stored")
 	}
 	if len(e.tasks) != 1 || e.tasks[0].Kind != queue.KindPrepare {

@@ -183,7 +183,7 @@ func TestRelease(t *testing.T) {
 	if err := c.Reserve(ctx, Reservation{ScanID: "s1", Owner: "o", JobID: "j", QueueLimit: 9, OwnerShare: 100}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.StorePassword(ctx, "s1", "pw"); err != nil {
+	if err := c.StorePasswords(ctx, "s1", []string{"pw"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Release(ctx, "s1"); err != nil {
@@ -282,12 +282,12 @@ func TestSetPhase(t *testing.T) {
 	if err != nil || mustJob(t, c, "s1").WaitUntil != 99 {
 		t.Errorf("entering the wait: %v", err)
 	}
-	err = c.SetPhase(ctx, "s1", PhaseChange{From: PhaseAwaitingPassword, To: PhaseActive, Password: "secret",
+	err = c.SetPhase(ctx, "s1", PhaseChange{From: PhaseAwaitingPassword, To: PhaseActive, Passwords: []string{"secret"},
 		Set: Job{Task: KindScanResume}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rdb.Get(ctx, pwKey("s1")).Val() != "secret" || mustJob(t, c, "s1").Task != KindScanResume {
+	if rdb.Get(ctx, pwKey("s1")).Val() != `["secret"]` || mustJob(t, c, "s1").Task != KindScanResume {
 		t.Error("leaving the wait stores pw: and the new task")
 	}
 
@@ -301,10 +301,11 @@ func TestSetPhase(t *testing.T) {
 		j.Format != "zip" || j.Deadline != 42 {
 		t.Errorf("no move: %+v", j)
 	}
-	pw, err := c.Password(ctx, "s1")
-	if err != nil || string(pw) != "secret" {
-		t.Errorf("password: %v", err)
+	pws, err := c.Passwords(ctx, "s1")
+	if err != nil || len(pws) != 1 || string(pws[0]) != "secret" {
+		t.Errorf("passwords: %v", err)
 	}
+	pw := pws[0]
 	// However it is logged, the password is not in the line.
 	var line bytes.Buffer
 	l := slog.New(slog.NewJSONHandler(&line, nil))
@@ -314,7 +315,7 @@ func TestSetPhase(t *testing.T) {
 	if strings.Contains(line.String(), "secret") {
 		t.Errorf("the password is in a log line: %s", line.String())
 	}
-	if pw, err := c.Password(ctx, "none"); err != nil || pw != "" {
+	if pw, err := c.Passwords(ctx, "none"); err != nil || pw != nil {
 		t.Errorf("no password: %q, %v", pw, err)
 	}
 	reserve(t, c, "s2", "o")
@@ -489,7 +490,7 @@ func TestComplete(t *testing.T) {
 	}
 	reserve(t, c, "s1", "o")
 	activate(t, c, "s1")
-	if err := c.StorePassword(ctx, "s1", "pw"); err != nil {
+	if err := c.StorePasswords(ctx, "s1", []string{"pw"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.PartDone(ctx, "s1", "whole", PartResult{}, true); err != nil {
@@ -1408,5 +1409,45 @@ func TestQueueMetricsOfAGoneQueue(t *testing.T) {
 	}
 	if v := testutil.ToFloat64(obs.QueueOldestAge.WithLabelValues("callback")); v != 0 {
 		t.Errorf("queue_oldest_age_seconds{callback} = %v with no such queue", v)
+	}
+}
+
+// The passwords of a scan are kept as a list, in the order they were given; a value that is no list is an error that
+// does not quote it.
+func TestPasswordsAreAnOrderedList(t *testing.T) {
+	rdb := testValkey(t)
+	c := NewClient(rdb)
+	ctx := t.Context()
+	if err := c.StorePasswords(ctx, "s1", []string{"b", "a", "c d"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := rdb.Get(ctx, pwKey("s1")).Val(); got != `["b","a","c d"]` {
+		t.Errorf("stored %q", got)
+	}
+	got, err := c.Passwords(ctx, "s1")
+	if err != nil || len(got) != 3 || got[0] != "b" || got[1] != "a" || got[2] != "c d" {
+		t.Errorf("read back %q, %v", got, err)
+	}
+	if err := rdb.Set(ctx, pwKey("old"), "plain", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.Passwords(ctx, "old"); err == nil || got != nil || strings.Contains(err.Error(), "plain") {
+		t.Errorf("a value that is no list: %q, %v", got, err)
+	}
+	if got, err := c.Passwords(ctx, "none"); err != nil || got != nil {
+		t.Errorf("no password: %q, %v", got, err)
+	}
+	// Leaving a wait stores them as a list too.
+	reserve(t, c, "s2", "o")
+	activate(t, c, "s2")
+	for _, to := range []string{PhaseAwaitingPassword} {
+		if err := c.SetPhase(ctx, "s2", PhaseChange{From: PhaseActive, To: to, Set: Job{WaitUntil: 9}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = c.SetPhase(ctx, "s2", PhaseChange{From: PhaseAwaitingPassword, To: PhaseActive, Passwords: []string{"x", "y"},
+		Set: Job{Task: KindScanResume}})
+	if got, err2 := c.Passwords(ctx, "s2"); err != nil || err2 != nil || len(got) != 2 || got[1] != "y" {
+		t.Errorf("after a wait: %q, %v, %v", got, err, err2)
 	}
 }

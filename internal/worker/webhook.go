@@ -20,8 +20,9 @@ import (
 
 // viaWebhook is how a webhook scan was requested.
 const (
-	viaWebhook = "webhook"
-	viaUI      = "ui"
+	viaWebhook      = "webhook"
+	viaUI           = "ui"
+	viaMetadefender = "metadefender"
 )
 
 // The states of a callback in the scan's row.
@@ -113,6 +114,31 @@ type callbackFinding struct {
 	Location  []string `json:"location"`
 }
 
+// wantsCallback is whether the scan has a callback to make: a webhook scan always has; a scan asked for in the
+// MetaDefender dialect has one when the request gave a callback address, which is the row's resume.
+func (w *Worker) wantsCallback(ctx context.Context, job *queue.Job) (bool, error) {
+	switch job.Via {
+	case viaWebhook:
+		return true, nil
+	case viaMetadefender:
+		row, err := w.Records.Get(ctx, job.ID)
+		if err != nil {
+			return false, w.fromDB(ctx, err)
+		}
+		return row.Resume != nil && *row.Resume != "", nil
+	}
+	return false, nil
+}
+
+// queueCallbackOf queues the callback of a scan that finish has completed: to the job record's address for a webhook,
+// and to the row's for a scan of the MetaDefender dialect.
+func (w *Worker) queueCallbackOf(ctx context.Context, job *queue.Job) error {
+	if job.Via == viaMetadefender {
+		return w.queueCallback(ctx, job.ID, "", false)
+	}
+	return w.queueWebhookCallback(ctx, job)
+}
+
 // queueWebhookCallback queues the callback of a webhook scan that finish has completed, to the job record's address.
 func (w *Worker) queueWebhookCallback(ctx context.Context, job *queue.Job) error {
 	hook, err := job.Webhook()
@@ -158,9 +184,9 @@ func (w *Worker) queueCallback(ctx context.Context, scanID, address string, agai
 			Signature: f.Signature, Kind: f.Kind, Severity: f.Severity, Location: append([]string{}, f.Location...),
 		})
 	}
-	b, err := json.Marshal(body)
+	b, err := w.callbackBytes(row, body)
 	if err != nil {
-		return fmt.Errorf("worker: the callback body: %w", err)
+		return err
 	}
 	payload, err := json.Marshal(notify.Payload{URL: address, TokenID: tokenID, Body: b})
 	if err != nil {
@@ -171,6 +197,26 @@ func (w *Worker) queueCallback(ctx context.Context, scanID, address string, agai
 		return w.fromQueue(ctx, w.Queue.Requeue(ctx, task))
 	}
 	return w.enqueue(ctx, task)
+}
+
+// callbackBytes is the body of the callback of a scan: the native body, or, for a scan that was asked for in the
+// MetaDefender dialect, the rendering of its row that Deps.Render gives.
+func (w *Worker) callbackBytes(row *records.Scan, native callbackBody) ([]byte, error) {
+	if row.Via == viaMetadefender {
+		if w.Render == nil {
+			return nil, fmt.Errorf("worker: scan %s was asked for in a dialect that is not served", row.ID)
+		}
+		b, err := w.Render(row)
+		if err != nil {
+			return nil, fmt.Errorf("worker: the callback body: %w", err)
+		}
+		return b, nil
+	}
+	b, err := json.Marshal(native)
+	if err != nil {
+		return nil, fmt.Errorf("worker: the callback body: %w", err)
+	}
+	return b, nil
 }
 
 // Callback makes one attempt at a scan's callback, and settles it in the scan's row once it is delivered, refused or

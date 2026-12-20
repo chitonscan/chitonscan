@@ -58,8 +58,9 @@ func isDisk(kind string) bool {
 }
 
 // containerJob asks for what l still allows.
-func (p *Pipeline) containerJob(ctx context.Context, format string, l *limits, password obs.Secret) inspect.Container {
-	job := inspect.Container{Format: format, Password: password, Limits: inspect.Limits{
+func (p *Pipeline) containerJob(ctx context.Context, format string, l *limits,
+	passwords []obs.Secret) inspect.Container {
+	job := inspect.Container{Format: format, Passwords: passwords, Limits: inspect.Limits{
 		Entries: int(max(int64(l.entries)-l.counted, 0)), Size: l.size - l.expanded, Memory: l.memory - l.held,
 	}}
 	if format == inspect.FormatRAR {
@@ -75,14 +76,14 @@ var errNotRAR = errors.New("pipeline: no mark is a RAR")
 // containerFault is what an error of the inspector's reader means: a fault of the container, or a limit, is judged as
 // the worker's own would be. Anything else is the inspector's failure, and is kept in s, so that nothing takes it for a
 // fault of the archive.
-func containerFault(err error, password obs.Secret, s *source) error {
+func containerFault(err error, passwords []obs.Secret, s *source) error {
 	var fault *inspect.ContainerError
 	if !errors.As(err, &fault) {
 		return s.keep(err)
 	}
 	switch fault.Kind {
 	case inspect.ErrorPassword:
-		if password == "" {
+		if len(passwords) == 0 {
 			return &rejection{reason: ReasonEncryptedNoPassword}
 		}
 		return &rejection{reason: ReasonEncryptedWrongPassword}
@@ -104,26 +105,26 @@ func containerFault(err error, password obs.Secret, s *source) error {
 type reading struct {
 	entries inspect.Entries
 	s       *source
-	pass    obs.Secret
+	pass    []obs.Secret
 	share   stream
 	body    io.Closer
 }
 
 // openContainer starts reading the container of format held in r.
 func (p *Pipeline) openContainer(ctx context.Context, format string, r Reader, l *limits,
-	password obs.Secret) (*reading, error) {
+	passwords []obs.Secret) (*reading, error) {
 	body, err := r.Open(ctx)
 	if err != nil {
 		return nil, err
 	}
-	o := &reading{s: &source{r: body}, pass: password, share: stream{l: l}, body: body}
-	o.entries, err = p.inspector.OpenContainer(ctx, o.s, p.containerJob(ctx, format, l, password))
+	o := &reading{s: &source{r: body}, pass: passwords, share: stream{l: l}, body: body}
+	o.entries, err = p.inspector.OpenContainer(ctx, o.s, p.containerJob(ctx, format, l, passwords))
 	if err == nil {
 		if err = o.share.need(o.entries.Dictionary()); err == nil {
 			return o, nil
 		}
 	} else {
-		err = containerFault(err, password, o.s)
+		err = containerFault(err, passwords, o.s)
 	}
 	o.close()
 	return nil, err
@@ -181,15 +182,15 @@ func discViews(ctx context.Context, kind string, r Reader) ([]string, error) {
 
 // containerMembers is members for the formats the inspector reads. With gaps, the bytes before and after a 7-Zip or
 // XAR archive are given too.
-func (p *Pipeline) containerMembers(ctx context.Context, kind string, r Reader, l *limits, password obs.Secret,
+func (p *Pipeline) containerMembers(ctx context.Context, kind string, r Reader, l *limits, passwords []obs.Secret,
 	gaps bool, fn func(member) error) error {
-	_, err := p.viewsMembers(ctx, kind, r, l, password, gaps, fn)
+	_, err := p.viewsMembers(ctx, kind, r, l, passwords, gaps, fn)
 	return err
 }
 
 // viewsMembers is containerMembers, and gives how far into r the container reaches, as the least that a view of it
 // says; 0 when none says.
-func (p *Pipeline) viewsMembers(ctx context.Context, kind string, r Reader, l *limits, password obs.Secret,
+func (p *Pipeline) viewsMembers(ctx context.Context, kind string, r Reader, l *limits, passwords []obs.Secret,
 	gaps bool, fn func(member) error) (int64, error) {
 	views, err := discViews(ctx, kind, r)
 	if err != nil {
@@ -197,7 +198,7 @@ func (p *Pipeline) viewsMembers(ctx context.Context, kind string, r Reader, l *l
 	}
 	var extent int64 // of the disc: the least that a view says, as far as any says
 	for _, format := range views {
-		layout, err := p.viewMembers(ctx, format, r, l, password, gaps, fn)
+		layout, err := p.viewMembers(ctx, format, r, l, passwords, gaps, fn)
 		if err != nil {
 			return 0, err
 		}
@@ -209,10 +210,10 @@ func (p *Pipeline) viewsMembers(ctx context.Context, kind string, r Reader, l *l
 }
 
 // viewMembers is containerMembers for one format.
-func (p *Pipeline) viewMembers(ctx context.Context, format string, r Reader, l *limits, password obs.Secret,
+func (p *Pipeline) viewMembers(ctx context.Context, format string, r Reader, l *limits, passwords []obs.Secret,
 	gaps bool, fn func(member) error) (inspect.Layout, error) {
 	var none inspect.Layout
-	o, err := p.openContainer(ctx, format, r, l, password)
+	o, err := p.openContainer(ctx, format, r, l, passwords)
 	if err != nil {
 		return none, err
 	}
@@ -236,7 +237,7 @@ func (p *Pipeline) viewMembers(ctx context.Context, format string, r Reader, l *
 			}
 			continue
 		}
-		m := member{name: e.Name, size: e.Size, encrypted: e.Encrypted && password == ""}
+		m := member{name: e.Name, size: e.Size, encrypted: e.Encrypted && len(passwords) == 0}
 		if !e.Dir && e.Size != 0 {
 			m.r = body
 		}
@@ -270,10 +271,10 @@ func tarOrOne(ctx context.Context, out io.Reader, s *source, fn func(member) err
 
 // needsReader reports that the ZIP has an entry only the inspector's reader can give: one of a method the worker does
 // not implement, or an encrypted one that there is a password for.
-func (z *zipArchive) needsReader(password obs.Secret) bool {
+func (z *zipArchive) needsReader(passwords []obs.Secret) bool {
 	return slices.ContainsFunc(z.z.File, func(f *zip.File) bool {
 		if f.Flags&1 != 0 {
-			return password != ""
+			return len(passwords) > 0
 		}
 		return !readable(f.Method)
 	})

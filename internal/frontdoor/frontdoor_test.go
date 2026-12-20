@@ -362,7 +362,7 @@ func TestSubmitMultipart(t *testing.T) {
 	}
 	got := a.scan(t)
 	row := e.rows[got.ScanID]
-	if *got.Name != "a.zip" || *row.FileName != "a.zip" || e.passwords[got.ScanID] != "s3cret" ||
+	if *got.Name != "a.zip" || *row.FileName != "a.zip" || !slices.Equal(e.passwords[got.ScanID], []string{"s3cret"}) ||
 		*row.GroupID != "g-team" || row.UserID != nil || e.jobs[got.ScanID].Owner != "g-team" {
 		t.Errorf("answer %s row %+v", a.body, row)
 	}
@@ -480,7 +480,7 @@ func TestRefusalsLeaveNothing(t *testing.T) {
 		{"valkey at reserve", stream("alice", "", small), map[string]error{"Reserve": down}, 503, problem.DependencyUnavailable},
 		{"database at insert", stream("alice", "", small), map[string]error{"Insert": down}, 503, problem.DependencyUnavailable},
 		{"database at a multipart insert", multipartOf("alice", "", part{name: "file", file: "f", value: "x"}), map[string]error{"Insert": down}, 503, problem.DependencyUnavailable},
-		{"valkey at the password", multipartOf("alice", "", part{name: "archivePassword", value: "p"}, part{name: "file", file: "f", value: "x"}), map[string]error{"StorePassword": down}, 503, problem.DependencyUnavailable},
+		{"valkey at the password", multipartOf("alice", "", part{name: "archivePassword", value: "p"}, part{name: "file", file: "f", value: "x"}), map[string]error{"StorePasswords": down}, 503, problem.DependencyUnavailable},
 		{"s3", stream("alice", "", small), map[string]error{"Put": down}, 503, problem.DependencyUnavailable},
 		{"valkey at activation", stream("alice", "", small), map[string]error{"SetPhase": down}, 503, problem.DependencyUnavailable},
 		{"released meanwhile", stream("alice", "", small), map[string]error{"SetPhase": queue.ErrNotFound}, 408, problem.UploadTimeout},
@@ -582,6 +582,24 @@ func TestCancelledWhileArriving(t *testing.T) {
 	for _, row := range e.rows {
 		if row.Resume == nil || row.FileName == nil || *row.FileName != "f" {
 			t.Errorf("row %+v", row)
+		}
+	}
+
+	// The same by Submit, which has a callback to keep: it is kept, for the callback is still due.
+	e = newEnv(t)
+	e.onPut = cancel
+	if _, err := e.s.Submit(t.Context(), e.principals["alice"],
+		Submission{Body: strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f\"\r\n\r\nx\r\n" +
+			"--b\r\nContent-Disposition: form-data; name=\"extra\"\r\n\r\ny\r\n--b--\r\n"), Boundary: "b",
+			Resume: "https://a.example/cb"}); err == nil {
+		t.Fatal("a body with a part after the file was accepted")
+	}
+	if len(e.rows) != 1 {
+		t.Fatalf("rows %d", len(e.rows))
+	}
+	for _, row := range e.rows {
+		if row.Resume == nil || *row.Resume != "https://a.example/cb" {
+			t.Errorf("resume of a scan decided while arriving: %v", row.Resume)
 		}
 	}
 }
@@ -693,7 +711,7 @@ func TestPassword(t *testing.T) {
 	if a.status != 202 || a.header.Get("Location") != "/v1/scans/"+id {
 		t.Fatalf("%d %v %s", a.status, a.header, a.body)
 	}
-	if j := e.jobs[id]; j.Phase != queue.PhaseActive || j.Task != queue.KindScanResume || e.passwords[id] != "sec ret" {
+	if j := e.jobs[id]; j.Phase != queue.PhaseActive || j.Task != queue.KindScanResume || !slices.Equal(e.passwords[id], []string{"sec ret"}) {
 		t.Errorf("job %+v, password %q", j, e.passwords[id])
 	}
 	if len(e.tasks) != 1 || e.tasks[0].Kind != queue.KindScanResume || e.tasks[0].ScanID != id {

@@ -55,42 +55,51 @@ func (i idle) busy() { i.timer.Stop() }
 
 // job is one request for a container's contents.
 type job struct {
-	s        *Supervisor
-	ctx      context.Context
-	dir      string
-	format   string
-	password string
-	limits   Limits
-	idle     idle
-	file     string // the file to read, when it is not the body of the request
+	s      *Supervisor
+	ctx    context.Context
+	dir    string
+	format string
+	// passwords are those the request gives, in the order they are tried; password is the one in use.
+	passwords []string
+	password  string
+	limits    Limits
+	idle      idle
+	file      string // the file to read, when it is not the body of the request
 }
 
 // containerRequest reads what a request asks.
-func containerRequest(r *http.Request) (format, password string, limits Limits, err error) {
+func containerRequest(r *http.Request) (format string, passwords []string, limits Limits, err error) {
 	q := r.URL.Query()
 	format = q.Get("format")
 	if !slices.Contains(formats, format) {
-		return "", "", Limits{}, fmt.Errorf("inspect: a format of %q", format)
+		return "", nil, Limits{}, fmt.Errorf("inspect: a format of %q", format)
 	}
-	password, limits, err = limitsRequest(r)
-	return format, password, limits, err
+	passwords, limits, err = limitsRequest(r)
+	return format, passwords, limits, err
 }
 
-// limitsRequest reads the limits and the password of a request.
-func limitsRequest(r *http.Request) (password string, limits Limits, err error) {
+// limitsRequest reads the limits and the passwords of a request, which carries one header for each, in order.
+func limitsRequest(r *http.Request) (passwords []string, limits Limits, err error) {
 	q := r.URL.Query()
 	entries, err1 := strconv.Atoi(q.Get("entries"))
 	size, err2 := strconv.ParseInt(q.Get("size"), 10, 64)
 	memory, err3 := strconv.ParseInt(q.Get("memory"), 10, 64)
 	if errors.Join(err1, err2, err3) != nil || entries < 0 || size < 0 || memory < 0 ||
 		memory > math.MaxInt64-sevenZipHeadroom {
-		return "", Limits{}, errors.New("inspect: a container needs its limits")
+		return nil, Limits{}, errors.New("inspect: a container needs its limits")
 	}
-	b, err := base64.StdEncoding.DecodeString(r.Header.Get(passwordHeader))
-	if err != nil {
-		return "", Limits{}, errors.New("inspect: a password that is not base64")
+	values := r.Header.Values(passwordHeader)
+	if len(values) > MaxPasswords {
+		return nil, Limits{}, fmt.Errorf("inspect: more than %d passwords", MaxPasswords)
 	}
-	return string(b), Limits{Entries: entries, Size: size, Memory: memory}, nil
+	for _, v := range values {
+		b, err := base64.StdEncoding.DecodeString(v)
+		if err != nil || len(b) == 0 {
+			return nil, Limits{}, errors.New("inspect: a password that is empty or not base64")
+		}
+		passwords = append(passwords, string(b))
+	}
+	return passwords, Limits{Entries: entries, Size: size, Memory: memory}, nil
 }
 
 // container answers /container.
@@ -100,7 +109,7 @@ func (s *Supervisor) container(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, err)
 		return
 	}
-	format, password, limits, err := containerRequest(r)
+	format, passwords, limits, err := containerRequest(r)
 	if err != nil {
 		s.fail(w, r, http.StatusBadRequest, err)
 		return
@@ -120,13 +129,13 @@ func (s *Supervisor) container(w http.ResponseWriter, r *http.Request) {
 	defer cancel(nil)
 	timer := time.AfterFunc(timeout, func() { cancel(errStalled) })
 	defer timer.Stop()
-	j := &job{s: s, ctx: ctx, dir: dir, format: format, password: password, limits: limits,
+	j := &job{s: s, ctx: ctx, dir: dir, format: format, passwords: passwords, limits: limits,
 		idle: idle{timer, timeout}}
 
 	err = j.store(progress{r.Body, http.NewResponseController(w).SetReadDeadline, timer, timeout})
 	var listing Listing
 	if err == nil {
-		listing, err = j.list()
+		err = j.eachPassword(func() (err error) { listing, err = j.list(); return err })
 	}
 	if cause := context.Cause(ctx); cause != nil {
 		err = cause
@@ -195,7 +204,10 @@ func (r *running) close() {
 
 // start runs 7-Zip on the container: single-threaded, so that what it maps does not grow with the machine's cores, with
 // its address space limited, and with the password, or an empty line, on its standard input.
-func (j *job) start(command ...string) (*running, error) {
+func (j *job) start(command ...string) (*running, error) { return j.startOn(command, nil) }
+
+// startOn is start for the named entries only, which are matched as written, with no wildcards.
+func (j *job) startOn(command, names []string) (*running, error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -216,7 +228,11 @@ func (j *job) start(command ...string) (*running, error) {
 	args := []string{"-as=" + strconv.FormatInt(j.limits.Memory+sevenZipHeadroom, 10), j.s.cfg.SevenZip}
 	args = append(args, command...)
 	// -sns: without it an NTFS listing omits the alternate data streams that extracting writes.
-	args = append(args, "-mmt1", "-bd", "-sns", "-t"+j.format, "--", j.artefact())
+	args = append(args, "-mmt1", "-bd", "-sns", "-t"+j.format)
+	if len(names) > 0 {
+		args = append(args, "-spd")
+	}
+	args = append(append(args, "--", j.artefact()), names...)
 	p, err := start(j.s.cfg.Exec, j.dir, inR, outW, args[0], args[1:]...)
 	if err != nil {
 		_ = outR.Close()
@@ -248,14 +264,23 @@ func (j *job) list() (Listing, error) {
 
 // wait waits for 7-Zip to end and gives what its ending means; said is what it wrote of errors on standard output.
 func (p *running) wait(ctx context.Context, said []string) error {
+	code, err := p.status(ctx)
+	if err != nil {
+		return err
+	}
+	return judge(code, append(said, strings.Split(p.stderr.String(), "\n")...), p.failure)
+}
+
+// status waits for 7-Zip to end and gives its exit status.
+func (p *running) status(ctx context.Context) (int, error) {
 	p.j.idle.wait()
 	select {
 	case <-p.exited:
 	case <-ctx.Done():
-		return context.Cause(ctx)
+		return 0, context.Cause(ctx)
 	}
 	if ctx.Err() != nil {
-		return context.Cause(ctx)
+		return 0, context.Cause(ctx)
 	}
 	code := 0
 	var exit *exec.ExitError
@@ -263,9 +288,9 @@ func (p *running) wait(ctx context.Context, said []string) error {
 	case errors.As(p.err, &exit):
 		code = exit.ExitCode() // -1 for a signal
 	case p.err != nil:
-		return fmt.Errorf("inspect: 7-zip: %w", p.failure())
+		return 0, fmt.Errorf("inspect: 7-zip: %w", p.failure())
 	}
-	return judge(code, append(said, strings.Split(p.stderr.String(), "\n")...), p.failure)
+	return code, nil
 }
 
 // The statuses 7-Zip ends with.
@@ -495,7 +520,8 @@ func (j *job) extract(w http.ResponseWriter, l Listing) error {
 	return json.NewEncoder(w).Encode(t)
 }
 
-// entries runs the extraction and calls send for each piece of each entry.
+// entries runs the extraction and calls send for each piece of each entry. It reads the archive in the runs that plan
+// divides it into: one, unless the entries need several passwords.
 func (j *job) entries(l Listing, send func(*tar.Header, []byte) error) error {
 	// A size that is not known can be divided from no other: the entry must be the only one with content.
 	unsized, files := false, 0
@@ -508,17 +534,42 @@ func (j *job) entries(l Listing, send func(*tar.Header, []byte) error) error {
 	if unsized && files > 1 {
 		return &ContainerError{ErrorCorrupt, "entries whose sizes are not given"}
 	}
+	groups, err := j.plan(l)
+	if err != nil {
+		return err
+	}
+	for _, g := range groups {
+		if g.unopened {
+			// Nothing is sent of the entry, nor of those after it: the walk is over there.
+			return &ContainerError{ErrorPassword, "no password opens an entry"}
+		}
+		if err := j.run(l.Entries[g.from:g.to], g, send); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// run has 7-Zip write the content of the entries of one group, divides it by their listed sizes, and sends it on.
+func (j *job) run(entries []Entry, g group, send func(*tar.Header, []byte) error) error {
+	files := 0
+	for _, e := range entries {
+		if !e.Dir && e.Size != 0 {
+			files++
+		}
+	}
 	var p *running
 	if files > 0 {
 		var err error
-		if p, err = j.start("x", "-so"); err != nil {
+		j.password = g.password
+		if p, err = j.startOn([]string{"x", "-so"}, g.names); err != nil {
 			return err
 		}
 		defer p.close()
 	}
 	buf := make([]byte, pieceSize)
 	short := false
-	for _, e := range l.Entries {
+	for _, e := range entries {
 		record, err := json.Marshal(e)
 		if err != nil {
 			return err

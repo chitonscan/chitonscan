@@ -190,7 +190,7 @@ func TestPrepareAppendedRARNeedsAPassword(t *testing.T) {
 		s := config.Defaults()
 		p := New(&fakeInspector{d: inspect.Detection{Type: "pe", RAROffsets: []int64{102}}}, &fakeEngine{}, &fakeHashes{}, nil, 1,
 			func() config.Settings { return s }).WithRAR(rarCommand)
-		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}, Interactive: c.interactive, Password: c.password})
+		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}, Interactive: c.interactive, Passwords: secrets(c.password)})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

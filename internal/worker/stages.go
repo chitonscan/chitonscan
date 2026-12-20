@@ -48,7 +48,8 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 		if done, err := w.openReference(ctx, job); done || err != nil {
 			return err
 		}
-	case job.SHA256 == "" && job.Via == viaWebhook:
+	case job.SHA256 == "" && job.WebhookJSON != "":
+		// An artefact to fetch: a webhook's, or the address a MetaDefender request gave.
 		if done, err := w.fetch(ctx, job); done || err != nil {
 			return err
 		}
@@ -355,7 +356,11 @@ func setArtefact(c *records.Completion, job *queue.Job) {
 func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Completion) error {
 	task, placement := w.plan(job, c)
 	c.Placement = placement
-	if job.Via == viaWebhook {
+	callback, err := w.wantsCallback(ctx, job)
+	if err != nil {
+		return err
+	}
+	if callback {
 		// A repeated finish leaves the row as it was, callback_until included.
 		c.CallbackPending = true
 		until := w.now().Add(time.Duration(w.Config().Settings.CallbackRetryFor))
@@ -382,8 +387,8 @@ func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Complet
 		}
 		return w.fromQueue(ctx, w.Queue.Complete(ctx, job.ID))
 	}
-	if job.Via == viaWebhook {
-		if err := w.queueWebhookCallback(ctx, job); err != nil {
+	if callback {
+		if err := w.queueCallbackOf(ctx, job); err != nil {
 			return err
 		}
 	}

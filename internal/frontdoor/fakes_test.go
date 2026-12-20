@@ -28,7 +28,7 @@ type fake struct {
 	fail       map[string]error              // by method name
 
 	jobs      map[string]*queue.Job
-	passwords map[string]string
+	passwords map[string][]string
 	tasks     []queue.Task
 	rows      map[string]*records.Scan
 	objects   map[string][]byte
@@ -53,7 +53,7 @@ func newFake() *fake {
 			"change":     {Kind: identity.KindSession, UserID: "u-alice", Name: "alice", PasswordChange: true},
 			"mfa":        {Kind: identity.KindSession, UserID: "u-alice", Name: "alice", MFAPending: true},
 		},
-		fail: map[string]error{}, jobs: map[string]*queue.Job{}, passwords: map[string]string{},
+		fail: map[string]error{}, jobs: map[string]*queue.Job{}, passwords: map[string][]string{},
 		rows: map[string]*records.Scan{}, objects: map[string][]byte{}, waiters: map[string][]chan struct{}{},
 		idem: map[string]string{}, progress: map[string]queue.Progress{},
 	}
@@ -94,6 +94,68 @@ func (f *fake) CanSubmit(_ context.Context, p identity.Principal, group string) 
 }
 
 // Offering is who storage is offered to: alice, in the group g-team with the group's token, and bob, in none.
+func (f *fake) ViewableGroups(_ context.Context, p identity.Principal) ([]string, error) {
+	if err := f.failure("ViewableGroups"); err != nil {
+		return nil, err
+	}
+	switch {
+	case p.Kind == identity.KindGroup:
+		return []string{p.GroupID}, nil
+	case p.UserID == "u-alice":
+		return []string{"g-team"}, nil
+	}
+	return nil, nil
+}
+
+func (f *fake) LatestSignatureVersion(_ context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var best *records.Scan
+	for _, r := range f.rows {
+		if r.SignatureVersion != nil && r.CompletedAt != nil && (best == nil || r.CompletedAt.After(*best.CompletedAt)) {
+			best = r
+		}
+	}
+	if best == nil {
+		return "", nil
+	}
+	return *best.SignatureVersion, nil
+}
+
+func (f *fake) AdmittedCount(_ context.Context) (int64, error) {
+	if err := f.failure("AdmittedCount"); err != nil {
+		return 0, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return int64(len(f.jobs)), nil
+}
+
+// LatestBySHA256 is the newest completed row with the hash that the user owns or a group of the caller's has.
+func (f *fake) LatestBySHA256(_ context.Context, sha, user string, groups []string) (*records.Scan, error) {
+	if err := f.failure("LatestBySHA256"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var best *records.Scan
+	for _, r := range f.rows {
+		mine := user != "" && r.UserID != nil && *r.UserID == user ||
+			r.GroupID != nil && slices.Contains(groups, *r.GroupID)
+		if r.State != "completed" || r.SHA256 == nil || *r.SHA256 != sha || !mine {
+			continue
+		}
+		if best == nil || r.CompletedAt.After(*best.CompletedAt) {
+			best = r
+		}
+	}
+	if best == nil {
+		return nil, records.ErrNotFound
+	}
+	c := *best
+	return &c, nil
+}
+
 func (f *fake) Offering(_ context.Context, p identity.Principal) (string, []string, error) {
 	if err := f.failure("Offering"); err != nil {
 		return "", nil, err
@@ -211,8 +273,8 @@ func (f *fake) SetPhase(ctx context.Context, id string, ch queue.PhaseChange) er
 		return queue.ErrPhase
 	}
 	j.Phase, j.Stage, j.Task = ch.To, ch.Set.Stage, ch.Set.Task
-	if ch.Password != "" {
-		f.passwords[id] = ch.Password
+	if len(ch.Passwords) > 0 {
+		f.passwords[id] = ch.Passwords
 	}
 	j.SHA256, j.SHA1, j.MD5, j.Size = ch.SHA256, ch.SHA1, ch.MD5, ch.Size
 	return nil
@@ -252,13 +314,13 @@ func (f *fake) Enqueue(ctx context.Context, t queue.Task) error {
 	return nil
 }
 
-func (f *fake) StorePassword(_ context.Context, id, password string) error {
-	if err := f.failure("StorePassword"); err != nil {
+func (f *fake) StorePasswords(_ context.Context, id string, passwords []string) error {
+	if err := f.failure("StorePasswords"); err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.passwords[id] = password
+	f.passwords[id] = passwords
 	return nil
 }
 

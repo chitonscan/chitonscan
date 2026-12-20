@@ -28,6 +28,12 @@ type script struct {
 	Hang     string `json:",omitempty"` // the command that does nothing
 	Killed   bool   `json:",omitempty"` // `x` ends by a signal
 
+	// Entries, when given, are what the fake holds, and the fields above are not used: `l` lists them, `t` and `x` do
+	// what they would with the password on standard input, and a name after the file selects them. An entry with a Key is
+	// encrypted, and is opened only by that password; a HeaderKey is the password that opens the archive's headers.
+	Entries   []fakeEntry `json:",omitempty"`
+	HeaderKey string      `json:",omitempty"`
+
 	// What the fake RAR command does, for a RAR: the file it is given starts with the mark, and then is this.
 	Files   map[string]string `json:",omitempty"` // it writes these, by path
 	RARExit int               `json:",omitempty"` // and ends with this
@@ -47,19 +53,33 @@ func scriptOf(path string) (script, bool) {
 	return s, json.NewDecoder(bytes.NewReader(b)).Decode(&s) == nil
 }
 
+// fakeEntry is an entry of a fake archive.
+type fakeEntry struct{ Name, Data, Key string }
+
 func fakeSevenZip() {
 	if len(os.Args) == 1 {
 		fmt.Println("\n7-Zip 99.01 (test) : Copyright\n\nUsage: 7z")
 		return
 	}
-	s, ok := scriptOf(os.Args[len(os.Args)-1])
+	file, names := os.Args[len(os.Args)-1], []string(nil)
+	if at := slices.Index(os.Args, "--"); at >= 0 && at+1 < len(os.Args) {
+		file, names = os.Args[at+1], os.Args[at+2:]
+	}
+	s, ok := scriptOf(file)
 	if !ok {
 		os.Exit(2)
 	}
 	password, _ := io.ReadAll(os.Stdin)
 	mark("../password", string(password))
 	mark("../args", strings.Join(os.Args[1:], " "))
+	if f, err := os.OpenFile("../runs", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil { //nolint:gosec // the test's
+		_, _ = fmt.Fprintf(f, "%s %q %q\n", os.Args[1], strings.TrimSpace(string(password)), names)
+		_ = f.Close()
+	}
 	command := os.Args[1]
+	if len(s.Entries) > 0 || s.HeaderKey != "" {
+		fakeEntries(s, command, strings.TrimSpace(string(password)), names)
+	}
 	if s.Hang == command {
 		hang()
 	}
@@ -146,7 +166,7 @@ func kind(err error) string {
 
 func TestContainer(t *testing.T) {
 	i := fakes(t, 10*time.Second)
-	job := Container{Format: Format7z, Limits: wide, Password: "sec ret"}
+	job := Container{Format: Format7z, Limits: wide, Passwords: []obs.Secret{"sec ret"}}
 	s := script{Listing: listing("d/", "a 3", "empty 0", "b 4"), Content: "aaabbbb"}
 
 	got, layout, err := read(t, i, scripted(t, s), job)
@@ -343,7 +363,7 @@ func TestDictionary(t *testing.T) {
 }
 
 func TestContainerPasswordIsNotPrinted(t *testing.T) {
-	if s := fmt.Sprint(Container{Password: obs.Secret("hunter2")}); strings.Contains(s, "hunter2") {
+	if s := fmt.Sprint(Container{Passwords: []obs.Secret{"hunter2"}}); strings.Contains(s, "hunter2") {
 		t.Error(s)
 	}
 }
@@ -362,5 +382,163 @@ func TestEntryName(t *testing.T) {
 	l, _, err := parseListing(strings.NewReader("----------\nPath = "+want.Name+"\nSize = 1\n\n"), wide)
 	if err != nil || len(l.Entries) != 1 || l.Entries[0].Name != want.Name {
 		t.Errorf("%+v, %v", l.Entries, err)
+	}
+}
+
+// secrets is the passwords a test gives, in order; an empty one is none.
+func secrets(passwords ...string) []obs.Secret {
+	var out []obs.Secret
+	for _, p := range passwords {
+		if p != "" {
+			out = append(out, obs.Secret(p))
+		}
+	}
+	return out
+}
+
+// fakeEntries is the fake 7-Zip on a script with entries.
+func fakeEntries(s script, command, password string, names []string) {
+	if s.HeaderKey != "" && password != s.HeaderKey {
+		fmt.Fprint(os.Stderr, "ERROR: x : Cannot open encrypted archive. Wrong password?\n")
+		os.Exit(2)
+	}
+	if command == "l" {
+		fmt.Print("7-Zip 99.01\n\n--\nPath = /work/container\nType = zip\nOffset = 0\nPhysical Size = 100\n\n----------\n")
+		for _, e := range s.Entries {
+			encrypted := "-"
+			if e.Key != "" {
+				encrypted = "+"
+			}
+			fmt.Printf("Path = %s\nFolder = -\nSize = %d\nEncrypted = %s\nMethod = Deflate\n\n", e.Name, len(e.Data), encrypted)
+		}
+		os.Exit(0)
+	}
+	bad := false
+	for _, e := range s.Entries {
+		if len(names) > 0 && !slices.Contains(names, e.Name) {
+			continue
+		}
+		switch {
+		case e.Key != "" && e.Key != password && command == "t":
+			fmt.Printf("ERROR: CRC Failed : %s\n", e.Name)
+			bad = true
+		case e.Key != "" && e.Key != password:
+			fmt.Fprintf(os.Stderr, "ERROR: Wrong password : %s\n", e.Name)
+			bad = true
+		case command == "x":
+			fmt.Print(e.Data)
+		}
+	}
+	if bad {
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+// Several passwords, with the fake 7-Zip: each encrypted entry is tried with them in order, the entries are read in as
+// few runs as they can be, and nothing is run that is not needed.
+func TestContainerSeveralPasswords(t *testing.T) {
+	i := fakes(t, 10*time.Second)
+	runs := func() []string {
+		b, _ := os.ReadFile(i.work + "/runs")
+		_ = os.Remove(i.work + "/runs")
+		return strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+	entry := func(name, key string) fakeEntry { return fakeEntry{name, "data of " + name, key} }
+	read := func(s script, passwords ...string) ([]string, error) {
+		got, _, err := read(t, i, scripted(t, s), Container{Format: FormatZIP, Passwords: secrets(passwords...), Limits: wide})
+		return got, err
+	}
+	data := func(names ...string) []string {
+		var out []string
+		for _, n := range names {
+			out = append(out, n+"=data of "+n)
+		}
+		return out
+	}
+
+	// The first password opens every entry: one test, and one run of the whole archive.
+	got, err := read(script{Entries: []fakeEntry{entry("a", "p1"), entry("b", "p1"), entry("c", "")}}, "p1", "p2")
+	if err != nil || !slices.Equal(got, data("a", "b", "c")) {
+		t.Errorf("one password for all: %q, %v", got, err)
+	}
+	if r := runs(); len(r) != 3 || !strings.HasPrefix(r[1], `t "p1" ["a" "b"]`) || r[2] != `x "p1" []` {
+		t.Errorf("runs, one password for all: %q", r)
+	}
+	// One password given: no test. The entry it does not open is refused, after those before it.
+	got, err = read(script{Entries: []fakeEntry{entry("a", "p1"), entry("b", "p2")}}, "p1")
+	if kind(err) != ErrorPassword || len(got) > 1 {
+		t.Errorf("one password, one entry it does not open: %q, %v", got, err)
+	}
+	if r := runs(); slices.ContainsFunc(r, func(l string) bool { return strings.HasPrefix(l, "t ") }) {
+		t.Errorf("a test with one password: %q", r)
+	}
+
+	// Entries that need each their own, in turn: a run for each stretch that shares one, in the archive's order, and
+	// an entry that needs none goes with the stretch it is in.
+	mixed := script{Entries: []fakeEntry{entry("a", "p1"), entry("n", ""), entry("b", "p2"), entry("c", "p2"), entry("d", "p1")}}
+	got, err = read(mixed, "p1", "p2")
+	if err != nil || !slices.Equal(got, data("a", "n", "b", "c", "d")) {
+		t.Errorf("mixed: %q, %v", got, err)
+	}
+	var extractions []string
+	for _, l := range runs() {
+		if strings.HasPrefix(l, "x ") {
+			extractions = append(extractions, l)
+		}
+	}
+	if want := []string{`x "p1" ["a" "n"]`, `x "p2" ["b" "c"]`, `x "p1" ["d"]`}; !slices.Equal(extractions, want) {
+		t.Errorf("extractions: %q, want %q", extractions, want)
+	}
+
+	// An entry that no password opens ends the stream there: what comes before it is read, and what comes after is not.
+	got, err = read(script{Entries: []fakeEntry{entry("a", "p1"), entry("b", "other"), entry("c", "p1")}}, "p1", "p2")
+	if kind(err) != ErrorPassword || !slices.Equal(got, data("a")) {
+		t.Errorf("one that none opens: %q, %v", got, err)
+	}
+
+	// The headers are opened by the first password that opens them, and by none of them the archive is refused.
+	headers := script{HeaderKey: "p2", Entries: []fakeEntry{entry("a", "p2")}}
+	got, err = read(headers, "p1", "p2")
+	if err != nil || !slices.Equal(got, data("a")) {
+		t.Errorf("headers, the second password: %q, %v", got, err)
+	}
+	if _, err = read(headers, "p1", "p3"); kind(err) != ErrorPassword {
+		t.Errorf("headers, no password: %v", err)
+	}
+	// Each is tried in the order given: the listing is asked of the first before it is asked of the second.
+	_ = runs()
+	if _, err = read(headers, "p1", "p3", "p2"); err != nil {
+		t.Errorf("headers, the third password: %v", err)
+	}
+	var tried []string
+	for _, l := range runs() {
+		if f := strings.Fields(l); len(f) > 1 && f[0] == "l" {
+			tried = append(tried, f[1])
+		}
+	}
+	if !slices.Equal(tried[:min(3, len(tried))], []string{`"p1"`, `"p3"`, `"p2"`}) {
+		t.Errorf("the order the passwords were tried in: %q", tried)
+	}
+
+	// What cannot be told apart by name is not read with several passwords: two entries of a name, or a name that
+	// has a control byte or begins a list file.
+	for name, entries := range map[string][]fakeEntry{
+		"a repeated name": {entry("a", "p1"), entry("a", "p2")},
+		"a list file":     {entry("@a", "p1")},
+		"a control byte":  {entry("a\x01b", "p1")},
+	} {
+		if _, err := read(script{Entries: entries}, "p1", "p2"); kind(err) != ErrorUnsupported {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// A stream is put together from at most MaxPasswords runs.
+	var many []fakeEntry
+	for n := range MaxPasswords + 1 {
+		many = append(many, entry(fmt.Sprintf("e%d", n), fmt.Sprintf("p%d", n%2)))
+	}
+	if _, err := read(script{Entries: many}, "p0", "p1"); kind(err) != ErrorUnsupported {
+		t.Errorf("more stretches than runs: %v", err)
 	}
 }

@@ -38,7 +38,7 @@ type checker struct {
 // checkArchive reports whether the archive of kind in r is to be walked. The error is a bomb, a corrupt archive or a
 // failure. For one too large to be given whole (large), only the bomb check runs. A kind that only the walker opens,
 // whether clamd does not or its entries could be looked at only by extracting them, is treated as one.
-func (p *Pipeline) checkArchive(ctx context.Context, kind string, r Reader, s config.Settings, password obs.Secret,
+func (p *Pipeline) checkArchive(ctx context.Context, kind string, r Reader, s config.Settings, passwords []obs.Secret,
 	large bool) (bool, error) {
 	large = large || kind == sigZstd || kind == sigZlib || containerFormats[kind] != ""
 	l := newLimits(s, r.Size())
@@ -48,7 +48,7 @@ func (p *Pipeline) checkArchive(ctx context.Context, kind string, r Reader, s co
 	case kind == sigZIP:
 		err = c.zip(ctx, r, large)
 	case containerFormats[kind] != "" && kind != sigLZMA:
-		err = c.listing(ctx, containerFormats[kind], r, password)
+		err = c.listing(ctx, containerFormats[kind], r, passwords)
 	default:
 		// What a stream expands to is judged against the ratio from the first byte, as far as the probe.
 		l.probe = int64(s.ArchiveBombProbe)
@@ -57,7 +57,7 @@ func (p *Pipeline) checkArchive(ctx context.Context, kind string, r Reader, s co
 		}
 		each := func(m member) error { return c.member(ctx, m, 1) }
 		if kind == sigLZMA {
-			err = p.containerMembers(ctx, kind, r, l, password, false, each)
+			err = p.containerMembers(ctx, kind, r, l, passwords, false, each)
 		} else {
 			err = members(ctx, kind, r, l, each)
 		}
@@ -72,16 +72,16 @@ func (p *Pipeline) checkArchive(ctx context.Context, kind string, r Reader, s co
 }
 
 // listing judges a container by what the inspector's reader lists in it, extracting nothing.
-func (c *checker) listing(ctx context.Context, format string, r Reader, password obs.Secret) error {
+func (c *checker) listing(ctx context.Context, format string, r Reader, passwords []obs.Secret) error {
 	body, err := r.Open(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = body.Close() }()
 	s := &source{r: body}
-	listing, err := c.p.inspector.ListContainer(ctx, s, c.p.containerJob(ctx, format, c.l, password))
+	listing, err := c.p.inspector.ListContainer(ctx, s, c.p.containerJob(ctx, format, c.l, passwords))
 	if err != nil {
-		return containerFault(err, password, s)
+		return containerFault(err, passwords, s)
 	}
 	for _, e := range listing.Entries {
 		if err := c.l.entry(); err != nil {

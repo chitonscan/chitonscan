@@ -121,7 +121,7 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	}
 
 	if kind != "" {
-		walked, err = p.checkArchive(ctx, kind, a.Reader, s, a.Password, large)
+		walked, err = p.checkArchive(ctx, kind, a.Reader, s, a.Passwords, large)
 		if needsPassword(a, err) {
 			return Prepared{Type: out.Type, Magic: out.Magic, Model: out.Model, Embedded: out.Embedded, NeedsPassword: true}, nil
 		}
@@ -255,7 +255,7 @@ func readRange(ctx context.Context, r Reader, off, n int64) ([]byte, error) {
 func (p *Pipeline) confirmAppendedRAR(ctx context.Context, a Artefact, s config.Settings,
 	offsets []int64) (bool, error) {
 	c := &checker{p: p, l: newLimits(s, a.Reader.Size()), above: int64(s.ArchiveWalkAbove)}
-	err := c.listing(withOffsets(ctx, offsets), inspect.FormatRAR, a.Reader, a.Password)
+	err := c.listing(withOffsets(ctx, offsets), inspect.FormatRAR, a.Reader, a.Passwords)
 	switch {
 	case errors.Is(err, errNotRAR):
 		return false, nil

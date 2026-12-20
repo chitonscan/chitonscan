@@ -927,3 +927,108 @@ func TestExpirePlacement(t *testing.T) {
 		t.Errorf("held to expired: %s", row.Placement)
 	}
 }
+
+// TestLatestBySHA256: the newest completed scan of the content among the caller's own and its groups', with its
+// findings; nothing of what the caller may not see, and nothing that is not completed.
+func TestLatestBySHA256(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	a, b := e.user(t, "alice"), e.user(t, "bob")
+	g1, g2 := e.group(t, "one", false), e.group(t, "two", false)
+	const hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	base := now().Add(-time.Hour)
+	var n int
+	mk := func(user, group *string, sha string, complete bool, finds ...Finding) *Scan {
+		n++
+		sc := admitted(user, group, base.Add(time.Duration(n)*time.Second))
+		must(t, e.ingress.Insert(ctx, sc))
+		if complete {
+			must(t, errOf(e.worker.Complete(ctx, sc.ID, Completion{Outcome: "infected", SHA256: sha, Findings: finds})))
+		}
+		return sc
+	}
+	aOld := mk(&a, nil, hash, true)
+	aNew := mk(&a, nil, hash, true, Finding{Signature: "Eicar-Signature", Kind: "malware", Severity: "critical", Location: []string{"a.zip", "e.com"}})
+	bInG1 := mk(&b, &g1, hash, true)
+	bInG2 := mk(&b, &g2, hash, true)
+	mk(&a, nil, hash, false) // received, not completed
+	mk(&a, nil, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", true)
+
+	latest := func(user string, groups ...string) string {
+		t.Helper()
+		sc, err := e.ingress.LatestBySHA256(ctx, hash, user, groups)
+		if errors.Is(err, ErrNotFound) {
+			return ""
+		}
+		must(t, err)
+		return sc.ID
+	}
+	if got := latest(a); got != aNew.ID {
+		t.Errorf("alice's own: %s, want her newest completed scan %s (not %s)", got, aNew.ID, aOld.ID)
+	}
+	if got := latest(a, g1); got != bInG1.ID {
+		t.Errorf("alice in group one: %s, want the group's newer scan %s", got, bInG1.ID)
+	}
+	if got := latest(b, g1, g2); got != bInG2.ID {
+		t.Errorf("bob in both groups: %s, want %s", got, bInG2.ID)
+	}
+	if got := latest(b); got != bInG2.ID {
+		t.Errorf("bob with no group: %s, want his own newest scan %s", got, bInG2.ID)
+	}
+	if got := latest(e.user(t, "carol")); got != "" {
+		t.Errorf("a user with no scan and no group: %s, want none", got)
+	}
+	if got := latest("", g1); got != bInG1.ID {
+		t.Errorf("a caller with groups only: %s, want %s", got, bInG1.ID)
+	}
+	if got := latest(newID(), newID()); got != "" {
+		t.Errorf("a stranger: %s, want none", got)
+	}
+	sc, err := e.ingress.LatestBySHA256(ctx, hash, a, nil)
+	must(t, err)
+	if len(sc.Findings) != 1 || sc.Findings[0].Signature != "Eicar-Signature" ||
+		!slices.Equal(sc.Findings[0].Location, []string{"a.zip", "e.com"}) {
+		t.Errorf("findings: %+v", sc.Findings)
+	}
+
+	var plan strings.Builder
+	conn, err := pgx.Connect(ctx, dbtest.ConnString(t, "chitond_ingress", e.name))
+	must(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	tx, err := conn.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SET LOCAL enable_seqscan = off")
+	must(t, err)
+	rows, err := tx.Query(ctx, `EXPLAIN SELECT id FROM scans WHERE sha256 = $1 AND state = 'completed'
+		ORDER BY completed_at DESC LIMIT 1`, hash)
+	must(t, err)
+	for rows.Next() {
+		var line string
+		must(t, rows.Scan(&line))
+		plan.WriteString(line + "\n")
+	}
+	must(t, rows.Err())
+	if !strings.Contains(plan.String(), "scans_sha256_completed") {
+		t.Errorf("the plan does not read the partial index:\n%s", plan.String())
+	}
+}
+
+// TestLatestSignatureVersion: the version of the newest completed scan that has one.
+func TestLatestSignatureVersion(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	user := e.user(t, "alice")
+	base := now().Add(-time.Hour)
+	if got, err := e.ingress.LatestSignatureVersion(ctx); err != nil || got != "" {
+		t.Errorf("with no scan: %q, %v", got, err)
+	}
+	for i, version := range []string{"27100", "27200", ""} {
+		sc := admitted(&user, nil, base.Add(time.Duration(i)*time.Second))
+		must(t, e.ingress.Insert(ctx, sc))
+		must(t, errOf(e.worker.Complete(ctx, sc.ID, Completion{Outcome: "clean", SignatureVersion: version})))
+	}
+	if got, err := e.ingress.LatestSignatureVersion(ctx); err != nil || got != "27200" {
+		t.Errorf("the newest that has one: %q, %v", got, err)
+	}
+}

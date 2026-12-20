@@ -98,3 +98,22 @@ func TestViolationsAreSentForInvalidConfigOnly(t *testing.T) {
 		t.Errorf("violations on another code: %v", body)
 	}
 }
+
+// Classify is the one place that says what a refusal is: Write sends what it says, and a writer of another shape reads
+// the same.
+func TestClassifyIsWhatWriteSends(t *testing.T) {
+	for _, code := range Codes() {
+		c := Classify(With(code, "why"), 30*time.Second)
+		w, body := write(t, With(code, "why"))
+		if c.Code != code || c.Status != w.Code || c.Detail != "why" || c.Retry != (w.Header().Get("Retry-After") != "") ||
+			(c.Retry && c.RetryAfter != 30) || body["code"] != code {
+			t.Errorf("%s: %+v, wrote %d %q", code, c, w.Code, w.Header().Get("Retry-After"))
+		}
+	}
+	if c := Classify(errors.New("secret"), 0); c.Code != Internal || c.Status != 500 || c.Detail != "" {
+		t.Errorf("an error that is no problem: %+v", c)
+	}
+	if c := Classify(New("no_such_code"), 0); c.Code != Internal || c.Status != 500 {
+		t.Errorf("a code that does not exist: %+v", c)
+	}
+}

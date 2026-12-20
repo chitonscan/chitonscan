@@ -77,7 +77,7 @@ func TestPrepareClosedSevenZip(t *testing.T) {
 		"interactive, right":    {true, "sec ret", false, ""},
 	} {
 		p := New(client, &fakeEngine{}, &fakeHashes{}, nil, 1, func() config.Settings { return settings })
-		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}, Interactive: c.interactive, Password: c.password})
+		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}, Interactive: c.interactive, Passwords: secrets(c.password)})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

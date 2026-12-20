@@ -208,13 +208,14 @@ func TestScanWhole(t *testing.T) {
 	e := newEnv(t)
 	job := e.f.active("s", []byte("x"))
 	job.Format = "zip"
-	e.f.passwords["s"] = "pw"
+	e.f.passwords["s"] = []string{"pw", "second", "third"}
 	e.p.result = &pipeline.PartResult{Infected: true, Detail: pipeline.Detail{Findings: []pipeline.Finding{
 		{Signature: "Eicar-Signature", Kind: pipeline.KindMalware, Severity: pipeline.SeverityCritical}}}}
 	if err := e.w.Scan(t.Context(), job, nil); err != nil {
 		t.Fatal(err)
 	}
-	if e.p.got.Password == "" || e.p.got.Type != "zip" {
+	// All of them, in the order they were given.
+	if !slices.Equal(e.p.got.Passwords, []obs.Secret{"pw", "second", "third"}) || e.p.got.Type != "zip" {
 		t.Errorf("artefact %+v", e.p.got)
 	}
 	// A password given for the scan means the verdict is not cached, whether or not it was needed.

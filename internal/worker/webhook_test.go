@@ -441,3 +441,88 @@ func TestCallbackDependencyDown(t *testing.T) {
 		t.Errorf("settling: %v", err)
 	}
 }
+
+const mdCallback = "https://app.example/md-hook"
+
+// metadefender is a finished scan asked for in the MetaDefender dialect, with the address of its callback in its row, if
+// it has one.
+func metadefender(e *env, resume string) *queue.Job {
+	job := finishedWebhook(e)
+	job.Via, job.WebhookJSON, job.JobID = viaMetadefender, "", ""
+	e.f.jobs["s"].Via, e.f.jobs["s"].WebhookJSON, e.f.jobs["s"].JobID = viaMetadefender, "", ""
+	e.f.scans["s"] = &records.Scan{ID: "s", Via: viaMetadefender, Resume: &resume}
+	e.w.Render = func(row *records.Scan) ([]byte, error) { return []byte(`{"data_id":"` + row.ID + `"}`), nil }
+	return job
+}
+
+// A scan of the MetaDefender dialect that gave a callback address is called back there, with the body the dialect
+// renders, signed with the key of its token.
+func TestFinishQueuesTheMetadefenderCallback(t *testing.T) {
+	e := newEnv(t)
+	job := metadefender(e, mdCallback)
+	if err := e.w.Finish(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	row := e.f.rows["s"]
+	if !row.CallbackPending || row.CallbackUntil == nil || !e.f.queued(queue.KindCallback, "s") {
+		t.Fatalf("row %+v, queued %v", row, e.f.queued(queue.KindCallback, "s"))
+	}
+	var p notify.Payload
+	if err := json.Unmarshal(e.f.payloads["callback:s"], &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.URL != mdCallback || p.TokenID != "token-1" || string(p.Body) != `{"data_id":"s"}` {
+		t.Errorf("payload %+v, body %s", p, p.Body)
+	}
+}
+
+func TestFinishQueuesNoMetadefenderCallbackWithoutAnAddress(t *testing.T) {
+	e := newEnv(t)
+	job := metadefender(e, "")
+	if err := e.w.Finish(t.Context(), job); err != nil || e.f.queued(queue.KindCallback, "s") || e.f.rows["s"].CallbackPending {
+		t.Errorf("%v, queued %v, row %+v", err, e.f.queued(queue.KindCallback, "s"), e.f.rows["s"])
+	}
+}
+
+// A scan of the dialect cannot be called back if nothing renders its body: that is an error, not the native body, which
+// its receiver does not read.
+func TestMetadefenderCallbackNeedsARenderer(t *testing.T) {
+	e := newEnv(t)
+	job := metadefender(e, mdCallback)
+	e.w.Render = nil
+	if err := e.w.Finish(t.Context(), job); err == nil || e.f.queued(queue.KindCallback, "s") {
+		t.Errorf("%v, queued %v", err, e.f.queued(queue.KindCallback, "s"))
+	}
+}
+
+// The callback that follows a placement is queued for a scan of the dialect as for a webhook's.
+func TestPlacementQueuesTheMetadefenderCallback(t *testing.T) {
+	e := newEnv(t)
+	metadefender(e, mdCallback)
+	state, done := callbackPending, time.Now()
+	outcome := queue.OutcomeClean
+	row := e.f.scans["s"]
+	row.CallbackState, row.Outcome, row.CompletedAt = &state, &outcome, &done
+	if err := e.w.after(t.Context(), row); err != nil || !e.f.queued(queue.KindCallback, "s") {
+		t.Errorf("%v, queued %v", err, e.f.queued(queue.KindCallback, "s"))
+	}
+}
+
+// An artefact that a request of the dialect named is fetched as a webhook's is, whatever the scan's via, and with no
+// callback.
+func TestPrepareFetchesAMetadefenderArtefact(t *testing.T) {
+	e := newEnv(t)
+	job := e.f.webhook("s")
+	hook, _ := queue.Webhook{URL: artefactURL, KeyID: "token-1"}.Encode()
+	job.Via, job.WebhookJSON = viaMetadefender, hook
+	e.f.jobs["s"].Via, e.f.jobs["s"].WebhookJSON = viaMetadefender, hook
+	e.fetch.body = []byte("the artefact")
+	e.p.prepared = clean()
+	if err := e.w.Prepare(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.fetch.urls) != 1 || e.fetch.urls[0] != artefactURL || e.fetch.token[0] != "" ||
+		string(e.f.objects[originalKey("s")]) != "the artefact" || !e.f.queued(queue.KindScan, "s") {
+		t.Errorf("fetched %v with %v, stored %q", e.fetch.urls, e.fetch.token, e.f.objects[originalKey("s")])
+	}
+}

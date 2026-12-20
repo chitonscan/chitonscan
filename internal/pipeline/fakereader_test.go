@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/ulikunitz/xz/lzma"
 
 	"github.com/chitonscan/chitonscan/internal/inspect"
+	"github.com/chitonscan/chitonscan/internal/obs"
 )
 
 // fakeReader stands in for the inspector's container reader. It opens a ZIP and an LZMA stream as they are; any other
@@ -29,6 +31,14 @@ type fakeReader struct {
 }
 
 const fakePassword = "sec ret"
+
+// secrets is the passwords a test gives: the one, or none when it is empty.
+func secrets[S ~string](p S) []obs.Secret {
+	if p == "" {
+		return nil
+	}
+	return []obs.Secret{obs.Secret(p)}
+}
 
 const bridge = "BRIDGE"
 
@@ -104,7 +114,10 @@ func (f *fakeReader) read(src io.Reader, job inspect.Container) (unpacked, error
 	if err != nil {
 		return u, err
 	}
-	password := string(job.Password)
+	password := ""
+	if slices.Contains(job.Passwords, fakePassword) {
+		password = fakePassword
+	}
 	add := func(e inspect.Entry, data string, fault error) {
 		u.listing.Entries, u.data, u.fault = append(u.listing.Entries, e), append(u.data, data), append(u.fault, fault)
 	}

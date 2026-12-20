@@ -39,7 +39,7 @@ type Queue interface {
 	Decide(ctx context.Context, scanID, outcome, reason string) error
 	SetPhase(ctx context.Context, scanID string, ch queue.PhaseChange) error
 	Enqueue(ctx context.Context, t queue.Task) error
-	Password(ctx context.Context, scanID string) (obs.Secret, error)
+	Passwords(ctx context.Context, scanID string) ([]obs.Secret, error)
 	PartDone(ctx context.Context, scanID, key string, r queue.PartResult, endOfWalk bool) error
 	PartResults(ctx context.Context, scanID string) (map[string]queue.PartResult, error)
 	Finished(ctx context.Context, scanID string) error
@@ -119,6 +119,9 @@ type Deps struct {
 	Signatures *Signatures
 	Config     func() *config.Snapshot
 	Log        *slog.Logger
+	// Render is the body of the callback of a scan that was asked for in the MetaDefender dialect, which the worker
+	// cannot build itself, as it cannot import the package that knows the dialect. Nil when that is not served.
+	Render func(*records.Scan) ([]byte, error)
 }
 
 // Worker runs the stages of a scan.
@@ -297,12 +300,12 @@ func (w *Worker) artefact(ctx context.Context, job *queue.Job) (pipeline.Artefac
 		Hashes: pipeline.Hashes{SHA256: job.SHA256, SHA1: job.SHA1, MD5: job.MD5},
 		Type:   job.Format, SignatureVersion: w.Signatures.Version().Signature, Interactive: job.Via == viaUI,
 	}
-	pw, err := w.Queue.Password(ctx, job.ID)
+	pw, err := w.Queue.Passwords(ctx, job.ID)
 	if err != nil {
 		return a, w.fromQueue(ctx, err)
 	}
-	a.Password = pw
-	if pw != "" { // a verdict for content opened with a password is not for a sender without it
+	a.Passwords = pw
+	if len(pw) > 0 { // a verdict for content opened with a password is not for a sender without it
 		if err := w.noCache(ctx, job); err != nil {
 			return a, err
 		}

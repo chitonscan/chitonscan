@@ -189,9 +189,22 @@ type body struct {
 	RetryAfter int         `json:"retryAfter,omitempty"`
 }
 
-// Write answers with err's problem, or internal_error for an error that is not one. It returns the code. A refusal
+// Classified is what an error is as a refusal: the one place that decides its code, status and Retry-After, so that
+// every dialect that writes a refusal agrees on them.
+type Classified struct {
+	Code, Detail string
+	Status       int
+	// Retry is whether the refusal may work later, and RetryAfter, in seconds, when to try.
+	Retry      bool
+	RetryAfter int
+	Violations []Violation
+
+	slug, title string
+}
+
+// Classify says what err is as a refusal: its own problem, or internal_error for an error that is not one. A refusal
 // that may work later carries retryAfter.
-func Write(w http.ResponseWriter, err error, retryAfter time.Duration) string {
+func Classify(err error, retryAfter time.Duration) Classified {
 	var p *Error
 	if !errors.As(err, &p) {
 		p = &Error{Code: Internal, Err: err}
@@ -201,18 +214,27 @@ func Write(w http.ResponseWriter, err error, retryAfter time.Duration) string {
 		p = &Error{Code: Internal, Err: err}
 		c = codes[Internal]
 	}
-	b := body{Type: "https://chitonscan.io/problems/" + c.slug, Title: c.title, Status: c.status, Code: p.Code,
-		Detail: p.Detail}
+	out := Classified{Code: p.Code, Detail: p.Detail, Status: c.status, slug: c.slug, title: c.title}
 	if p.Code == InvalidConfig {
-		b.Violations = p.Violations
+		out.Violations = p.Violations
 	}
 	// What is over capacity or unavailable may work later, and so may a sign-in once its window passes.
 	if c.slug == "over-capacity" || c.slug == unavailable.slug || p.Code == TooManyAttempts {
-		b.RetryAfter = int(retryAfter.Seconds())
-		w.Header().Set("Retry-After", strconv.Itoa(b.RetryAfter))
+		out.Retry, out.RetryAfter = true, int(retryAfter.Seconds())
+	}
+	return out
+}
+
+// Write answers with err's problem, or internal_error for an error that is not one. It returns the code.
+func Write(w http.ResponseWriter, err error, retryAfter time.Duration) string {
+	c := Classify(err, retryAfter)
+	b := body{Type: "https://chitonscan.io/problems/" + c.slug, Title: c.title, Status: c.Status, Code: c.Code,
+		Detail: c.Detail, Violations: c.Violations, RetryAfter: c.RetryAfter}
+	if c.Retry {
+		w.Header().Set("Retry-After", strconv.Itoa(c.RetryAfter))
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(c.status)
+	w.WriteHeader(c.Status)
 	_ = json.NewEncoder(w).Encode(b)
-	return p.Code
+	return c.Code
 }
