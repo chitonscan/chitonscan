@@ -1,5 +1,5 @@
-// Package records is the scan rows of PostgreSQL: the row of each scan, its findings and its timeline. See
-// docs/lld/records.md in chitonscan-design. Its SQL is its own, with pgx; the pool comes from db.
+// Package records is the scan rows of PostgreSQL: the row of each scan, its findings and its timeline.
+// Its SQL is its own, with pgx; the pool comes from db.
 package records
 
 import (

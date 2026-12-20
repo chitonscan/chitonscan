@@ -1,6 +1,6 @@
-//go:build integration || exit
+//go:build integration || deployed
 
-// What M0's and M1's exit tests share.
+// What the deployed tests and the role tests share.
 package main_test
 
 import (
@@ -127,7 +127,7 @@ func violations(s status) []string {
 	return rules
 }
 
-// checkRole is M0's exit test of a running role, whose health server is at base and whose database is database: it
+// checkRole is the check of a running role, whose health server is at base and whose database is database: it
 // becomes ready within d, answers over TLS only, and reloads a change made in the database.
 func checkRole(t *testing.T, client *http.Client, base, role, database string, d time.Duration, output func() string) {
 	t.Helper()

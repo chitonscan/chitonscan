@@ -1,5 +1,4 @@
-// Package frontdoor is the ingress role: the /v1 API, admission, and receiving and storing uploads. See
-// docs/lld/frontdoor.md in chitonscan-design.
+// Package frontdoor is the ingress role: the /v1 API, admission, and receiving and storing uploads.
 package frontdoor
 
 import (

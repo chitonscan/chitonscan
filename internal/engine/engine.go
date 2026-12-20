@@ -1,5 +1,5 @@
 // Package engine is the worker's side of clamd: four commands over a Unix socket, one connection each, bounded by a
-// semaphore. See docs/lld/engine.md in chitonscan-design. It depends on obs only and uses the standard library.
+// semaphore. It depends on obs only and uses the standard library.
 package engine
 
 import (

@@ -69,10 +69,10 @@ jobs:
         if: always()
         run: docker compose -f deploy/compose/compose.yaml down -v
 
-  # The service as it is deployed, from the compose stack's exit profile: M1's exit test (with M2's), and M0's of the
-  # worker.
-  exit:
-    name: exit test (${{ matrix.arch }})
+  # The service as it is deployed, from the compose stack's deployed profile: direct scans, a worker killed during a
+  # scan, a corpus of large and nested files, and the worker role as a container.
+  deployed:
+    name: deployed (${{ matrix.arch }})
     needs: test
     strategy:
       fail-fast: false
@@ -86,13 +86,13 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Exit test
-        run: go test -tags exit -timeout 30m -run ExitDeployed -v -count=1 ./cmd/chitond
+      - name: Deployed test
+        run: go test -tags deployed -timeout 30m -run '^TestDeployed$' -v -count=1 ./cmd/chitond
 
-  # M3's exit test, on the same profile: a webhook through the real fetch and netguard to a verified callback, the
+  # Webhooks as deployed, on the same profile: a webhook through the real fetch and netguard to a verified callback, the
   # deployed SSRF refusals, admission at its limit, and Valkey's data wiped with every held scan ending lost.
-  exit-m3:
-    name: exit test M3 (${{ matrix.arch }})
+  deployed-webhooks:
+    name: 'deployed: webhooks (${{ matrix.arch }})'
     needs: test
     strategy:
       fail-fast: false
@@ -106,13 +106,13 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Exit test
-        run: go test -tags exit -timeout 30m -run ExitM3 -v -count=1 ./cmd/chitond
+      - name: Deployed test
+        run: go test -tags deployed -timeout 30m -run '^TestDeployedWebhooks$' -v -count=1 ./cmd/chitond
 
-  # M4's exit test: Dex over a test directory, two web pods, ingress and a worker, in a compose project of its own. It
+  # Sign-in as deployed: Dex over a test directory, two web pods, ingress and a worker, in a compose project of its own. It
   # waits for the provider's refresh to show a change, which takes up to two refresh intervals plus a margin.
-  exit-m4:
-    name: exit test M4 (${{ matrix.arch }})
+  deployed-signin:
+    name: 'deployed: sign-in (${{ matrix.arch }})'
     needs: test
     strategy:
       fail-fast: false
@@ -126,13 +126,13 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Exit test
-        run: go test -tags exit -timeout 30m -run ExitM4 -v -count=1 ./cmd/chitond
+      - name: Deployed test
+        run: go test -tags deployed -timeout 30m -run '^TestDeployedSignIn$' -v -count=1 ./cmd/chitond
 
-  # M5's exit test: M4's project with S3 buckets, storage locations and a volume of its own. Its last check waits for the
+  # Storage as deployed: the sign-in project with S3 buckets, storage locations and a volume of its own. Its last check waits for the
   # provider to show a user's removal, which takes up to two refresh intervals plus a margin, while the others run.
-  exit-m5:
-    name: exit test M5 (${{ matrix.arch }})
+  deployed-storage:
+    name: 'deployed: storage (${{ matrix.arch }})'
     needs: test
     strategy:
       fail-fast: false
@@ -146,8 +146,8 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Exit test
-        run: go test -tags exit -timeout 30m -run ExitM5 -v -count=1 ./cmd/chitond
+      - name: Deployed test
+        run: go test -tags deployed -timeout 30m -run '^TestDeployedStorage$' -v -count=1 ./cmd/chitond
 
   # The dashboard (internal/web/ui). Its checks and tests run on amd64 only, since the application runs in the browser and
   # the server's architecture changes nothing it does. The Go build with the real ui/dist runs on both.

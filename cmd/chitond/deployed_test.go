@@ -1,10 +1,12 @@
-//go:build exit
+//go:build deployed
 
-// M1's exit test: the service as it is deployed, from the compose stack's exit profile, scanned with the real
-// chitonscan; and M0's exit test of the worker. It builds the images, starts its own project, chitonscan-exit, and
-// removes it afterwards. The integration stack uses the same ports, so it must not be running.
+// The service as it is deployed, from the compose stack's deployed profile, scanned with the real chitonscan: a direct
+// scan of a malicious and a clean file, below and above the size that is answered at once; a worker killed during a
+// scan, after which another finishes it; and the checks of the worker role as a container. It builds the images, starts
+// its own project, chitonscan-deployed, and removes it afterwards. The integration stack uses the same ports, so it
+// must not be running. The other deployed tests use projects of their own, and none of them may run together.
 //
-//	go test -tags exit -timeout 30m -run Exit ./cmd/chitond
+//	go test -tags deployed -timeout 30m -run '^TestDeployed$' ./cmd/chitond
 package main_test
 
 import (
@@ -36,7 +38,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/identity"
 )
 
-// The exit profile's addresses on the host.
+// The deployed profile's addresses on the host.
 const (
 	apiURL        = "https://127.0.0.1:8443"
 	ingressHealth = "https://127.0.0.1:9091"
@@ -45,20 +47,20 @@ const (
 
 // stack is the compose project.
 type stack struct {
-	dir     string   // EXIT_DIR
-	project string   // the compose project, chitonscan-exit when empty
+	dir     string   // DEPLOYED_DIR
+	project string   // the compose project, chitonscan-deployed when empty
 	files   []string // compose files merged with the profile's, by path from this package
 	env     []string // more environment for compose
 }
 
 func (s stack) command(ctx context.Context, args ...string) *exec.Cmd {
-	all := []string{"compose", "-p", cmp.Or(s.project, "chitonscan-exit"), "-f", "../../deploy/compose/compose.yaml"}
+	all := []string{"compose", "-p", cmp.Or(s.project, "chitonscan-deployed"), "-f", "../../deploy/compose/compose.yaml"}
 	for _, f := range s.files {
 		all = append(all, "-f", f)
 	}
-	all = append(append(all, "--profile", "exit", "--profile", "exit-commands"), args...)
+	all = append(append(all, "--profile", "deployed", "--profile", "deployed-commands"), args...)
 	cmd := exec.CommandContext(ctx, "docker", all...) //nolint:gosec // the test's own arguments
-	cmd.Env = append(append(os.Environ(), "EXIT_DIR="+s.dir), s.env...)
+	cmd.Env = append(append(os.Environ(), "DEPLOYED_DIR="+s.dir), s.env...)
 	return cmd
 }
 
@@ -94,15 +96,15 @@ func (s stack) stop(t *testing.T, service string) int {
 	return 1
 }
 
-// exitFiles writes the files the containers read, and returns the encryption key's and the certificate's paths.
-func exitFiles(t *testing.T, dir string) (keyFile, certFile string, client *http.Client) {
+// deployedFiles writes the files the containers read, and returns the encryption key's and the certificate's paths.
+func deployedFiles(t *testing.T, dir string) (keyFile, certFile string, client *http.Client) {
 	t.Helper()
-	return exitFilesWith(t, dir, m2Settings, "net: {cluster_ranges: [10.42.0.0/16]}\n")
+	return deployedFilesWith(t, dir, corpusSettings, "net: {cluster_ranges: [10.42.0.0/16]}\n")
 }
 
-// exitFilesWith is exitFiles with the settings config apply is given, and the net section of the ingress and the
+// deployedFilesWith is deployedFiles with the settings config apply is given, and the net section of the ingress and the
 // worker.
-func exitFilesWith(t *testing.T, dir, settings, netYAML string) (keyFile, certFile string, client *http.Client) {
+func deployedFilesWith(t *testing.T, dir, settings, netYAML string) (keyFile, certFile string, client *http.Client) {
 	t.Helper()
 	certFile, _, roots := certificate(t, dir)
 	key := make([]byte, 32)
@@ -174,7 +176,7 @@ func personalToken(t *testing.T, keyFile string) string {
 	}
 	ids := identity.New(identity.Deps{Pool: pool, Crypt: crypt.New(keyFile), Role: config.RoleWeb,
 		Config: func() *config.Snapshot { return &config.Snapshot{Settings: config.Defaults()} }})
-	value, _, err := ids.CreatePersonalToken(t.Context(), id, "exit test", time.Now().Add(time.Hour))
+	value, _, err := ids.CreatePersonalToken(t.Context(), id, "deployed test", time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,10 +235,10 @@ func windowsNamed(b []byte) []byte {
 	return b
 }
 
-func TestExitDeployed(t *testing.T) {
+func TestDeployed(t *testing.T) {
 	t.Setenv("CHITOND_TEST_POSTGRES", "127.0.0.1:5432")
 	s := stack{dir: t.TempDir()}
-	keyFile, certFile, client := exitFiles(t, s.dir)
+	keyFile, certFile, client := deployedFiles(t, s.dir)
 
 	s.run(t, "down", "-v", "--remove-orphans")
 	t.Cleanup(func() {
@@ -358,12 +360,12 @@ func TestExitDeployed(t *testing.T) {
 		sc.check(t, c.name, sc.command(t, path, &out, c.flags...).Run(), &out, c.want)
 	}
 
-	// M2: the corpus, an interrupted walk and the blocklists. It restarts the worker.
-	exitM2(t, corpus{t: t, s: s, sc: sc, dir: files, pool: dbtest.Open(t, "chitond_web", "chitonscan"), client: client,
+	// The corpus, an interrupted walk and the blocklists. It restarts the worker.
+	deployedCorpus(t, corpus{t: t, s: s, sc: sc, dir: files, pool: dbtest.Open(t, "chitond_web", "chitonscan"), client: client,
 		logs: output}, eicar)
 
 	// A scan survives the worker: clamd is paused to hold it mid-way, the worker is killed, another is started.
-	s.run(t, "pause", "exit-clamd")
+	s.run(t, "pause", "deployed-clamd")
 	path := filepath.Join(files, "held.bin")
 	write(t, path, string(random(4096)))
 	var out bytes.Buffer
@@ -387,7 +389,7 @@ func TestExitDeployed(t *testing.T) {
 	if !running() {
 		t.Error("the scan was not mid-way when the worker was killed")
 	}
-	s.run(t, "unpause", "exit-clamd")
+	s.run(t, "unpause", "deployed-clamd")
 	// A setting clamd's configuration was written from changes before the worker starts again: the new worker keeps
 	// the value beside clamd's, and shows the stored one as waiting for a restart.
 	dbtest.AdminExec(t, "chitonscan", `INSERT INTO settings (key, value) VALUES ('archive.depth', '9')

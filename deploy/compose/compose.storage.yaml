@@ -1,0 +1,6 @@
+# The storage test (cmd/chitond/deployed_storage_test.go) merges this file with the profile: the worker gets the volume that the
+# test's `vol` location is, at the path its configuration names. The other deployed tests do not use it.
+services:
+  worker:
+    volumes:
+      - ${DEPLOYED_VOL:?the test sets the directory}:/srv/vol

@@ -1,6 +1,5 @@
 // Package cache is the verdict cache: a clean, infected or PUA verdict for content with the SHA-256 it was found for,
 // under the scan profile it was made with. It never blocks scanning: an error, a timeout or an open breaker is a miss.
-// See docs/lld/cache.md in chitonscan-design.
 package cache
 
 import (

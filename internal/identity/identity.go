@@ -1,5 +1,5 @@
 // Package identity answers who a request is and what they may do, and keeps users, sessions, tokens and the default
-// administrator (docs/lld/identity.md). It does not import records: where it needs a scan it is given a ScanRef.
+// administrator. It does not import records: where it needs a scan it is given a ScanRef.
 package identity
 
 import (

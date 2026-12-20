@@ -1,6 +1,5 @@
 // Package worker is what each task does: the stage functions that queue runs, and the worker pod's signature watch.
-// It holds no logic about content (pipeline's) and no storage code (store's and records'). See docs/lld/worker.md in
-// chitonscan-design.
+// It holds no logic about content (pipeline's) and no storage code (store's and records').
 package worker
 
 import (

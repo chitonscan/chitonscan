@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// The roles are built from a database, Valkey and a deployment file, which only an exit test has: what a unit test can
-// hold them to is that they hand the emulation over. ingress mounts it, and the worker is given what renders a callback
+// The roles are built from a database, Valkey and a deployment file, which only a deployed test has: what a unit test
+// can hold them to is that they hand the emulation over. ingress mounts it, and the worker is given what renders a callback
 // of its dialect; without either, /metadefender/ is a 404 and a callbackurl is never called.
 func TestRolesWireTheEmulation(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "roles.go", nil, 0)

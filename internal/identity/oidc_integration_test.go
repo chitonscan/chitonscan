@@ -840,7 +840,7 @@ func TestRecheckScans(t *testing.T) {
 }
 
 // TestOIDCDex runs one real sign-in against the compose stack's Dex: discovery, the authorization code with PKCE, the
-// ID token, userinfo, and a refresh. Its static users carry no groups; group changes at a directory are M4's exit test.
+// ID token, userinfo, and a refresh. Its static users carry no groups; group changes at a directory are TestDeployedSignIn's.
 func TestOIDCDex(t *testing.T) {
 	issuer := os.Getenv("CHITOND_TEST_OIDC")
 	if issuer == "" {

@@ -1,6 +1,7 @@
 //go:build integration
 
-// The M0 exit test: the real binary, as ingress and as web, against the compose stack.
+// The real binary, as ingress and as web, against the compose stack: each becomes ready, answers its health server over
+// TLS only, follows a change in the database and stops cleanly.
 package main_test
 
 import (
@@ -107,7 +108,7 @@ func (p *process) wait(t *testing.T, d time.Duration) int {
 	}
 }
 
-func TestExit(t *testing.T) {
+func TestRoles(t *testing.T) {
 	bin := build(t)
 	dir := t.TempDir()
 	database := dbtest.NewDatabase(t)
@@ -129,7 +130,7 @@ func TestExit(t *testing.T) {
 	})
 
 	// The worker, whose files and sockets are at fixed paths, is checked the same way in the compose profile (see
-	// exit_test.go).
+	// deployed_test.go).
 	for _, role := range []string{"ingress", "web"} {
 		t.Run(role, func(t *testing.T) {
 			p := start(t, bin, role, deployment(t, dir, role, "chitond_"+role, database, certFile, keyFile))
