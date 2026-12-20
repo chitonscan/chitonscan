@@ -175,13 +175,32 @@ func checkRole(t *testing.T, client *http.Client, base, role, database string, d
 	})
 }
 
-// checkStopped checks how a role stopped on SIGTERM.
-func checkStopped(t *testing.T, role string, code int, output string) {
+// checkStopped checks how a role stopped on SIGTERM. A test that wiped Valkey under running tasks names their scans in
+// wiped: asynq's errors that it could not move one of those tasks are what the wipe does, and no other error is let by.
+func checkStopped(t *testing.T, role string, code int, output string, wiped ...string) {
 	t.Helper()
 	if code != 0 {
 		t.Errorf("%s exited %d on SIGTERM:\n%s", role, code, output)
 	}
-	if strings.Contains(output, `"level":"ERROR"`) {
-		t.Errorf("%s logged an error:\n%s", role, output)
+	if errs := unexpectedErrors(output, wiped); len(errs) > 0 {
+		t.Errorf("%s logged an error:\n%s", role, strings.Join(errs, "\n"))
 	}
+}
+
+// unexpectedErrors is the lines of output that log an error, but for asynq's failures to move a task of a scan in
+// wiped, which is what asynq logs for a task whose keys the wipe took, if it is stopped while it still tries again.
+func unexpectedErrors(output string, wiped []string) []string {
+	var errs []string
+	for line := range strings.SplitSeq(output, "\n") {
+		if !strings.Contains(line, `"level":"ERROR"`) {
+			continue
+		}
+		if strings.Contains(line, `"component":"asynq"`) && slices.ContainsFunc(wiped, func(id string) bool {
+			return strings.Contains(line, `"msg":"Could not move task id=`+id+`:`)
+		}) {
+			continue
+		}
+		errs = append(errs, line)
+	}
+	return errs
 }
