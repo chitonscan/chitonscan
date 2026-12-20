@@ -15,6 +15,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/records"
 )
 
 const seeded = "019389a6-6e8f-7c3a-9a35-5f0d2c1b7e44"
@@ -310,4 +311,101 @@ func make11() []string {
 		out[i] = strings.Repeat("p", i+1)
 	}
 	return out
+}
+
+// An address that netguard refuses is refused at admission, whoever asked: the callback's, and the artefact's of a
+// scan that fetches one. A callback's address is kept as the row's resume.
+func TestSubmitChecksAddresses(t *testing.T) {
+	e := newEnv(t)
+	alice := e.principals["alice"]
+	ctx := context.Background()
+	body := func() *strings.Reader { return strings.NewReader("x") }
+	hook := func(url string) *Hook {
+		return &Hook{ExpiresAt: time.Now().Add(time.Hour), Record: `{"url":"` + url + `"}`, URL: url}
+	}
+	for name, c := range map[string]struct {
+		sub  Submission
+		code string
+	}{
+		"a callback that is no address":       {Submission{Body: body(), Length: 1, Resume: "http://a.example/cb"}, problem.BadAddress},
+		"a callback to a host not allowed":    {Submission{Body: body(), Length: 1, Resume: "https://blocked.example/cb"}, problem.HostNotAllowed},
+		"an artefact that is no address":      {Submission{Webhook: hook("https://bad.example/a")}, problem.BadAddress},
+		"an artefact on a host not allowed":   {Submission{Webhook: hook("https://blocked.example/a")}, problem.HostNotAllowed},
+		"an artefact with a callback refused": {Submission{Webhook: hook("https://a.example/a"), Resume: "https://bad.example/cb"}, problem.BadAddress},
+	} {
+		if _, err := e.s.Submit(ctx, alice, c.sub); codeOf(t, err) != c.code {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if left := e.left(); left != [4]int{} {
+		t.Errorf("left behind: %v", left)
+	}
+	id, err := e.s.Submit(ctx, alice, Submission{Body: body(), Length: 1, Resume: "https://a.example/cb"})
+	if err != nil || e.rows[id].Resume == nil || *e.rows[id].Resume != "https://a.example/cb" {
+		t.Errorf("an upload with a callback: %v, resume %v", err, e.rows[id].Resume)
+	}
+	id, err = e.s.Submit(ctx, alice, Submission{Webhook: hook("https://a.example/a"), Resume: "https://a.example/cb"})
+	if err != nil || e.rows[id].Resume == nil || *e.rows[id].Resume != "https://a.example/cb" {
+		t.Errorf("a fetch with a callback: %v, resume %v", err, e.rows[id].Resume)
+	}
+}
+
+// The newest completed scan of a hash is found among the scans the caller may view, and no others.
+func TestLatestBySHA256(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	sha := strings.Repeat("ab", 32)
+	at := time.Now()
+	add := func(id, user, group string, age time.Duration) {
+		done := at.Add(-age)
+		e.rows[id] = &records.Scan{ID: id, State: stateCompleted, SHA256: &sha, UserID: nonEmpty(user),
+			GroupID: nonEmpty(group), CompletedAt: &done, ReceivedAt: done}
+	}
+	add("own-old", "u-alice", "", time.Hour)
+	add("own-new", "u-alice", "", time.Minute)
+	add("group-newest", "u-carol", "g-team", time.Second)
+	add("strangers", "u-bob", "g-other", 0)
+
+	for who, want := range map[string]string{"alice": "group-newest", "team": "group-newest"} {
+		if row, err := e.s.LatestBySHA256(ctx, e.principals[who], sha); err != nil || row.ID != want {
+			t.Errorf("%s: %v, %v", who, row, err)
+		}
+	}
+	// Bob has a scan of his own, and not of the group's, which he may not view.
+	if row, err := e.s.LatestBySHA256(ctx, e.principals["bob"], sha); err != nil || row.ID != "strangers" {
+		t.Errorf("bob: %v, %v", row, err)
+	}
+	if _, err := e.s.LatestBySHA256(ctx, e.principals["alice"], strings.Repeat("cd", 32)); codeOf(t, err) != problem.NotFound {
+		t.Errorf("another hash: %v", err)
+	}
+	e.fail["ViewableGroups"] = errors.New("down")
+	if _, err := e.s.LatestBySHA256(ctx, e.principals["alice"], sha); codeOf(t, err) != problem.DependencyUnavailable {
+		t.Errorf("identity down: %v", err)
+	}
+	delete(e.fail, "ViewableGroups")
+	e.fail["LatestBySHA256"] = errors.New("down")
+	if _, err := e.s.LatestBySHA256(ctx, e.principals["alice"], sha); codeOf(t, err) != problem.DependencyUnavailable {
+		t.Errorf("records down: %v", err)
+	}
+}
+
+// Status says whether the service is up and what the queue holds, and leaves out what it cannot ask.
+func TestStatus(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	version := "27100"
+	done := time.Now()
+	e.rows["x"] = &records.Scan{ID: "x", State: stateCompleted, SignatureVersion: &version, CompletedAt: &done}
+	e.jobs["a"], e.jobs["b"] = &queue.Job{}, &queue.Job{}
+	if s := e.s.Status(ctx); !s.Up || s.Admitted == nil || *s.Admitted != 2 || s.SignatureVersion != version {
+		t.Errorf("%+v", s)
+	}
+	e.fail["AdmittedCount"] = errors.New("down")
+	if s := e.s.Status(ctx); !s.Up || s.Admitted != nil || s.SignatureVersion != version {
+		t.Errorf("queue down: %+v", s)
+	}
+	e.s.stopping.Store(true)
+	if s := e.s.Status(ctx); s.Up {
+		t.Errorf("a stopping server is up: %+v", s)
+	}
 }

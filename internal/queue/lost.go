@@ -71,6 +71,15 @@ func (c *Client) Admitted(ctx context.Context) ([]Admission, error) {
 	return out, nil
 }
 
+// AdmittedCount is how many scans adm:all holds.
+func (c *Client) AdmittedCount(ctx context.Context) (int64, error) {
+	n, err := c.rdb.ZCard(ctx, admAllKey).Result()
+	if err != nil {
+		return 0, fmt.Errorf("queue: admitted count: %w", err)
+	}
+	return n, nil
+}
+
 // Unadmit removes a scan that is gone or done from adm:all and, when owner is known, its owner's adm:owner:, so a crash
 // never leaves an owner locked out. It is safe to repeat.
 func (c *Client) Unadmit(ctx context.Context, scanID, owner string) error {

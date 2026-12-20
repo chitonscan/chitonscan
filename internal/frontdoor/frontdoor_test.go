@@ -585,6 +585,23 @@ func TestCancelledWhileArriving(t *testing.T) {
 		}
 	}
 
+	// The same by Submit, which has a callback to keep: it is kept, for the callback is still due.
+	e = newEnv(t)
+	e.onPut = cancel
+	if _, err := e.s.Submit(t.Context(), e.principals["alice"],
+		Submission{Body: strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f\"\r\n\r\nx\r\n" +
+			"--b\r\nContent-Disposition: form-data; name=\"extra\"\r\n\r\ny\r\n--b--\r\n"), Boundary: "b",
+			Resume: "https://a.example/cb"}); err == nil {
+		t.Fatal("a body with a part after the file was accepted")
+	}
+	if len(e.rows) != 1 {
+		t.Fatalf("rows %d", len(e.rows))
+	}
+	for _, row := range e.rows {
+		if row.Resume == nil || *row.Resume != "https://a.example/cb" {
+			t.Errorf("resume of a scan decided while arriving: %v", row.Resume)
+		}
+	}
 }
 
 func seed(e *env, state string, user, group string, phase string) string {

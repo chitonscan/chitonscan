@@ -71,7 +71,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Prin
 	}
 	sub := Submission{
 		Via: viaWebhook, Group: deref(req.Group), Passwords: passwordList(req.ArchivePassword), Resume: *req.CallbackURL,
-		Webhook: &Hook{JobID: deref(req.JobID), ExpiresAt: expires, Record: record},
+		Webhook: &Hook{JobID: deref(req.JobID), ExpiresAt: expires, Record: record, URL: artefact},
 	}
 	if req.Storage != nil {
 		sub.Reference, sub.Storage, sub.Target = true, *req.Storage, *req.Path

@@ -145,7 +145,7 @@ func (s *Server) receiveOne(
 	if err != nil {
 		if !s.giveUp(ctx, row.ID) && inserted {
 			// Decided while it was arriving, which only a cancel does: it is finished, not given up.
-			s.accepted(ctx, row)
+			s.accepted(ctx, row, sub.Resume)
 		}
 		return nil, store.Hashes{}, err
 	}
@@ -374,11 +374,12 @@ func (s *Server) discard(ctx context.Context, id string) {
 	}
 }
 
-// accepted writes what makes the row one of an accepted scan, for a scan that is already decided.
-func (s *Server) accepted(ctx context.Context, row *records.Scan) {
+// accepted writes what makes the row one of an accepted scan, for a scan that is already decided: its resume, which is
+// the address of its callback, if it has one.
+func (s *Server) accepted(ctx context.Context, row *records.Scan, resume string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := s.Records.SetResume(ctx, row.ID, ""); err != nil {
+	if err := s.Records.SetResume(ctx, row.ID, resume); err != nil {
 		s.Log.Warn("frontdoor: resume not written", "scan", row.ID, "error", err)
 	}
 }
@@ -416,7 +417,7 @@ func (s *Server) finish(ctx context.Context, sub Submission, row *records.Scan, 
 	}
 
 	// The scan is stored and active: it goes on whatever happens to its row here.
-	if err := s.Records.SetResume(ctx, row.ID, ""); err != nil {
+	if err := s.Records.SetResume(ctx, row.ID, sub.Resume); err != nil {
 		s.Log.Warn("frontdoor: resume not written", "scan", row.ID, "error", err)
 	}
 	obs.ScansRequested.WithLabelValues(row.Via).Inc()

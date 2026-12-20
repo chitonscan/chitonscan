@@ -30,6 +30,8 @@ type Auth interface {
 	CanSubmit(ctx context.Context, p identity.Principal, group string) (identity.Owner, error)
 	CanView(ctx context.Context, p identity.Principal, scan identity.ScanRef) error
 	IsSubmitter(p identity.Principal, scan identity.ScanRef) bool
+	// ViewableGroups is the ids of the live groups where p may view scans.
+	ViewableGroups(ctx context.Context, p identity.Principal) ([]string, error)
 	// Offering is who storage locations are offered to for p: a user's username and group ids, or a group token's group.
 	Offering(ctx context.Context, p identity.Principal) (username string, groupIDs []string, err error)
 }
@@ -50,6 +52,7 @@ type Queue interface {
 	Subscribe(ctx context.Context, scanID string) (queue.Waiter, error)
 	Job(ctx context.Context, scanID string) (*queue.Job, error)
 	Progress(ctx context.Context, ids []string) (map[string]queue.Progress, error)
+	AdmittedCount(ctx context.Context) (int64, error)
 }
 
 // Records is records.
@@ -58,6 +61,8 @@ type Records interface {
 	Delete(ctx context.Context, scanID string) error
 	SetResume(ctx context.Context, scanID, callbackURL string) error
 	Get(ctx context.Context, scanID string) (*records.Scan, error)
+	LatestBySHA256(ctx context.Context, sha256, userID string, groupIDs []string) (*records.Scan, error)
+	LatestSignatureVersion(ctx context.Context) (string, error)
 }
 
 // Store is the working bucket.
