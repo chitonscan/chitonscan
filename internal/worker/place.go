@@ -410,9 +410,10 @@ func (w *Worker) placed(ctx context.Context, row *records.Scan) error {
 	return w.after(ctx, row)
 }
 
-// after queues the callback, which follows a placement: of a webhook scan.
+// after queues the callback, which follows a placement: of a webhook scan, or of one of the MetaDefender dialect that
+// asked for one.
 func (w *Worker) after(ctx context.Context, row *records.Scan) error {
-	if row.Via != viaWebhook {
+	if row.Via != viaWebhook && row.Via != viaMetadefender {
 		return nil
 	}
 	return w.queueCallback(ctx, row.ID, "", false)

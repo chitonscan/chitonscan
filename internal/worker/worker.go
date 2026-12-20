@@ -119,6 +119,9 @@ type Deps struct {
 	Signatures *Signatures
 	Config     func() *config.Snapshot
 	Log        *slog.Logger
+	// Render is the body of the callback of a scan that was asked for in the MetaDefender dialect, which the worker
+	// cannot build itself, as it cannot import the package that knows the dialect. Nil when that is not served.
+	Render func(*records.Scan) ([]byte, error)
 }
 
 // Worker runs the stages of a scan.
