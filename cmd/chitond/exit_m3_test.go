@@ -501,6 +501,6 @@ func TestExitM3(t *testing.T) {
 
 	for _, role := range []string{"worker", "ingress"} {
 		code := s.stop(t, role)
-		checkStopped(t, role, code, s.logs(role))
+		checkStopped(t, role, code, s.logs(role), wiped...)
 	}
 }
