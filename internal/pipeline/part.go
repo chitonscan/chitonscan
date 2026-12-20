@@ -86,7 +86,7 @@ func (p *Pipeline) rangePart(ctx context.Context, a Artefact, part queue.Part, c
 	case c.Nested && classify(reply) == classPUA:
 		r.add(reply.Signature, KindPUA)
 	default:
-		r = whole(reply, typ, a.Password != "")
+		r = whole(reply, typ, len(a.Passwords) > 0)
 	}
 	partial := c.Length < size
 	// A disk image's chunks say that it was scanned in chunks, however many there are.
@@ -122,7 +122,7 @@ func (p *Pipeline) bundlePart(ctx context.Context, a Artefact, part queue.Part, 
 	case classClean, classMarker:
 		return PartResult{}, nil
 	case classEncrypted, classLimit:
-		return whole(reply, "", a.Password != ""), nil
+		return whole(reply, "", len(a.Passwords) > 0), nil
 	}
 
 	var r PartResult

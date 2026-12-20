@@ -104,6 +104,32 @@ func TestWalkContainerGaps(t *testing.T) {
 	wantFindings(t, "CAB", walkOf(t, sigCAB, cab, setup{split: func(s *Split) { s.WalkAbove = 0 }}))
 }
 
+// Of several passwords, the right one is tried when the first does not open it, and the scan is refused for the password
+// only when none does.
+func TestWalkSeveralPasswords(t *testing.T) {
+	closed := pack(inspect.Format7z, packed{Closed: true, Entries: []packedEntry{{Name: "a", Data: "EVIL"}}})
+	mixed := zipWith(t, plain{"open", "fine"}, locked{"secret", "EVIL"})
+	for name, c := range map[string]struct {
+		typ  string
+		data []byte
+	}{"closed 7-Zip": {sigSevenZip, closed}, "ZIP": {sigZIP, mixed}} {
+		for what, s := range map[string]struct {
+			setup
+			reason string
+		}{
+			"the right one second": {setup{before: []obs.Secret{"wrong"}, password: fakePassword}, ""},
+			"the right one third":  {setup{before: []obs.Secret{"wrong", "worse"}, password: fakePassword}, ""},
+			"none of them":         {setup{before: []obs.Secret{"wrong", "worse"}}, ReasonEncryptedWrongPassword},
+			"the right one only":   {setup{password: fakePassword}, ""},
+		} {
+			w := walkOf(t, c.typ, c.data, s.setup)
+			if w.result.Reason != s.reason || w.result.Rejected != (s.reason != "") {
+				t.Errorf("%s, %s: %+v", name, what, w.result)
+			}
+		}
+	}
+}
+
 func TestWalkContainerPasswords(t *testing.T) {
 	closed := pack(inspect.Format7z, packed{Closed: true, Entries: []packedEntry{{Name: "a", Data: "EVIL"}}})
 	entry := holding(inspect.Format7z, packedEntry{Name: "a", Data: "EVIL", Encrypted: true})
@@ -316,7 +342,7 @@ func TestContainerFailures(t *testing.T) {
 		}
 	}
 	p := New(&byContent{fakeReader: fakeReader{failure: failed}}, evil{}, &fakeHashes{}, nil, 1, config.Defaults)
-	if _, err := p.checkArchive(t.Context(), sigSevenZip, &memory{data: data}, config.Defaults(), "", false); !errors.Is(err, failed) {
+	if _, err := p.checkArchive(t.Context(), sigSevenZip, &memory{data: data}, config.Defaults(), nil, false); !errors.Is(err, failed) {
 		t.Errorf("listing: %v", err)
 	}
 }
@@ -485,7 +511,7 @@ func TestPrepareNeedsAPassword(t *testing.T) {
 		if name == "a bomb, none" {
 			data = pack(inspect.Format7z, packed{Entries: []packedEntry{{Name: "a", Data: "x", Size: 5000}}})
 		}
-		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}, Interactive: c.interactive, Password: c.password})
+		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: data}, Interactive: c.interactive, Passwords: secrets(c.password)})
 		if err != nil {
 			t.Fatal(err)
 		}

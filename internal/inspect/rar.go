@@ -62,7 +62,7 @@ var errRARTimeout = errors.New("inspect: the RAR command ran past rar_timeout")
 // rarAsk is what a request to /rar asks.
 type rarAsk struct {
 	command    string
-	password   string
+	passwords  []string
 	limits     Limits
 	runTimeout time.Duration
 	scratch    int64
@@ -74,7 +74,7 @@ type rarAsk struct {
 func rarRequest(r *http.Request) (rarAsk, error) {
 	var ask rarAsk
 	var err error
-	if ask.password, ask.limits, err = limitsRequest(r); err != nil {
+	if ask.passwords, ask.limits, err = limitsRequest(r); err != nil {
 		return ask, err
 	}
 	q := r.URL.Query()
@@ -130,7 +130,7 @@ func (s *Supervisor) rar(w http.ResponseWriter, r *http.Request) {
 	defer cancel(nil)
 	timer := time.AfterFunc(timeout, func() { cancel(errStalled) })
 	defer timer.Stop()
-	j := &job{s: s, ctx: ctx, dir: dir, password: ask.password, limits: ask.limits, idle: idle{timer, timeout}}
+	j := &job{s: s, ctx: ctx, dir: dir, passwords: ask.passwords, limits: ask.limits, idle: idle{timer, timeout}}
 
 	err = j.store(progress{r.Body, http.NewResponseController(w).SetReadDeadline, timer, timeout})
 	var found rarFound
@@ -193,7 +193,8 @@ func (j *job) confirm(ask rarAsk) (rarFound, error) {
 			continue
 		}
 		j.format, j.file = format, file
-		l, err := j.listRAR()
+		var l Listing
+		err = j.eachPassword(func() (err error) { l, err = j.listRAR(); return err })
 		var fault *ContainerError
 		switch {
 		case err == nil:
@@ -290,7 +291,9 @@ func (s *Supervisor) extractRAR(w http.ResponseWriter, r *http.Request, j *job, 
 		s.fail(w, r, http.StatusInternalServerError, err)
 		return
 	}
-	files, fault, err := j.runRAR(ask, found)
+	var files []rarFile
+	var fault *ContainerError
+	err = j.eachPassword(func() (err error) { files, fault, err = j.runRAR(ask, found); return err })
 	var early *ContainerError
 	switch {
 	case errors.As(err, &early):
@@ -317,6 +320,9 @@ func (s *Supervisor) extractRAR(w http.ResponseWriter, r *http.Request, j *job, 
 // a *ContainerError when the RAR is past a limit or is encrypted, since no files are sent then.
 func (j *job) runRAR(ask rarAsk, found rarFound) ([]rarFile, *ContainerError, error) {
 	out := filepath.Join(j.dir, "out")
+	if err := os.RemoveAll(out); err != nil { // what an earlier password's run wrote
+		return nil, nil, err
+	}
 	if err := os.Mkdir(out, 0o700); err != nil {
 		return nil, nil, err
 	}

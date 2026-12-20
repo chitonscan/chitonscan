@@ -143,7 +143,7 @@ func (s *Server) password(w http.ResponseWriter, r *http.Request, p identity.Pri
 		return problem.With(problem.Schema, "the body is {\"password\": …}, a password of 1 to 1024 bytes")
 	}
 	err = s.Queue.SetPhase(r.Context(), row.ID, queue.PhaseChange{From: queue.PhaseAwaitingPassword,
-		To: queue.PhaseActive, Password: *body.Password, Set: queue.Job{Task: queue.KindScanResume}})
+		To: queue.PhaseActive, Passwords: []string{*body.Password}, Set: queue.Job{Task: queue.KindScanResume}})
 	switch {
 	case errors.Is(err, queue.ErrPhase) || errors.Is(err, queue.ErrAlreadyDecided) || errors.Is(err, queue.ErrNotFound):
 		return problem.New(problem.NotAwaitingPassword)

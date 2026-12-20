@@ -93,7 +93,7 @@ func (s *Server) reference(w http.ResponseWriter, r *http.Request, p identity.Pr
 	}
 	row, err := s.admit(r.Context(), p, Submission{
 		Group: deref(req.Group), Reference: true, Storage: *req.Storage, Target: *req.Path,
-		Password: deref(req.ArchivePassword),
+		Passwords: passwordList(req.ArchivePassword),
 	})
 	return s.accepted202(w, r, row, err)
 }
@@ -129,8 +129,8 @@ func (s *Server) admitAsync(ctx context.Context, p identity.Principal, owner ide
 		s.giveUp(ctx, row.ID)
 		return nil, err
 	}
-	if sub.Password != "" {
-		if err := s.Queue.StorePassword(ctx, row.ID, sub.Password); err != nil {
+	if len(sub.Passwords) > 0 {
+		if err := s.Queue.StorePasswords(ctx, row.ID, sub.Passwords); err != nil {
 			s.giveUp(ctx, row.ID)
 			return nil, problem.Down(problem.DepValkey, err)
 		}

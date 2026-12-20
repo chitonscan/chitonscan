@@ -230,7 +230,7 @@ func TestCancelDuringThePasswordWait(t *testing.T) {
 	if !queued(t, rdb, "finish", "w1:finish") {
 		t.Error("finish is not queued")
 	}
-	err := c.SetPhase(ctx, "w1", PhaseChange{From: PhaseAwaitingPassword, To: PhaseActive, Password: "late",
+	err := c.SetPhase(ctx, "w1", PhaseChange{From: PhaseAwaitingPassword, To: PhaseActive, Passwords: []string{"late"},
 		Set: Job{Task: KindScanResume}})
 	if !errors.Is(err, ErrAlreadyDecided) {
 		t.Errorf("a password for a decided scan: %v", err)
@@ -247,7 +247,7 @@ func TestCancelDuringThePasswordWait(t *testing.T) {
 
 	// A password that was stored, and a scan decided after it: complete deletes it.
 	wait("w2")
-	if err := c.SetPhase(ctx, "w2", PhaseChange{From: PhaseAwaitingPassword, To: PhaseActive, Password: "pw",
+	if err := c.SetPhase(ctx, "w2", PhaseChange{From: PhaseAwaitingPassword, To: PhaseActive, Passwords: []string{"pw"},
 		Set: Job{Task: KindScanResume}}); err != nil {
 		t.Fatal(err)
 	}

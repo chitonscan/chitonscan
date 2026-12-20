@@ -205,13 +205,13 @@ func (w *walker) archive(kind string, r Reader, depth int, location []string) er
 	}
 	switch {
 	case kind == sigISO || kind == sigUDF:
-		extent, err := w.p.viewsMembers(w.ctx, kind, r, w.l, w.a.Password, false, fn)
+		extent, err := w.p.viewsMembers(w.ctx, kind, r, w.l, w.a.Passwords, false, fn)
 		if err != nil {
 			return err
 		}
 		return w.partitions(r, extent, depth, location)
 	case containerFormats[kind] != "":
-		return w.p.containerMembers(w.ctx, kind, r, w.l, w.a.Password, true, fn)
+		return w.p.containerMembers(w.ctx, kind, r, w.l, w.a.Passwords, true, fn)
 	case kind == sigZIP:
 		z, err := w.openZIP(r)
 		if err != nil {
@@ -237,8 +237,8 @@ func (w *walker) openZIP(r Reader) (*zipArchive, error) {
 	if err != nil {
 		return nil, err
 	}
-	z.password = w.a.Password
-	z.open = func() (*reading, error) { return w.p.openContainer(w.ctx, inspect.FormatZIP, r, w.l, w.a.Password) }
+	z.passwords = w.a.Passwords
+	z.open = func() (*reading, error) { return w.p.openContainer(w.ctx, inspect.FormatZIP, r, w.l, w.a.Passwords) }
 	return z, nil
 }
 
@@ -280,9 +280,9 @@ func (w *walker) appended(r Reader, depth int, location []string, marks []int64)
 		case err != nil:
 			return err
 		case bytes.Contains(head, []byte(signature7z)):
-			return w.opened(w.p.containerMembers(w.ctx, sigSevenZip, r, w.l, w.a.Password, false, fn))
+			return w.opened(w.p.containerMembers(w.ctx, sigSevenZip, r, w.l, w.a.Passwords, false, fn))
 		case len(marks) > 0 && w.p.rar != "":
-			err := w.p.containerMembers(withOffsets(w.ctx, marks), sigRAR, r, w.l, w.a.Password, false, fn)
+			err := w.p.containerMembers(withOffsets(w.ctx, marks), sigRAR, r, w.l, w.a.Passwords, false, fn)
 			if errors.Is(err, errNotRAR) {
 				return nil // what no listing confirms is no RAR: it is only the program's bytes
 			}
@@ -403,7 +403,7 @@ func (w *walker) program(body io.Reader, size int64, depth int, location []strin
 	}
 	r := memoryReader(held)
 	c := &checker{p: w.p, l: w.l, above: int64(w.s.ArchiveWalkAbove)}
-	switch err := c.listing(withOffsets(w.ctx, d.RAROffsets), inspect.FormatRAR, r, w.a.Password); {
+	switch err := c.listing(withOffsets(w.ctx, d.RAROffsets), inspect.FormatRAR, r, w.a.Passwords); {
 	case errors.Is(err, errNotRAR):
 		return w.file(whole, size, depth, location)
 	case err != nil && !errors.As(err, new(*corrupt)):

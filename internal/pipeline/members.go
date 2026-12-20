@@ -253,9 +253,9 @@ type zipArchive struct {
 	gaps []span // the bytes that are neither an entry's nor the directory's
 	// deflated is the input of the entry last opened, if it is deflated.
 	deflated *consumed
-	// password and open are how the entries the worker cannot read are read: with no open, they are only marked.
-	password obs.Secret
-	open     func() (*reading, error)
+	// passwords and open are how the entries the worker cannot read are read: with no open, they are only marked.
+	passwords []obs.Secret
+	open      func() (*reading, error)
 }
 
 // consumed counts what a decompressor takes of its input. It reads bytes one at a time, so compress/flate takes no
@@ -383,7 +383,7 @@ func readable(method uint16) bool {
 // path, are checked like any other entry's.
 func (z *zipArchive) members(ctx context.Context, fn func(member) error) error {
 	var other *reading
-	if z.open != nil && z.needsReader(z.password) {
+	if z.open != nil && z.needsReader(z.passwords) {
 		var err error
 		if other, err = z.open(); err != nil {
 			return err

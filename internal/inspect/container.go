@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,9 +59,11 @@ type Limits struct {
 
 // Container is one to be read.
 type Container struct {
-	Format   string
-	Password obs.Secret
-	Limits   Limits
+	Format string
+	// Passwords are tried in order, at most MaxPasswords: an archive, and for 7-Zip each of its entries, is opened with
+	// the first that opens it. None for a container that needs none.
+	Passwords []obs.Secret
+	Limits    Limits
 	// For FormatRAR: the operator's command (an absolute path in the inspector), the limits of its runs, and the offsets
 	// of the Rar! marks of a program that has one appended; none for an artefact that is a RAR itself.
 	Command    string
@@ -118,6 +121,9 @@ type Listing struct {
 	Dictionary int64 `json:"dictionary"`
 }
 
+// MaxPasswords is how many passwords a container may be given.
+const MaxPasswords = 10
+
 // What can be wrong with a container. Anything else that fails is the inspector's failure, and says nothing of it.
 const (
 	ErrorCorrupt     = "corrupt"     // it cannot be read
@@ -158,6 +164,9 @@ type trailer struct {
 
 // post sends a container to the inspector. A failure to read src is returned as src gave it, wrapped.
 func (c *Client) post(ctx context.Context, src io.Reader, job Container, list bool) (*http.Response, error) {
+	if len(job.Passwords) > MaxPasswords || slices.Contains(job.Passwords, "") {
+		return nil, fmt.Errorf("inspect: at most %d passwords, none of them empty", MaxPasswords)
+	}
 	q := c.query()
 	path := "/container"
 	if job.Format == FormatRAR {
@@ -187,8 +196,8 @@ func (c *Client) post(ctx context.Context, src io.Reader, job Container, list bo
 	if err != nil {
 		return nil, err
 	}
-	if job.Password != "" {
-		req.Header.Set(passwordHeader, base64.StdEncoding.EncodeToString([]byte(string(job.Password))))
+	for _, p := range job.Passwords {
+		req.Header.Add(passwordHeader, base64.StdEncoding.EncodeToString([]byte(string(p))))
 	}
 	resp, err := c.http.Do(req)
 	switch {

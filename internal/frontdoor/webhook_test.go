@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +84,7 @@ func TestWebhookAccepted(t *testing.T) {
 		row.Submitter != "ident-alice" {
 		t.Errorf("row %+v", row)
 	}
-	if e.passwords[b.ScanID] != hookPassword {
+	if !slices.Equal(e.passwords[b.ScanID], []string{hookPassword}) {
 		t.Error("the archive password is stored")
 	}
 	if len(e.tasks) != 1 || e.tasks[0].Kind != queue.KindPrepare || e.tasks[0].ScanID != b.ScanID {
@@ -276,7 +277,7 @@ func TestWebhookFailures(t *testing.T) {
 		{"the queue is full", "Reserve", queue.ErrQueueFull, 503, problem.QueueFull, [4]int{}},
 		{"the owner's share is full", "Reserve", queue.ErrOwnerShare, 429, problem.OwnerShare, [4]int{}},
 		{"PostgreSQL down", "Insert", unreachable, 503, problem.DependencyUnavailable, [4]int{}},
-		{"the password is not stored", "StorePassword", unreachable, 503, problem.DependencyUnavailable, [4]int{}},
+		{"the password is not stored", "StorePasswords", unreachable, 503, problem.DependencyUnavailable, [4]int{}},
 		{"the scan is not activated", "SetPhase", unreachable, 503, problem.DependencyUnavailable, [4]int{}},
 		{"the authorisation is not read", "CanSubmit", unreachable, 503, problem.DependencyUnavailable, [4]int{}},
 	} {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +34,7 @@ func TestSubmitAnUpload(t *testing.T) {
 	var waiter queue.Waiter
 	id, err := e.s.Submit(context.Background(), alice, Submission{
 		Via: ViaMetadefender, Name: "a.zip", Group: "team", Body: strings.NewReader("hello"), Length: 5,
-		Password: "s3cret", Waiter: &waiter,
+		Passwords: []string{"s3cret", "second"}, Waiter: &waiter,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +44,7 @@ func TestSubmitAnUpload(t *testing.T) {
 		job.Phase != queue.PhaseActive {
 		t.Errorf("row %+v, job %+v", row, job)
 	}
-	if e.passwords[id] != "s3cret" || string(e.objects["artefacts/"+id+"/original"]) != "hello" {
+	if !slices.Equal(e.passwords[id], []string{"s3cret", "second"}) || string(e.objects["artefacts/"+id+"/original"]) != "hello" {
 		t.Errorf("password %q, stored %q", e.passwords[id], e.objects["artefacts/"+id+"/original"])
 	}
 	if len(e.tasks) != 1 || !isTask(e.tasks[0], queue.KindPrepare, id) {
@@ -64,7 +65,11 @@ func TestSubmitRefusals(t *testing.T) {
 		code string
 	}{
 		"a name with a control character": {Submission{Name: "a\nb", Body: body(), Length: 1}, problem.Schema},
-		"a body above the limit":          {Submission{Body: body(), Length: testMax + 1}, problem.TooLarge},
+		"more passwords than the most":    {Submission{Body: body(), Length: 1, Passwords: make11()}, problem.Schema},
+		"an empty password":               {Submission{Body: body(), Length: 1, Passwords: []string{"a", ""}}, problem.Schema},
+		"a password too long": {
+			Submission{Body: body(), Length: 1, Passwords: []string{strings.Repeat("p", maxPassword+1)}}, problem.Schema},
+		"a body above the limit": {Submission{Body: body(), Length: testMax + 1}, problem.TooLarge},
 		"a reference to a location that delivers only": {
 			Submission{Reference: true, Storage: "drop", Target: "a"}, problem.StorageCapability},
 	} {
@@ -296,4 +301,13 @@ func TestMount(t *testing.T) {
 			e.s.Mount(prefix, http.NotFoundHandler())
 		}()
 	}
+}
+
+// make11 is one password more than a scan may have.
+func make11() []string {
+	out := make([]string, maxPasswords+1)
+	for i := range out {
+		out[i] = strings.Repeat("p", i+1)
+	}
+	return out
 }

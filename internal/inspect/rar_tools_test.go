@@ -63,7 +63,7 @@ func TestRARTool(t *testing.T) {
 		{"dups5.rar", "", []string{"x(1).txt=two\n", "x.txt=one\n"}},
 		{"attrs5.rar", "", []string{"locked.txt=locked\n"}},
 	} {
-		job.Password = obs.Secret(c.password)
+		job.Passwords = secrets(c.password)
 		data := rarSample(t, c.file)
 		got, layout, err := read(t, i, bytes.NewReader(data), job)
 		if !slices.Equal(sorted(got), c.want) || err != nil {
@@ -76,15 +76,24 @@ func TestRARTool(t *testing.T) {
 			continue
 		}
 		for _, wrong := range []obs.Secret{"", "wrong"} {
-			job.Password = wrong
+			job.Passwords = secrets(string(wrong))
 			if _, _, err := read(t, i, bytes.NewReader(data), job); kind(err) != ErrorPassword {
 				t.Errorf("%s with %d bytes of password: %v", c.file, len(string(wrong)), err)
 			}
 		}
+		// Of several, the first that opens it does, and when none does it is the password that is refused.
+		job.Passwords = secrets("wrong", c.password, "worse")
+		if got, _, err := read(t, i, bytes.NewReader(data), job); err != nil || !slices.Equal(sorted(got), c.want) {
+			t.Errorf("%s with the right password second: %q, %v", c.file, got, err)
+		}
+		job.Passwords = secrets("wrong", "worse")
+		if _, _, err := read(t, i, bytes.NewReader(data), job); kind(err) != ErrorPassword {
+			t.Errorf("%s with two wrong passwords: %v", c.file, err)
+		}
 	}
 
 	// The command says which version read the archive.
-	job.Password = ""
+	job.Passwords = nil
 	c, err := i.client.OpenContainer(t.Context(), bytes.NewReader(rarSample(t, "basic5.rar")), job)
 	if err != nil {
 		t.Fatal(err)

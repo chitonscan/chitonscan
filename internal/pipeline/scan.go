@@ -159,7 +159,7 @@ func (p *Pipeline) Scan(ctx context.Context, a Artefact, emit func(queue.Part) e
 			out.Result.add(reply.Signature, KindPUA)
 		}
 	default:
-		out.Result = whole(reply, a.Type, a.Password != "")
+		out.Result = whole(reply, a.Type, len(a.Passwords) > 0)
 	}
 	out.Result.Detail.SignatureVersion = a.SignatureVersion
 	return out, nil

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,8 +45,9 @@ type Submission struct {
 	// Webhook is what a scan of an artefact that is fetched adds to its reservation.
 	Webhook *Hook
 
-	// Password is the archive password of a scan whose body is not multipart, or of one with no body.
-	Password string
+	// Passwords are the archive passwords of a scan whose body is not multipart, or of one with no body, in the order
+	// they are tried: at most maxPasswords, each at most maxPassword bytes.
+	Passwords []string
 	// Resume is the address of the callback, for a scan that has none in its Webhook.
 	Resume string
 
@@ -86,6 +88,9 @@ func (s *Server) admit(ctx context.Context, p identity.Principal, sub Submission
 		return nil, errors.New("frontdoor: a submission with nothing to scan")
 	case !validName(sub.Name):
 		return nil, problem.With(problem.Schema, "name is at most 255 characters, none of them a control character")
+	}
+	if !validPasswords(sub.Passwords) {
+		return nil, problem.With(problem.Schema, "there are at most 10 archive passwords, each of 1 to 1024 bytes")
 	}
 	// A session's uploads are the dashboard's, and are delivered to a storage location; a token's are not. A reference is
 	// for a token: a webhook's callback is signed with a token's key.
@@ -174,5 +179,12 @@ func (s *Server) Mount(prefix string, h http.Handler) {
 			s.limitUnread(w)
 		}
 		inner.ServeHTTP(w, r)
+	})
+}
+
+// validPasswords is whether the archive passwords are few enough, and each non-empty and short enough.
+func validPasswords(passwords []string) bool {
+	return len(passwords) <= maxPasswords && !slices.ContainsFunc(passwords, func(p string) bool {
+		return p == "" || len(p) > maxPassword
 	})
 }

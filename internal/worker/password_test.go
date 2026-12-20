@@ -23,7 +23,7 @@ func (e *env) interactive(id string, body []byte) *queue.Job {
 // needsPassword is a Prepare that finds the archive's headers encrypted until it is given the password.
 func needsPassword(password string) func(pipeline.Artefact) pipeline.Prepared {
 	return func(a pipeline.Artefact) pipeline.Prepared {
-		if string(a.Password) != password {
+		if len(a.Passwords) == 0 || string(a.Passwords[0]) != password {
 			return pipeline.Prepared{Type: "sevenzip", NeedsPassword: true}
 		}
 		return pipeline.Prepared{Type: "sevenzip", Found: pipeline.PartResult{Detail: pipeline.Detail{SignatureVersion: "daily-1"}}}
@@ -133,7 +133,7 @@ func TestResumeRunsTheChecksWithThePassword(t *testing.T) {
 	}
 	// The user posts the password: the phase is active again, the password kept, the task the resume.
 	e.f.jobs["s"].Phase, e.f.jobs["s"].Task = queue.PhaseActive, queue.KindScanResume
-	e.f.passwords["s"] = "pw"
+	e.f.passwords["s"] = []string{"pw"}
 	e.p.result = &pipeline.PartResult{Detail: pipeline.Detail{SignatureVersion: "daily-1"}}
 	resumed := e.f.job("s")
 	if err := e.w.Scan(t.Context(), &resumed, nil); err != nil {
@@ -147,7 +147,7 @@ func TestResumeRunsTheChecksWithThePassword(t *testing.T) {
 	if _, ok := e.f.parts["s"][keyPrepare]; !ok {
 		t.Error("what the checks found is kept under prepare")
 	}
-	if !e.p.got.Interactive || e.p.got.Password != "pw" {
+	if !e.p.got.Interactive || len(e.p.got.Passwords) != 1 || e.p.got.Passwords[0] != "pw" {
 		t.Errorf("artefact %+v", e.p.got)
 	}
 	// A task that comes again, the checks done, does not run them again.
@@ -168,7 +168,7 @@ func TestResumeRejectedByTheChecks(t *testing.T) {
 	if err := e.w.Prepare(t.Context(), job); err != nil {
 		t.Fatal(err)
 	}
-	e.f.passwords["s"] = "pw"
+	e.f.passwords["s"] = []string{"pw"}
 	e.p.prepare = func(pipeline.Artefact) pipeline.Prepared {
 		p := pipeline.Prepared{Type: "sevenzip", Decided: true}
 		p.Found.Rejected, p.Found.Reason = true, pipeline.ReasonBombLimit
@@ -207,7 +207,7 @@ func TestWalkWaitsForThePassword(t *testing.T) {
 	}
 	// The password comes: the walk is made again and ends.
 	e.f.jobs["s"].Phase = queue.PhaseActive
-	e.f.passwords["s"] = "pw"
+	e.f.passwords["s"] = []string{"pw"}
 	e.p.result = &pipeline.PartResult{Detail: pipeline.Detail{SignatureVersion: "daily-1"}}
 	resumed := e.f.job("s")
 	if err := e.w.Scan(t.Context(), &resumed, nil); err != nil {

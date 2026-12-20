@@ -28,7 +28,7 @@ type fake struct {
 	fail       map[string]error              // by method name
 
 	jobs      map[string]*queue.Job
-	passwords map[string]string
+	passwords map[string][]string
 	tasks     []queue.Task
 	rows      map[string]*records.Scan
 	objects   map[string][]byte
@@ -53,7 +53,7 @@ func newFake() *fake {
 			"change":     {Kind: identity.KindSession, UserID: "u-alice", Name: "alice", PasswordChange: true},
 			"mfa":        {Kind: identity.KindSession, UserID: "u-alice", Name: "alice", MFAPending: true},
 		},
-		fail: map[string]error{}, jobs: map[string]*queue.Job{}, passwords: map[string]string{},
+		fail: map[string]error{}, jobs: map[string]*queue.Job{}, passwords: map[string][]string{},
 		rows: map[string]*records.Scan{}, objects: map[string][]byte{}, waiters: map[string][]chan struct{}{},
 		idem: map[string]string{}, progress: map[string]queue.Progress{},
 	}
@@ -211,8 +211,8 @@ func (f *fake) SetPhase(ctx context.Context, id string, ch queue.PhaseChange) er
 		return queue.ErrPhase
 	}
 	j.Phase, j.Stage, j.Task = ch.To, ch.Set.Stage, ch.Set.Task
-	if ch.Password != "" {
-		f.passwords[id] = ch.Password
+	if len(ch.Passwords) > 0 {
+		f.passwords[id] = ch.Passwords
 	}
 	j.SHA256, j.SHA1, j.MD5, j.Size = ch.SHA256, ch.SHA1, ch.MD5, ch.Size
 	return nil
@@ -252,13 +252,13 @@ func (f *fake) Enqueue(ctx context.Context, t queue.Task) error {
 	return nil
 }
 
-func (f *fake) StorePassword(_ context.Context, id, password string) error {
-	if err := f.failure("StorePassword"); err != nil {
+func (f *fake) StorePasswords(_ context.Context, id string, passwords []string) error {
+	if err := f.failure("StorePasswords"); err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.passwords[id] = password
+	f.passwords[id] = passwords
 	return nil
 }
 

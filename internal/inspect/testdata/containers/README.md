@@ -10,6 +10,8 @@ Small containers for the tests of the inspector's image, made with Debian trixie
 | `locked.7z` | `7z a -p`, its names readable |
 | `zipcrypto.zip` | `7z a -tzip -p -mem=ZipCrypto` |
 | `aes.zip`, `bzip2.zip` | `7z a -tzip`, with `-mem=AES256 -p` and `-mm=BZip2` |
+| `mixed.zip`, `mixed-aes.zip` | `7z a -tzip`, run three times on the one archive: `one.txt` with `-p` (`sec ret`), `two.txt` with `-pother`, and `plain.txt`, the word `plain`, with none; the second archive with `-mem=AES256`, the first with `-mem=ZipCrypto` |
+| `lookalike.zip` | `7z a -tzip -p -mem=ZipCrypto` of `one.txt`; the password `lk734` is not its password, but passes the check of the entry's header, so that 7-Zip finds the checksum fails: the one in 256 |
 | `plain.cab`, `plain.cpio`, `plain.ar`, `plain.squashfs` | `gcab -c`, `cpio -o -H newc`, `ar rcD`, `mksquashfs` |
 | `one.lzma` | `xz --format=lzma`, of `one.txt` |
 | `big-dictionary.7z` | `7z a -m0=lzma2:d=64m`, of 64 MiB of zeros |

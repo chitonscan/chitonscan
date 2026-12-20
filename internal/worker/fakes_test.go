@@ -42,7 +42,7 @@ type fake struct {
 
 	jobs       map[string]*queue.Job
 	parts      map[string]map[string]queue.PartResult
-	passwords  map[string]string
+	passwords  map[string][]string
 	tasks      []string // kind:scan
 	rows       map[string]records.Completion
 	scans      map[string]*records.Scan   // the rows as Get gives them
@@ -57,7 +57,7 @@ type fake struct {
 
 func newFake() *fake {
 	return &fake{fail: map[string]error{}, jobs: map[string]*queue.Job{}, parts: map[string]map[string]queue.PartResult{},
-		passwords: map[string]string{}, rows: map[string]records.Completion{}, scans: map[string]*records.Scan{},
+		passwords: map[string][]string{}, rows: map[string]records.Completion{}, scans: map[string]*records.Scan{},
 		payloads: map[string]json.RawMessage{}, running: map[string]bool{},
 		received: time.Now().Add(-time.Minute), objects: map[string][]byte{}}
 }
@@ -129,7 +129,7 @@ func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) erro
 		j.WaitUntil = ch.Set.WaitUntil
 	case ch.From == queue.PhaseAwaitingPassword:
 		j.Phase = ch.To
-		f.passwords[id] = ch.Password
+		f.passwords[id] = ch.Passwords
 	}
 	if ch.SHA256 != "" {
 		j.SHA256, j.SHA1, j.MD5, j.Size = ch.SHA256, ch.SHA1, ch.MD5, ch.Size
@@ -185,13 +185,17 @@ func (f *fake) queued(kind, id string) bool {
 	return false
 }
 
-func (f *fake) Password(_ context.Context, id string) (obs.Secret, error) {
-	if err := f.failure("Password"); err != nil {
-		return "", err
+func (f *fake) Passwords(_ context.Context, id string) ([]obs.Secret, error) {
+	if err := f.failure("Passwords"); err != nil {
+		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return obs.Secret(f.passwords[id]), nil
+	var out []obs.Secret
+	for _, p := range f.passwords[id] {
+		out = append(out, obs.Secret(p))
+	}
+	return out, nil
 }
 
 // PartDone keeps the first result for a key and decides as partDone does for the keys M1 has: infected at once, and
@@ -650,7 +654,7 @@ func (p *fakePipeline) Scan(_ context.Context, a pipeline.Artefact, _ func(queue
 	if p.during != nil {
 		p.during()
 	}
-	if p.needs && a.Password == "" && (p.walk == nil || a.Split != nil) {
+	if p.needs && len(a.Passwords) == 0 && (p.walk == nil || a.Split != nil) {
 		return pipeline.Scanned{NeedsPassword: true}, nil
 	}
 	if p.walk != nil && a.Split == nil {

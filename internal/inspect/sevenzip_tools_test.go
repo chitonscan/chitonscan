@@ -41,7 +41,7 @@ func TestSevenZip(t *testing.T) {
 		{file: "plain.squashfs", format: FormatSquashFS},
 		{file: "bzip2.zip", format: FormatZIP},
 	} {
-		job := Container{Format: c.format, Password: obs.Secret(c.password), Limits: wide}
+		job := Container{Format: c.format, Passwords: secrets(c.password), Limits: wide}
 		got, layout, err := read(t, i, bytes.NewReader(container(t, c.file)), job)
 		slices.Sort(got)
 		if err != nil || !slices.Equal(got, want) {
@@ -54,7 +54,7 @@ func TestSevenZip(t *testing.T) {
 			continue
 		}
 		for _, wrong := range []obs.Secret{"", "wrong"} {
-			job.Password = wrong
+			job.Passwords = secrets(string(wrong))
 			if _, _, err := read(t, i, bytes.NewReader(container(t, c.file)), job); kind(err) != ErrorPassword {
 				t.Errorf("%s with %d bytes of password: %v", c.file, len(string(wrong)), err)
 			}
@@ -133,5 +133,67 @@ func TestSevenZipMemory(t *testing.T) {
 				t.Errorf("%s with %d: %v, want %q", c.file, memory, err, want)
 			}
 		}
+	}
+}
+
+// Several passwords: each encrypted entry is opened by the first that opens it, and the scan is refused for the password
+// only when none does.
+func TestSevenZipSeveralPasswords(t *testing.T) {
+	i := newInspector(t, imageExec, imageMagika, imageBinwalk, imageSevenZip, time.Minute)
+	text := strings.Repeat("a line of text in a file\n", 200)
+	all := []string{"one.txt=" + text, "plain.txt=plain", "two.txt=second\n"}
+	for _, c := range []struct {
+		name, file string
+		passwords  []string
+		want       []string // what is read before the end
+		kind       string   // how it ends
+	}{
+		{"each entry has its own, the first one right", "mixed.zip", []string{"sec ret", "other"}, all, ""},
+		{"the right ones are not first", "mixed.zip", []string{"wrong", "other", "sec ret"}, all, ""},
+		{"AES, the right ones last", "mixed-aes.zip", []string{"wrong", "other", "sec ret"}, all, ""},
+		{"none for the second entry", "mixed.zip", []string{"sec ret", "wrong"}, all[:2], ErrorPassword},
+		{"none for any", "mixed.zip", []string{"wrong", "worse"}, nil, ErrorPassword},
+		{"one is not enough", "mixed.zip", []string{"sec ret"}, []string{"one.txt=" + text, "plain.txt=plain"}, ErrorPassword},
+		// A wrong password that passes the check of the header: the checksum fails, and the next is tried.
+		{"a lookalike, then the right one", "lookalike.zip", []string{"lk734", "sec ret"}, []string{"one.txt=" + text}, ""},
+		{"a lookalike alone", "lookalike.zip", []string{"lk734"}, nil, ErrorPassword},
+		{"a lookalike, then another", "lookalike.zip", []string{"lk734", "wrong"}, nil, ErrorPassword},
+	} {
+		job := Container{Format: FormatZIP, Passwords: secrets(c.passwords...), Limits: wide}
+		got, _, err := read(t, i, bytes.NewReader(container(t, c.file)), job)
+		slices.Sort(got)
+		names := make([]string, len(got))
+		for n, g := range got {
+			names[n], _, _ = strings.Cut(g, "=")
+		}
+		if kind(err) != c.kind || !slices.Equal(got, c.want) && (c.kind == "" || len(got) > len(c.want)) {
+			t.Errorf("%s: read %v, %v; want %d entries, ending %q", c.name, names, err, len(c.want), c.kind)
+		}
+	}
+
+	// The most there may be, and no more.
+	many := make([]string, MaxPasswords+1)
+	for n := range many {
+		many[n] = "p" + strings.Repeat("x", n)
+	}
+	job := Container{Format: FormatZIP, Passwords: secrets(many...), Limits: wide}
+	if _, err := i.client.OpenContainer(t.Context(), bytes.NewReader(container(t, "mixed.zip")), job); err == nil {
+		t.Error("more than the most passwords were sent")
+	}
+	job.Passwords = secrets(many[:MaxPasswords-1]...)
+	job.Passwords = append(job.Passwords, "sec ret")
+	if _, err := i.client.ListContainer(t.Context(), bytes.NewReader(container(t, "mixed.zip")), job); err != nil {
+		t.Errorf("the most passwords: %v", err)
+	}
+
+	// 7-Zip with encrypted headers is opened by the first password that opens them.
+	got, _, err := read(t, i, bytes.NewReader(container(t, "closed.7z")),
+		Container{Format: Format7z, Passwords: secrets("wrong", "sec ret"), Limits: wide})
+	if err != nil || len(got) != 2 {
+		t.Errorf("closed headers, the second password: %v, %v", got, err)
+	}
+	if _, _, err := read(t, i, bytes.NewReader(container(t, "closed.7z")),
+		Container{Format: Format7z, Passwords: secrets("wrong", "worse"), Limits: wide}); kind(err) != ErrorPassword {
+		t.Errorf("closed headers, no password: %v", err)
 	}
 }

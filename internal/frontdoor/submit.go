@@ -31,6 +31,8 @@ const (
 	framing = 1 << 20
 	// maxPassword is the longest archive password, in bytes.
 	maxPassword = 1024
+	// maxPasswords is how many archive passwords a scan may have, which are tried in the order given.
+	maxPasswords = 10
 	// maxName is the longest file name, in characters.
 	maxName = 255
 	// cleanupTimeout bounds what follows an upload, which goes on though the client may have gone.
@@ -287,8 +289,8 @@ func (s *Server) receive(reqCtx context.Context, row *records.Scan, sub Submissi
 	if err := s.insert(ctx, row); err != nil {
 		return store.Hashes{}, false, failed(err)
 	}
-	if sub.Password != "" {
-		if err := s.Queue.StorePassword(ctx, row.ID, sub.Password); err != nil {
+	if len(sub.Passwords) > 0 {
+		if err := s.Queue.StorePasswords(ctx, row.ID, sub.Passwords); err != nil {
 			return store.Hashes{}, true, problem.Down(problem.DepValkey, err)
 		}
 	}
@@ -330,7 +332,7 @@ func (s *Server) filePart(ctx context.Context, parts *multipart.Reader, id strin
 			return nil, problem.With(problem.Schema, "archivePassword is at most 1024 bytes")
 		}
 		if len(password) > 0 {
-			if err := s.Queue.StorePassword(ctx, id, string(password)); err != nil {
+			if err := s.Queue.StorePasswords(ctx, id, []string{string(password)}); err != nil {
 				return nil, problem.Down(problem.DepValkey, err)
 			}
 		}

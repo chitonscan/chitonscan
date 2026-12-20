@@ -46,7 +46,7 @@ type Queue interface {
 	SetPhase(ctx context.Context, scanID string, ch queue.PhaseChange) error
 	Cancel(ctx context.Context, scanID, reason string) error // shared with web
 	Enqueue(ctx context.Context, t queue.Task) error
-	StorePassword(ctx context.Context, scanID, password string) error
+	StorePasswords(ctx context.Context, scanID string, passwords []string) error
 	Subscribe(ctx context.Context, scanID string) (queue.Waiter, error)
 	Job(ctx context.Context, scanID string) (*queue.Job, error)
 	Progress(ctx context.Context, ids []string) (map[string]queue.Progress, error)
