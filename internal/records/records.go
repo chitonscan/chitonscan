@@ -150,18 +150,68 @@ func (s *Store) Get(ctx context.Context, id string) (*Scan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("records: get %s: %w", id, err)
 	}
-	if sc.State != "completed" {
-		return &sc, nil
-	}
-	rows, err = s.pool.Query(ctx, `SELECT signature, kind, severity, location FROM scan_findings
-		WHERE scan_id = $1 ORDER BY n`, id)
-	if err != nil {
-		return nil, fmt.Errorf("records: get %s: findings: %w", id, err)
-	}
-	if sc.Findings, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Finding]); err != nil {
-		return nil, fmt.Errorf("records: get %s: findings: %w", id, err)
+	if err := s.findings(ctx, &sc); err != nil {
+		return nil, err
 	}
 	return &sc, nil
+}
+
+// findings reads the findings of sc into it, when it is completed.
+func (s *Store) findings(ctx context.Context, sc *Scan) error {
+	if sc.State != "completed" {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT signature, kind, severity, location FROM scan_findings
+		WHERE scan_id = $1 ORDER BY n`, sc.ID)
+	if err != nil {
+		return fmt.Errorf("records: get %s: findings: %w", sc.ID, err)
+	}
+	if sc.Findings, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Finding]); err != nil {
+		return fmt.Errorf("records: get %s: findings: %w", sc.ID, err)
+	}
+	return nil
+}
+
+// LatestBySHA256 is the completed scan with that sha256 and the newest completed_at, among the caller's own scans and
+// those of the groups it may view, with its findings. The caller's scope is part of the one query, so that a scan it
+// may
+// not see is never read. ErrNotFound when there is none. It reads the partial index scans_sha256_completed.
+func (s *Store) LatestBySHA256(ctx context.Context, sha256, userID string, groupIDs []string) (*Scan, error) {
+	var user any
+	if userID != "" {
+		user = userID
+	}
+	rows, err := s.pool.Query(ctx, "SELECT "+columns+` FROM scans WHERE sha256 = $1 AND state = 'completed'
+		AND (user_id = $2 OR group_id = ANY($3)) ORDER BY completed_at DESC, id DESC LIMIT 1`,
+		sha256, user, append([]string{}, groupIDs...))
+	if err != nil {
+		return nil, fmt.Errorf("records: latest by sha256: %w", err)
+	}
+	sc, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[Scan])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("records: latest by sha256: %w", err)
+	}
+	if err := s.findings(ctx, &sc); err != nil {
+		return nil, err
+	}
+	return &sc, nil
+}
+
+// LatestSignatureVersion is the signature version of the newest completed scan that has one, or "" when none has.
+func (s *Store) LatestSignatureVersion(ctx context.Context) (string, error) {
+	var v string
+	err := s.pool.QueryRow(ctx, `SELECT signature_version FROM scans WHERE signature_version IS NOT NULL
+		ORDER BY completed_at DESC LIMIT 1`).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("records: latest signature version: %w", err)
+	}
+	return v, nil
 }
 
 // List is one page of the scans the caller may see: its own and those of the groups it may view, newest first, from
