@@ -136,6 +136,9 @@ func (s *Server) statusz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(b)
 }
 
+// Version is the version of the running binary.
+func Version() string { return version() }
+
 // version is the main module's version, as the Go toolchain stamped it into the binary.
 func version() string {
 	if bi, ok := debug.ReadBuildInfo(); ok {
