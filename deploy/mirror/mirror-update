@@ -1,0 +1,21 @@
+#!/bin/sh
+# Keeps the databases in /data/db up to date: runs `cvd update`, waits MIRROR_INTERVAL seconds (1800 by default), and
+# repeats. A failed update is logged and waited out like a success, so the container never ends for it. cvdupdate keeps
+# to the ClamAV CDN's rate limits and is its only client. The configuration, the list of databases and the logs are in
+# /data too; a configuration that lists other databases is just those files there.
+interval=${MIRROR_INTERVAL:-1800}
+case $interval in
+'' | *[!0-9]* | 0)
+	echo "mirror-update: MIRROR_INTERVAL must be a whole number of seconds above 0, not '$interval'" >&2
+	exit 2
+	;;
+esac
+cfg=/data/config.json
+[ -f "$cfg" ] || cvd config set --config "$cfg" --dbdir /data/db --logdir /data/log || exit 1
+
+trap 'exit 0' TERM INT
+while :; do
+	cvd update --config "$cfg" || echo "mirror-update: cvd update failed, trying again in $interval s" >&2
+	sleep "$interval" &
+	wait $!
+done

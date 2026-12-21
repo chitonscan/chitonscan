@@ -1,0 +1,3 @@
+#!/bin/sh
+# Serves the databases over TLS on :8443, with the certificate and key at /tls/tls.crt and /tls/tls.key.
+exec nginx -c /etc/nginx/nginx.conf

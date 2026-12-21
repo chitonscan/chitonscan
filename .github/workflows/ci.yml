@@ -245,6 +245,26 @@ jobs:
           if out="$(docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges chitonscan-chitond:ci 2>&1)"; then echo "started: $out"; exit 1; fi
           echo "$out" | grep -q 'CHITOND_ROLE is'
 
+  # The signature mirror image, run as the pod runs it against an origin and a certificate authority of the test's own:
+  # mirror-update fetches a database and waits out a failure, and mirror-serve answers it over TLS and refuses the rest.
+  # Nothing reaches the ClamAV CDN.
+  mirror-image:
+    name: mirror image (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build the mirror image
+        run: docker build -t chitonscan-mirror:ci -f deploy/mirror/Dockerfile .
+      - name: Updates and serves as a pod runs it
+        run: deploy/mirror/test.sh chitonscan-mirror:ci
+
   inspector:
     name: inspector image (${{ matrix.arch }})
     needs: test

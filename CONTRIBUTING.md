@@ -32,6 +32,14 @@ and run one at a time (`TestDeployed`, `TestDeployedWebhooks`, `TestDeployedSign
 go test -tags deployed -timeout 30m -run '^TestDeployed$' -v ./cmd/chitond
 ```
 
+The signature mirror image is tested against an origin and a certificate authority the test makes, so nothing reaches the
+ClamAV CDN. It needs docker, curl and openssl:
+
+```sh
+docker build -t chitonscan-mirror -f deploy/mirror/Dockerfile .
+deploy/mirror/test.sh chitonscan-mirror
+```
+
 The inspector's tool tests need binwalk-pipe and magika-pipe, so they run inside the inspector image, as its pod runs it,
 and the tests of its seccomp filter run there too:
 
