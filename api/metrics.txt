@@ -9,6 +9,7 @@ chitond_dependency_up gauge dependency 1 when this pod's latest call to the depe
 chitond_hash_matches_total counter source Hash matches, by source.
 chitond_held_uploads gauge - Scans whose upload is held.
 chitond_placements_total counter kind,result,reason Deliveries to storage locations, by kind, result and reason.
+chitond_pod_deletion_cost_writes_total counter result Writes of this worker's pod-deletion cost to its Pod, by result.
 chitond_queue_depth gauge queue Tasks waiting in each queue.
 chitond_queue_oldest_age_seconds gauge queue Age of the oldest task waiting in each queue.
 chitond_queue_wait_seconds histogram queue Time a task waited in its queue before a worker started it.

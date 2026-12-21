@@ -237,33 +237,38 @@ func workerRole(s shared, configDir string) (role, error) {
 		return out
 	})
 
-	return role{
-		parts: []part{
-			tasks.Run,
-			func(ctx context.Context) error {
-				return w.Heartbeat(ctx, s.pod, s.dep.Worker.Slots, tasks.Busy, config.Heartbeat)
-			},
-			func(ctx context.Context) error {
-				queue.RunPeriodic(ctx, queue.NewClient(s.valkey), slices.Collect(maps.Keys(w.Handlers().Periodic)), time.Now, s.log)
-				return nil
-			},
-			func(ctx context.Context) error { reads.first(ctx); return nil },
-			lists.Run,
-			func(ctx context.Context) error {
-				c := settings()
-				err := st.CheckLifecycle(ctx, time.Duration(c.ScanMaxWait)+time.Duration(c.ScanTimeout))
-				if err == nil {
-					obs.BucketLifecycleOK.Set(1)
-				} else if ctx.Err() == nil {
-					obs.BucketLifecycleOK.Set(0)
-					warning := err.Error()
-					lifecycle.Store(&warning)
-					s.log.Warn("the working bucket's lifecycle rules", "err", err)
-				}
-				return nil
-			},
+	parts := []part{
+		tasks.Run,
+		func(ctx context.Context) error {
+			return w.Heartbeat(ctx, s.pod, s.dep.Worker.Slots, tasks.Busy, config.Heartbeat)
 		},
-		rest: []part{signatures.Run},
+		func(ctx context.Context) error {
+			queue.RunPeriodic(ctx, queue.NewClient(s.valkey), slices.Collect(maps.Keys(w.Handlers().Periodic)), time.Now, s.log)
+			return nil
+		},
+		func(ctx context.Context) error { reads.first(ctx); return nil },
+		lists.Run,
+		func(ctx context.Context) error {
+			c := settings()
+			err := st.CheckLifecycle(ctx, time.Duration(c.ScanMaxWait)+time.Duration(c.ScanTimeout))
+			if err == nil {
+				obs.BucketLifecycleOK.Set(1)
+			} else if ctx.Err() == nil {
+				obs.BucketLifecycleOK.Set(0)
+				warning := err.Error()
+				lifecycle.Store(&warning)
+				s.log.Warn("the working bucket's lifecycle rules", "err", err)
+			}
+			return nil
+		},
+	}
+	if cost := podCostPart(s.log, serviceAccountDir, os.Getenv, tasks.Busy); cost != nil {
+		parts = append(parts, cost)
+	}
+
+	return role{
+		parts: parts,
+		rest:  []part{signatures.Run},
 		ready: func(ctx context.Context) error {
 			ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 			defer cancel()

@@ -87,6 +87,11 @@ var (
 		"Synchronous requests deferred (answered 202) instead of waiting for the result, by reason.",
 		"reason",
 	)
+	PodDeletionCostWrites = counter(
+		"pod_deletion_cost_writes_total",
+		"Writes of this worker's pod-deletion cost to its Pod, by result.",
+		"result",
+	)
 	DependencyUp = gauge(
 		"dependency_up",
 		"1 when this pod's latest call to the dependency reached it, 0 when it did not.",
