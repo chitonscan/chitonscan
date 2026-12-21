@@ -8,7 +8,7 @@ require (
 	github.com/aws/smithy-go v1.29.0
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/elastic/go-seccomp-bpf v1.6.0
-	github.com/gabriel-vasile/mimetype v1.4.16
+	github.com/gabriel-vasile/mimetype v1.4.17
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/google/uuid v1.6.0
 	github.com/hibiken/asynq v0.26.0
