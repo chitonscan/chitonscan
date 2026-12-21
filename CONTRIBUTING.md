@@ -36,13 +36,13 @@ The inspector's tool tests need binwalk-pipe and magika-pipe, so they run inside
 and the tests of its seccomp filter run there too:
 
 ```sh
-docker build -t chitonscan-inspector -f deploy/inspector/Dockerfile .
+docker build --build-arg VERSION="$(deploy/version.sh)" -t chitonscan-inspector -f deploy/inspector/Dockerfile .
 CGO_ENABLED=0 go test -c -tags inspector -o inspect.test ./internal/inspect
 CGO_ENABLED=0 go test -c -o inspect-exec.test ./cmd/inspect-exec
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
-  -v "$PWD":/src:ro -w /src/internal/inspect chitonscan-inspector /src/inspect.test -test.v
+  -v "$PWD":/src:ro -w /src/internal/inspect --entrypoint /src/inspect.test chitonscan-inspector -test.v
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
-  -v "$PWD":/src:ro -w /src/cmd/inspect-exec chitonscan-inspector /src/inspect-exec.test -test.v
+  -v "$PWD":/src:ro -w /src/cmd/inspect-exec --entrypoint /src/inspect-exec.test chitonscan-inspector -test.v
 ```
 
 The RAR command's tests need `unrar`, which is RARLAB's freeware from Debian's non-free section. The shipped inspector
@@ -55,10 +55,10 @@ docker compose -f deploy/compose/compose.yaml up -d --wait clamd
 CGO_ENABLED=0 go test -c -tags inspector,rar -o inspect-rar.test ./internal/inspect
 CGO_ENABLED=0 go test -c -tags integration,inspector,rar -o pipeline-rar.test ./internal/pipeline
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
-  -v "$PWD":/src:ro -w /src/internal/inspect chitonscan-inspector:rar /src/inspect-rar.test -test.v -test.run RAR
+  -v "$PWD":/src:ro -w /src/internal/inspect --entrypoint /src/inspect-rar.test chitonscan-inspector:rar -test.v -test.run RAR
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
   -v "$PWD":/src:ro -v "$PWD/deploy/compose/run":/run/clamav -e CHITOND_TEST_CLAMD=/run/clamav/clamd.sock \
-  -w /src/internal/pipeline chitonscan-inspector:rar /src/pipeline-rar.test -test.v -test.run AppendedRAR
+  -w /src/internal/pipeline --entrypoint /src/pipeline-rar.test chitonscan-inspector:rar -test.v -test.run AppendedRAR
 docker compose -f deploy/compose/compose.yaml down -v
 ```
 

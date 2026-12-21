@@ -1,6 +1,8 @@
 # The inspector: chitond, run as `chitond inspect`, inspect-exec, which starts each tool under the filter, and the
 # tools, for amd64 and arm64.
-# Build from the repository root: docker build -f deploy/inspector/Dockerfile .
+# Build from the repository root:
+#   docker build --build-arg VERSION="$(deploy/version.sh)" -f deploy/inspector/Dockerfile .
+# The entry point is chitond, as in its own image: the pod runs it with the argument `inspect`.
 
 FROM docker.io/library/rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends libfontconfig1-dev liblzma-dev
@@ -16,7 +18,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/chitond ./cmd/chitond \
+# The version, from deploy/version.sh run in the checkout: .git is not in the build context. Without it, (devel).
+ARG VERSION=
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/chitonscan/chitonscan/internal/obs.version=${VERSION}" \
+    -o /out/chitond ./cmd/chitond \
     && CGO_ENABLED=0 go build -trimpath -o /out/inspect-exec ./cmd/inspect-exec
 
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
@@ -24,3 +29,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends libfontconfig1 
 COPY --from=build /out/bin/binwalk-pipe /out/bin/magika-pipe /usr/local/bin/
 COPY --from=chitond /out/chitond /out/inspect-exec /usr/local/bin/
 USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/chitond"]

@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -122,7 +121,7 @@ func (s *Server) statusz(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	sections := maps.Clone(s.status)
 	s.mu.Unlock()
-	body := map[string]any{"role": s.role, "version": version(), "dependencies": dependencyStates()}
+	body := map[string]any{"role": s.role, "version": Version(), "dependencies": dependencyStates()}
 	for name, fn := range sections {
 		body[name] = fn()
 	}
@@ -136,16 +135,18 @@ func (s *Server) statusz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(b)
 }
 
-// Version is the version of the running binary.
-func Version() string { return version() }
-
-// version is the main module's version, as the Go toolchain stamped it into the binary.
-func version() string {
-	if bi, ok := debug.ReadBuildInfo(); ok {
-		return bi.Main.Version
+// Version is the version of the running binary: the value the build gave the package variable version, with
+// -ldflags "-X github.com/chitonscan/chitonscan/internal/obs.version=…", or "(devel)" when it gave none, or an empty
+// one.
+func Version() string {
+	if version == "" {
+		return "(devel)"
 	}
-	return "unknown"
+	return version
 }
+
+// version is set at build time from the output of git describe; see deploy/version.sh.
+var version string
 
 // TLSConfig reads the certificate and key on each handshake, so a renewed certificate is used from the next connection.
 // The role's own server uses it too.
