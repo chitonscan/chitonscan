@@ -56,6 +56,7 @@ jobs:
       - name: Integration tests
         env:
           CHITOND_TEST_POSTGRES: 127.0.0.1:5432
+          CHITOND_TEST_POSTGRES_SETUP: 127.0.0.1:5433
           CHITOND_TEST_VALKEY: 127.0.0.1:6379
           CHITOND_TEST_S3: http://127.0.0.1:8333
           CHITOND_TEST_CLAMD: ${{ github.workspace }}/deploy/compose/run/clamd.sock

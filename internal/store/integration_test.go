@@ -391,6 +391,62 @@ func TestCheckLifecycle(t *testing.T) {
 	}
 }
 
+func TestSetLifecycle(t *testing.T) {
+	s, _ := testStore(t, "p")
+	ctx := t.Context()
+	other := types.LifecycleRule{ID: aws.String("operators"), Status: types.ExpirationStatusEnabled,
+		Filter: &types.LifecycleRuleFilter{Prefix: aws.String("elsewhere/")}, Expiration: &types.LifecycleExpiration{Days: aws.Int32(9)}}
+	_, err := s.c.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{Bucket: &s.bucket,
+		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: []types.LifecycleRule{other}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for run := 1; run <= 2; run++ {
+		if err := s.SetLifecycle(ctx, 2, 30); err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		if err := s.CheckLifecycle(ctx, 25*time.Hour); err != nil {
+			t.Errorf("run %d: the rules were written but the check refuses them: %v", run, err)
+		}
+		out, err := s.c.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: &s.bucket})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := map[string]int{}
+		for _, r := range out.Rules {
+			ids[aws.ToString(r.ID)]++
+		}
+		days := map[string]int32{}
+		for _, r := range out.Rules {
+			if r.Expiration != nil {
+				days[aws.ToString(r.ID)] = aws.ToInt32(r.Expiration.Days)
+			}
+		}
+		for id, d := range map[string]int32{"chitonscan-working": 2, "chitonscan-held": 30, "chitonscan-all": 30, "operators": 9} {
+			if days[id] != d {
+				t.Errorf("run %d: rule %s expires after %d days, want %d", run, id, days[id], d)
+			}
+		}
+		for _, r := range out.Rules {
+			if aws.ToString(r.ID) == "chitonscan-multipart" && (r.AbortIncompleteMultipartUpload == nil || aws.ToInt32(r.AbortIncompleteMultipartUpload.DaysAfterInitiation) != 1) {
+				t.Errorf("run %d: the multipart rule does not abort after 1 day", run)
+			}
+		}
+		want := map[string]int{"operators": 1, "chitonscan-working": 1, "chitonscan-held": 1, "chitonscan-all": 1, "chitonscan-multipart": 1}
+		for id, n := range want {
+			if ids[id] != n {
+				t.Errorf("run %d: rule %s is there %d times, want %d (%v)", run, id, ids[id], n, ids)
+			}
+		}
+		if len(ids) != len(want) {
+			t.Errorf("run %d: rules %v", run, ids)
+		}
+	}
+	if err := s.SetLifecycle(ctx, 5, 2); err == nil {
+		t.Error("held days shorter than the working days were accepted")
+	}
+}
+
 func TestCredentialsReread(t *testing.T) {
 	s, creds := testStore(t, "")
 	ctx := t.Context()
