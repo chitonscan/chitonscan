@@ -267,7 +267,7 @@ jobs:
       - name: Reports the version it was built with
         run: |
           VERSION="$(deploy/version.sh)"
-          got="$({RUN} chitonscan-inspector:ci version)"
+          got="$(docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges chitonscan-inspector:ci version)"
           echo "reported $got, built with $VERSION"
           test "$got" = "$VERSION" && test "$got" != "(devel)"
       - name: Build the tests
