@@ -23,7 +23,7 @@ import (
 const module = "github.com/chitonscan/chitonscan"
 
 // leaves import no other module of the service.
-var leaves = []string{"config", "crypt", "token", "obs", "problem"}
+var leaves = []string{"config", "crypt", "token", "obs", "kube", "problem"}
 
 // onlyMain may be imported by cmd/chitond and nothing else.
 var onlyMain = []string{"frontdoor", "worker", "web"}

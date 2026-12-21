@@ -20,7 +20,7 @@ import (
 // all is every metric in metrics.go; the test checks the registry holds no other.
 var all = []prometheus.Collector{
 	ScansRequested, ScansCompleted, RequestsRefused, ScanOutcomes, ScanDuration, QueueWait,
-	QueueDepth, QueueOldestAge, TasksSetAside, WorkerSlots, WorkerSlotsBusy, AdmissionDeferred,
+	QueueDepth, QueueOldestAge, TasksSetAside, WorkerSlots, WorkerSlotsBusy, AdmissionDeferred, PodDeletionCostWrites,
 	DependencyUp, SignatureAge, CacheRequests, Callbacks, ScansLost, Placements, HeldUploads,
 	BucketLifecycleOK, StorageLocationUp, CautionFlags, HashMatches, BlocklistApplyFails,
 	BlocklistVersion,

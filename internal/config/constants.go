@@ -19,6 +19,10 @@ const (
 	CallbackConcurrency = 16
 	// TaskCheck is how often an idle task server looks for work.
 	TaskCheck = 100 * time.Millisecond
+	// CostCheck is how often a worker looks at its running tasks for its pod-deletion cost, and CostInterval the
+	// shortest time between two writes of it.
+	CostCheck    = time.Second
+	CostInterval = 10 * time.Second
 	// MaxAttempts is the retries after which a task other than callback is given up.
 	MaxAttempts = 5
 	// UploadTimeout is the longest an upload may take.
