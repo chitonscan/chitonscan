@@ -1,17 +1,23 @@
-# Version updates, one pull request for each, weekly: chitond's Go modules, the actions the workflows run with the
-# repository's token, and what the images are built from. The base images are pinned by digest, and Dependabot moves
-# the tag and the digest together. The Cargo and npm lock files and the mirror's hashed requirements are updated with
-# their hashes. CI builds and tests each one like any other change.
+# Version updates, weekly, as one pull request for each ecosystem: chitond's Go modules, the actions the workflows
+# run with the repository's token, and what the images are built from. The base images are pinned by digest, and
+# Dependabot moves the tag and the digest together. The Cargo and npm lock files and the mirror's hashed requirements
+# are updated with their hashes. CI builds and tests each one like any other change.
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
+    groups:
+      gomod:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
   - package-ecosystem: docker
     directories:
       - /deploy/chitond
@@ -20,17 +26,29 @@ updates:
       - /deploy/compose/slapd
     schedule:
       interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
   - package-ecosystem: cargo
     directories:
       - /deploy/inspector/binwalk-pipe
       - /deploy/inspector/magika-pipe
     schedule:
       interval: weekly
+    groups:
+      cargo:
+        patterns: ["*"]
   - package-ecosystem: npm
     directory: /internal/web/ui
     schedule:
       interval: weekly
+    groups:
+      npm:
+        patterns: ["*"]
   - package-ecosystem: pip
     directory: /deploy/mirror
     schedule:
       interval: weekly
+    groups:
+      pip:
+        patterns: ["*"]
