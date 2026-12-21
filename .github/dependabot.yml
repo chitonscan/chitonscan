@@ -29,6 +29,11 @@ updates:
     groups:
       docker:
         patterns: ["*"]
+    ignore:
+      # The UI is built in chitond's Node stage, which stays on Node 24, the current LTS, until a deliberate move to the
+      # next LTS. Node 25 is not an LTS release. Move this together with @types/node, below.
+      - dependency-name: library/node
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: cargo
     directories:
       - /deploy/inspector/binwalk-pipe
@@ -45,6 +50,15 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # openapi-typescript, which generates the API types, accepts only TypeScript 5 as a peer, so 6 and 7 stop npm ci.
+      # Remove this when it accepts 7.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      # The UI is built in the chitond image's Node stage, so these types must be those of its Node major, 24. Move
+      # them together with library/node, above.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: pip
     directory: /deploy/mirror
     schedule:
