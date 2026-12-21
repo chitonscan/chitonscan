@@ -172,3 +172,15 @@ func writeCert(t *testing.T, certFile, keyFile, cn string) {
 		t.Fatal(err)
 	}
 }
+
+// TestVersion: the version is what the build set, and (devel) when it set none.
+func TestVersion(t *testing.T) {
+	was := version
+	t.Cleanup(func() { version = was })
+	for _, c := range []struct{ set, want string }{{"", "(devel)"}, {"v0.8.0", "v0.8.0"}, {"v0.8.0-3-gabc1234-dirty", "v0.8.0-3-gabc1234-dirty"}} {
+		version = c.set
+		if got := Version(); got != c.want {
+			t.Errorf("version %q: Version() = %q, want %q", c.set, got, c.want)
+		}
+	}
+}

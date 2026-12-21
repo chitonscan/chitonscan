@@ -137,7 +137,7 @@ services:
     profiles: [deployed]
     build: {context: ../.., dockerfile: deploy/inspector/Dockerfile}
     image: chitonscan-deployed/inspector
-    command: ["chitond", "inspect"]
+    command: ["inspect"]
     network_mode: none
     read_only: true
     cap_drop: [ALL]

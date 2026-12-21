@@ -211,6 +211,40 @@ jobs:
         working-directory: .
         run: docker compose -f deploy/compose/compose.yaml down -v
 
+  # The chitond image, run as the pod runs it: the version is the one deploy/version.sh gives, the image has no shell and
+  # runs as an unprivileged user, and with no role it refuses to start.
+  chitond-image:
+    name: chitond image (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the tags, for the version
+      - name: Build the chitond image
+        run: |
+          echo "VERSION=$(deploy/version.sh)" >> "$GITHUB_ENV"
+          docker build --build-arg VERSION="$(deploy/version.sh)" -t chitonscan-chitond:ci -f deploy/chitond/Dockerfile .
+      - name: Reports the version it was built with
+        run: |
+          got="$(docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges chitonscan-chitond:ci version)"
+          echo "reported $got, built with $VERSION"
+          test "$got" = "$VERSION" && test "$got" != "(devel)"
+      - name: Runs as an unprivileged user
+        run: test "$(docker image inspect -f '{{.Config.User}}' chitonscan-chitond:ci)" = "65532:65532"
+      - name: Has no shell
+        run: "! docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/sh chitonscan-chitond:ci -c true"
+      - name: Refuses to start with no role
+        run: |
+          if out="$(docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges chitonscan-chitond:ci 2>&1)"; then echo "started: $out"; exit 1; fi
+          echo "$out" | grep -q 'CHITOND_ROLE is'
+
   inspector:
     name: inspector image (${{ matrix.arch }})
     needs: test
@@ -223,11 +257,19 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the tags, for the version
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Build the inspector image
-        run: docker build -t chitonscan-inspector:ci -f deploy/inspector/Dockerfile .
+        run: docker build --build-arg VERSION="$(deploy/version.sh)" -t chitonscan-inspector:ci -f deploy/inspector/Dockerfile .
+      - name: Reports the version it was built with
+        run: |
+          VERSION="$(deploy/version.sh)"
+          got="$(docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges chitonscan-inspector:ci version)"
+          echo "reported $got, built with $VERSION"
+          test "$got" = "$VERSION" && test "$got" != "(devel)"
       - name: Build the tests
         run: |
           CGO_ENABLED=0 go test -c -tags inspector -o inspect.test ./internal/inspect
@@ -238,17 +280,17 @@ jobs:
         run: >-
           docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp -v "$PWD":/src:ro -w /src/internal/inspect
-          chitonscan-inspector:ci /src/inspect.test -test.v -test.count=1
+          --entrypoint /src/inspect.test chitonscan-inspector:ci -test.v -test.count=1
       - name: The filter's tests in the image
         run: >-
           docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp -v "$PWD":/src:ro -w /src/cmd/inspect-exec
-          chitonscan-inspector:ci /src/inspect-exec.test -test.v -test.count=1
+          --entrypoint /src/inspect-exec.test chitonscan-inspector:ci -test.v -test.count=1
       - name: Prepare on a 7-Zip archive with encrypted headers
         run: >-
           docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp -v "$PWD":/src:ro -w /src/internal/pipeline
-          chitonscan-inspector:ci /src/pipeline.test -test.v -test.count=1 -test.run PrepareClosedSevenZip
+          --entrypoint /src/pipeline.test chitonscan-inspector:ci -test.v -test.count=1 -test.run PrepareClosedSevenZip
 
   # The RAR command, with RARLAB's `unrar` from Debian's non-free section in a test image on the inspector's. The shipped
   # image does not hold it.
@@ -283,13 +325,13 @@ jobs:
         run: >-
           docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp -v "$PWD":/src:ro -w /src/internal/inspect
-          chitonscan-inspector:rar /src/inspect-rar.test -test.v -test.count=1 -test.run RAR
+          --entrypoint /src/inspect-rar.test chitonscan-inspector:rar -test.v -test.count=1 -test.run RAR
       - name: A program with a RAR appended, scanned
         run: >-
           docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp -v "$PWD":/src:ro -v "$PWD/deploy/compose/run":/run/clamav
           -e CHITOND_TEST_CLAMD=/run/clamav/clamd.sock -w /src/internal/pipeline
-          chitonscan-inspector:rar /src/pipeline-rar.test -test.v -test.count=1 -test.run AppendedRAR
+          --entrypoint /src/pipeline-rar.test chitonscan-inspector:rar -test.v -test.count=1 -test.run AppendedRAR
       - name: Logs
         if: failure()
         run: docker compose -f deploy/compose/compose.yaml logs clamd

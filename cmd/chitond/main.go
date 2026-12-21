@@ -54,12 +54,21 @@ const usage = `usage: chitond [command]
   admin reset
   clamd-config
   inspect
+  version
 `
 
 // run starts the role or runs the command in args, and returns the exit code.
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "inspect" {
 		return inspectCommand(args[1:], stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "version" {
+		if len(args) > 1 {
+			_, _ = fmt.Fprint(stderr, "usage: chitond version\n")
+			return 2
+		}
+		_, _ = fmt.Fprintln(stdout, obs.Version())
+		return 0
 	}
 	e := env{
 		role:   config.Role(os.Getenv("CHITOND_ROLE")),
