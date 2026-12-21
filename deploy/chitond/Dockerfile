@@ -3,7 +3,7 @@
 #   docker build --build-arg VERSION="$(deploy/version.sh)" -f deploy/chitond/Dockerfile .
 
 # The dashboard, built to static files that the binary embeds.
-FROM docker.io/library/node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS ui
+FROM docker.io/library/node:25-trixie-slim@sha256:aabbe39553d15ede8a97cc60c9e1a97034ff772afcf696ea42b94e7f5f2ec71b AS ui
 WORKDIR /ui
 COPY internal/web/ui/package.json internal/web/ui/package-lock.json ./
 RUN npm ci --ignore-scripts
