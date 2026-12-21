@@ -198,7 +198,7 @@ func (f *fake) Passwords(_ context.Context, id string) ([]obs.Secret, error) {
 	return out, nil
 }
 
-// PartDone keeps the first result for a key and decides as partDone does for the keys M1 has: infected at once, and
+// PartDone keeps the first result for a key and decides as partDone does for the keys of a scan without numbered parts: infected at once, and
 // otherwise at the end of the walk with no numbered parts.
 func (f *fake) PartDone(_ context.Context, id, key string, r queue.PartResult, end bool) error {
 	if err := f.failure("PartDone"); err != nil {

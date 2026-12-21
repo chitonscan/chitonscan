@@ -1,13 +1,13 @@
-//go:build exit
+//go:build deployed
 
-// M5's exit test: storage locations. An interactive upload is delivered to a location by its result; a delivery that
+// Storage locations as deployed. An interactive upload is delivered to a location by its result; a delivery that
 // fails is held and its user moves it; encrypted archives wait for a password, and a wrong one ends the scan Rejected
 // and sends it to the unsure location; a reference in a versioned bucket is scanned in place and tagged, and one on a
 // volume is moved with its record; and a scan that waits for a password ends Failed when its user loses the group. It
-// runs M4's project (startIdentityStack) with the buckets, the locations and the volume of its own, in a compose
-// project of its own, so none of the exit tests may run together.
+// runs the sign-in project (startIdentityStack) with the buckets, the locations and the volume of its own, in a
+// compose project of its own, so none of the deployed tests may run together.
 //
-//	go test -tags exit -timeout 30m -run ExitM5 ./cmd/chitond
+//	go test -tags deployed -timeout 30m -run '^TestDeployedStorage$' ./cmd/chitond
 package main_test
 
 import (
@@ -35,12 +35,12 @@ import (
 )
 
 const (
-	m5Password = "password" // the password of the archives
-	// m5Settings is M2's limits, a password wait of 30 minutes, well above m4Deadline, so that a user's removal is the
+	archivePassword = "password" // the password of the archives
+	// storageSettings is the corpus's limits, a password wait of 30 minutes, well above removalDeadline, so that a user's removal is the
 	// only way the scan of check 5 ends, and the storage locations. All are offered to both directory users by username
 	// (the label the service gives an OIDC user: the provider's name and its host), since the group's id is not known
 	// before the project starts.
-	m5Settings = m2Settings + `  scan.password_wait: 30m
+	storageSettings = corpusSettings + `  scan.password_wait: 30m
 storage_locations:
   drop: &drop
     type: s3
@@ -77,8 +77,8 @@ storage_locations:
 `
 )
 
-// exitS3 is a client of the compose stack's S3 service, as its one identity.
-func exitS3() *s3.Client {
+// s3Client is a client of the compose stack's S3 service, as its one identity.
+func s3Client() *s3.Client {
 	return s3.New(s3.Options{BaseEndpoint: aws.String("http://127.0.0.1:8333"), Region: "us-east-1", UsePathStyle: true,
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			return aws.Credentials{AccessKeyID: "chitonscan", SecretAccessKey: "chitonscan-test-secret"}, nil
@@ -89,7 +89,7 @@ func exitS3() *s3.Client {
 // its own.
 func bucket(t *testing.T, name string, versioned bool) {
 	t.Helper()
-	c := exitS3()
+	c := s3Client()
 	var err error
 	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
 		if _, err = c.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: aws.String(name)}); err == nil {
@@ -110,7 +110,7 @@ func bucket(t *testing.T, name string, versioned bool) {
 // put stores an object and returns its version, which is empty in a bucket that is not versioned.
 func put(t *testing.T, bucket, key string, body []byte) string {
 	t.Helper()
-	out, err := exitS3().PutObject(t.Context(), &s3.PutObjectInput{Bucket: &bucket, Key: &key, Body: bytes.NewReader(body)})
+	out, err := s3Client().PutObject(t.Context(), &s3.PutObjectInput{Bucket: &bucket, Key: &key, Body: bytes.NewReader(body)})
 	if err != nil {
 		t.Fatalf("putting %s/%s: %v", bucket, key, err)
 	}
@@ -120,7 +120,7 @@ func put(t *testing.T, bucket, key string, body []byte) string {
 // object returns what an object holds, and whether it exists.
 func object(t *testing.T, bucket, key string) ([]byte, bool) {
 	t.Helper()
-	out, err := exitS3().GetObject(t.Context(), &s3.GetObjectInput{Bucket: &bucket, Key: &key})
+	out, err := s3Client().GetObject(t.Context(), &s3.GetObjectInput{Bucket: &bucket, Key: &key})
 	if err != nil {
 		return nil, false
 	}
@@ -132,7 +132,7 @@ func object(t *testing.T, bucket, key string) ([]byte, bool) {
 // keys lists what is under a prefix.
 func keys(t *testing.T, bucket, prefix string) []string {
 	t.Helper()
-	out, err := exitS3().ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix})
+	out, err := s3Client().ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix})
 	if err != nil {
 		t.Fatalf("listing %s/%s: %v", bucket, prefix, err)
 	}
@@ -150,7 +150,7 @@ func tags(t *testing.T, bucket, key, version string) map[string]string {
 	if version != "" {
 		in.VersionId = &version
 	}
-	out, err := exitS3().GetObjectTagging(t.Context(), in)
+	out, err := s3Client().GetObjectTagging(t.Context(), in)
 	if err != nil {
 		t.Fatalf("tags of %s/%s: %v", bucket, key, err)
 	}
@@ -193,7 +193,7 @@ type shown struct {
 }
 
 // show reads a scan as the user sees it.
-func (m *m4) show(id string) shown {
+func (m *gatewayClient) show(id string) shown {
 	m.t.Helper()
 	status, body := m.do(m.user, http.MethodGet, "/ui/api/scans/"+id, nil, nil)
 	if status != http.StatusOK {
@@ -207,7 +207,7 @@ func (m *m4) show(id string) shown {
 }
 
 // scanUntil waits until the scan, as the user sees it, is as ok says.
-func (m *m4) scanUntil(output func() string, id, what string, d time.Duration, ok func(shown) bool) shown {
+func (m *gatewayClient) scanUntil(output func() string, id, what string, d time.Duration, ok func(shown) bool) shown {
 	m.t.Helper()
 	var last shown
 	until(m.t, d, what, func() string { return fmt.Sprintf("the scan was %+v\n%s", last, output()) },
@@ -216,9 +216,9 @@ func (m *m4) scanUntil(output func() string, id, what string, d time.Duration, o
 }
 
 // upload sends a file as the dashboard does, delivered to a location, and returns the scan's id.
-func (m *m4) upload(location, name string, content []byte) string {
+func (m *gatewayClient) upload(location, name string, content []byte) string {
 	m.t.Helper()
-	status, body := m.do(m.user, http.MethodPost, "/v1/scans?async=true&group="+m4Group+"&storage="+location+"&name="+name,
+	status, body := m.do(m.user, http.MethodPost, "/v1/scans?async=true&group="+directoryGroup+"&storage="+location+"&name="+name,
 		content, map[string]string{"Content-Type": "application/octet-stream"})
 	var out struct {
 		ScanID string `json:"scanId"`
@@ -230,9 +230,9 @@ func (m *m4) upload(location, name string, content []byte) string {
 }
 
 // reference submits a reference to an artefact in a location, with the token.
-func (m *m4) reference(token, location, path string) string {
+func (m *gatewayClient) reference(token, location, path string) string {
 	m.t.Helper()
-	body, _ := json.Marshal(map[string]string{"group": m4Group, "storage": location, "path": path})
+	body, _ := json.Marshal(map[string]string{"group": directoryGroup, "storage": location, "path": path})
 	status, out := m.do(m.plain, http.MethodPost, "/v1/scans", body,
 		map[string]string{"Authorization": "Bearer " + token, "Content-Type": "application/json"})
 	var r struct {
@@ -245,7 +245,7 @@ func (m *m4) reference(token, location, path string) string {
 }
 
 // password gives a scan its password, as its submitter's session.
-func (m *m4) password(id, password string) (int, string) {
+func (m *gatewayClient) password(id, password string) (int, string) {
 	m.t.Helper()
 	body, _ := json.Marshal(map[string]string{"password": password})
 	status, out := m.do(m.user, http.MethodPost, "/v1/scans/"+id+"/password", body,
@@ -269,7 +269,7 @@ func (e *events) has(typ, id string) bool {
 	return slices.Contains(e.got, typ+" "+id)
 }
 
-func (m *m4) stream(cancel context.Context) *events {
+func (m *gatewayClient) stream(cancel context.Context) *events {
 	m.t.Helper()
 	e := &events{}
 	req, err := http.NewRequestWithContext(cancel, http.MethodGet, m.public("/ui/api/events"), nil)
@@ -306,7 +306,7 @@ func (m *m4) stream(cancel context.Context) *events {
 
 func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
-func TestExitM5(t *testing.T) {
+func TestDeployedStorage(t *testing.T) {
 	vol := t.TempDir()
 	for _, d := range []string{"", "inbox", "clean", "pua", "infected", "unsure"} {
 		if err := os.MkdirAll(filepath.Join(vol, d), 0o777); err != nil { //nolint:gosec // the containers run as another user
@@ -316,12 +316,12 @@ func TestExitM5(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	st := startIdentityStack(t, idOptions{project: "chitonscan-exit-m5", settings: m5Settings,
+	st := startIdentityStack(t, idOptions{project: "chitonscan-deployed-storage", settings: storageSettings,
 		// config apply checks storage locations against s3.url, so the migrate role's file names the working bucket too.
 		files: map[string]string{"migrate.yaml": "database: {url_file: /etc/chitond/migrate.url}\n" +
 			"encryption: {key_file: /etc/chitond/key}\n" +
 			"s3: {url: \"http://seaweedfs:8333/work\", credentials_file: /etc/chitond/s3}\n"},
-		compose: []string{"../../deploy/compose/compose.m5.yaml"}, env: []string{"EXIT_VOL=" + vol},
+		compose: []string{"../../deploy/compose/compose.storage.yaml"}, env: []string{"DEPLOYED_VOL=" + vol},
 		beforeApp: func(t *testing.T) {
 			bucket(t, "places", false)
 			bucket(t, "refs", true)
@@ -329,8 +329,8 @@ func TestExitM5(t *testing.T) {
 	s, output := st.s, st.output
 	const deadline = 3 * time.Minute
 
-	tester, other := st.newM4(t), st.newM4(t)
-	within(t, 2*time.Minute, "Dex answers", output("exit-dex"), func() bool {
+	tester, other := st.newGatewayClient(t), st.newGatewayClient(t)
+	within(t, 2*time.Minute, "Dex answers", output("deployed-dex"), func() bool {
 		resp, err := tester.send(tester.plain, http.MethodGet, "http://dex:5556/dex/.well-known/openid-configuration", nil, "")
 		if err != nil {
 			return false
@@ -340,7 +340,7 @@ func TestExitM5(t *testing.T) {
 	})
 	tester.signIn("tester", "password")
 	other.signIn("other", "password")
-	body, _ := json.Marshal(map[string]any{"label": "exit test M5", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	body, _ := json.Marshal(map[string]any{"label": "deployed storage test", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
 	status, made := tester.do(tester.user, http.MethodPost, "/ui/api/tokens", body, map[string]string{"Content-Type": "application/json"})
 	var created struct {
 		Token string `json:"token"`
@@ -361,10 +361,10 @@ func TestExitM5(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sevenZip(t, s, arch, "a", "-tzip", "-mem=AES256", "-p"+m5Password, "first.zip", "a.txt")
-	sevenZip(t, s, arch, "a", "-t7z", "-mhe=on", "-p"+m5Password, "second.7z", "b.txt")
-	sevenZip(t, s, arch, "a", "-tzip", "-mem=AES256", "-p"+m5Password, "third.zip", "c.txt")
-	sevenZip(t, s, arch, "a", "-tzip", "-mem=AES256", "-p"+m5Password, "revoked.zip", "d.txt")
+	sevenZip(t, s, arch, "a", "-tzip", "-mem=AES256", "-p"+archivePassword, "first.zip", "a.txt")
+	sevenZip(t, s, arch, "a", "-t7z", "-mhe=on", "-p"+archivePassword, "second.7z", "b.txt")
+	sevenZip(t, s, arch, "a", "-tzip", "-mem=AES256", "-p"+archivePassword, "third.zip", "c.txt")
+	sevenZip(t, s, arch, "a", "-tzip", "-mem=AES256", "-p"+archivePassword, "revoked.zip", "d.txt")
 	read := func(name string) []byte {
 		b, err := os.ReadFile(filepath.Join(arch, name)) //nolint:gosec // the test's own path
 		if err != nil {
@@ -374,12 +374,12 @@ func TestExitM5(t *testing.T) {
 	}
 
 	// 5, begun first. `other` uploads an encrypted archive and, once it waits for its password, is removed from the
-	// directory group. The provider shows it, and the recheck acts on it, within m4Deadline, while checks 1 to 4 run.
+	// directory group. The provider shows it, and the recheck acts on it, within removalDeadline, while checks 1 to 4 run.
 	revokedID := other.upload("drop", "revoked.zip", read("revoked.zip"))
 	other.scanUntil(output("worker"), revokedID, "other's scan waits for its password", deadline,
 		func(d shown) bool { return d.Scan.State == "awaiting_password" })
 	removed := time.Now()
-	tester.ldapmodify("dn: cn=" + m4Group + ",ou=groups,dc=example,dc=org\nchangetype: modify\ndelete: member\n" +
+	tester.ldapmodify("dn: cn=" + directoryGroup + ",ou=groups,dc=example,dc=org\nchangetype: modify\ndelete: member\n" +
 		"member: uid=other,ou=people,dc=example,dc=org\n")
 
 	// 1. Delivery follows the result.
@@ -464,7 +464,7 @@ func TestExitM5(t *testing.T) {
 		until(t, time.Minute, "password_required for "+name, output("web-a"), func() bool { return seen.has("password_required", id) })
 	}
 	for _, name := range []string{"first.zip", "second.7z"} {
-		if status, code := tester.password(ids[name], m5Password); status != http.StatusAccepted {
+		if status, code := tester.password(ids[name], archivePassword); status != http.StatusAccepted {
 			t.Fatalf("the password for %s: %d %s", name, status, code)
 		}
 		d = tester.scanUntil(output("worker"), ids[name], name+" is scanned", deadline,
@@ -539,15 +539,15 @@ func TestExitM5(t *testing.T) {
 
 	// 5. The scan of the user who was removed ends Failed, permission_revoked, and its password is refused.
 	var last shown
-	until(t, max(m4Deadline-time.Since(removed), time.Minute), "other's scan ends",
+	until(t, max(removalDeadline-time.Since(removed), time.Minute), "other's scan ends",
 		func() string { return fmt.Sprintf("the scan was %+v\n%s", last, s.logs("web-a", "web-b", "worker")) }, func() bool {
 			last = other.show(revokedID)
 			return last.Scan.State == "completed" && last.Scan.Outcome == "failed" && last.Scan.Reason == "permission_revoked"
 		})
-	if status, code := other.password(revokedID, m5Password); status != http.StatusConflict || code != "not_awaiting_password" {
+	if status, code := other.password(revokedID, archivePassword); status != http.StatusConflict || code != "not_awaiting_password" {
 		t.Errorf("a password for the revoked scan: %d %q, want 409 not_awaiting_password", status, code)
 	}
-	if got := tester.groups(); len(got) != 1 || got[0] != m4Group+":submit" {
+	if got := tester.groups(); len(got) != 1 || got[0] != directoryGroup+":submit" {
 		t.Errorf("tester's groups after other's removal: %v", got)
 	}
 

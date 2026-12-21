@@ -86,12 +86,12 @@ services:
       - ./dex/config.yaml:/etc/dex/config.yaml:ro
     ports: ["127.0.0.1:5556:5556"]
 
-  # The service run as it is deployed, for the M1 exit test (cmd/chitond/exit_test.go), which starts it. The worker's
-  # containers share the volumes its pod would. EXIT_DIR holds the files the test writes.
+  # The service run as it is deployed, for the deployed tests (cmd/chitond/deployed_*_test.go), which start it. The
+  # worker's containers share the volumes its pod would. DEPLOYED_DIR holds the files the test writes.
   volumes:
     # Stands in for the pod's volumes and for freshclam: gives the directories to the service's user and puts the test
     # signature where the databases go.
-    profiles: [exit]
+    profiles: [deployed]
     image: postgres:19
     user: root
     entrypoint: ["sh", "-c"]
@@ -105,38 +105,38 @@ services:
       - inspector-run:/inspector
 
   migrate:
-    profiles: [exit]
+    profiles: [deployed]
     build: &chitond-build {context: ../.., dockerfile: deploy/chitond/Dockerfile}
-    image: chitonscan-exit/chitond
+    image: chitonscan-deployed/chitond
     command: ["migrate"]
     environment: {CHITOND_ROLE: migrate, CHITOND_CONFIG: /etc/chitond/migrate.yaml}
-    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro"]
+    volumes: ["${DEPLOYED_DIR:-./run}:/etc/chitond:ro"]
     depends_on:
       postgres: {condition: service_healthy}
 
   config-apply:
-    profiles: [exit]
-    image: chitonscan-exit/chitond
+    profiles: [deployed]
+    image: chitonscan-deployed/chitond
     command: ["config", "apply", "/etc/chitond/apply.yaml"]
     environment: {CHITOND_ROLE: migrate, CHITOND_CONFIG: /etc/chitond/migrate.yaml}
-    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro"]
+    volumes: ["${DEPLOYED_DIR:-./run}:/etc/chitond:ro"]
     depends_on:
       migrate: {condition: service_completed_successfully}
 
   clamd-config:
-    profiles: [exit]
-    image: chitonscan-exit/chitond
+    profiles: [deployed]
+    image: chitonscan-deployed/chitond
     command: ["clamd-config"]
     environment: {CHITOND_ROLE: worker, CHITOND_CONFIG: /etc/chitond/worker.yaml}
-    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro", "clamd-config:/etc/clamd"]
+    volumes: ["${DEPLOYED_DIR:-./run}:/etc/chitond:ro", "clamd-config:/etc/clamd"]
     depends_on:
       config-apply: {condition: service_completed_successfully}
       volumes: {condition: service_completed_successfully}
 
   inspector:
-    profiles: [exit]
+    profiles: [deployed]
     build: {context: ../.., dockerfile: deploy/inspector/Dockerfile}
-    image: chitonscan-exit/inspector
+    image: chitonscan-deployed/inspector
     command: ["chitond", "inspect"]
     network_mode: none
     read_only: true
@@ -147,8 +147,8 @@ services:
     depends_on:
       volumes: {condition: service_completed_successfully}
 
-  exit-clamd:
-    profiles: [exit]
+  deployed-clamd:
+    profiles: [deployed]
     image: clamav/clamav-debian:1.5
     user: "65532:65532"
     entrypoint: ["clamd", "--foreground", "--config-file=/etc/clamd/clamd.conf"]
@@ -162,77 +162,77 @@ services:
       clamd-config: {condition: service_completed_successfully}
 
   worker:
-    profiles: [exit]
-    image: chitonscan-exit/chitond
+    profiles: [deployed]
+    image: chitonscan-deployed/chitond
     environment: {CHITOND_ROLE: worker, CHITOND_CONFIG: /etc/chitond/worker.yaml}
     volumes:
-      - ${EXIT_DIR:-./run}:/etc/chitond:ro
+      - ${DEPLOYED_DIR:-./run}:/etc/chitond:ro
       - clamd-config:/etc/clamd:ro
       - clamd-db:/var/lib/clamav # the worker writes its blocklist file here
       - clamd-run:/run/clamd
       - inspector-run:/run/inspector
-    # M3's exit test serves an artefact host and a callback receiver on the host, and names a host that resolves to a
-    # private address: a name that net.allow does not hold.
+    # The webhooks test (cmd/chitond/deployed_webhooks_test.go) serves an artefact host and a callback receiver on the
+    # host, and names a host that resolves to a private address: a name that net.allow does not hold.
     extra_hosts: ["receiver.test:host-gateway", "private.test:10.255.255.1"]
     ports: ["127.0.0.1:9092:9090"]
     depends_on:
-      exit-clamd: {condition: service_healthy}
+      deployed-clamd: {condition: service_healthy}
       inspector: {condition: service_started}
       valkey: {condition: service_healthy}
 
   ingress:
-    profiles: [exit]
-    image: chitonscan-exit/chitond
+    profiles: [deployed]
+    image: chitonscan-deployed/chitond
     environment: {CHITOND_ROLE: ingress, CHITOND_CONFIG: /etc/chitond/ingress.yaml}
-    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro"]
+    volumes: ["${DEPLOYED_DIR:-./run}:/etc/chitond:ro"]
     ports: ["127.0.0.1:8443:8080", "127.0.0.1:9091:9090"]
     depends_on:
       config-apply: {condition: service_completed_successfully}
       valkey: {condition: service_healthy}
       seaweedfs: {condition: service_healthy}
 
-  # M4's exit test (cmd/chitond/exit_m4_test.go): a test directory, Dex reading it, and two web pods. Dex is reached by
+  # The sign-in test (cmd/chitond/deployed_signin_test.go): a test directory, Dex reading it, and two web pods. Dex is reached by
   # the name dex on the compose network, and by the test through its published port.
   slapd:
-    profiles: [exit]
+    profiles: [deployed]
     build: {context: ./slapd}
-    image: chitonscan-exit/slapd
+    image: chitonscan-deployed/slapd
     healthcheck:
       test: ["CMD", "ldapsearch", "-x", "-H", "ldap://localhost", "-b", "dc=example,dc=org", "-s", "base", "-LLL", "dn"]
       interval: 2s
       retries: 30
 
-  exit-dex:
-    profiles: [exit]
+  deployed-dex:
+    profiles: [deployed]
     image: ghcr.io/dexidp/dex:v2.41.1
     command: ["dex", "serve", "/etc/dex/config.yaml"]
     networks: {default: {aliases: [dex]}}
-    volumes: ["./dex/config-m4.yaml:/etc/dex/config.yaml:ro"]
+    volumes: ["./dex/config-sign-in.yaml:/etc/dex/config.yaml:ro"]
     ports: ["127.0.0.1:5557:5556"]
     depends_on:
       slapd: {condition: service_healthy}
 
   web-a: &web
-    profiles: [exit]
-    image: chitonscan-exit/chitond
+    profiles: [deployed]
+    image: chitonscan-deployed/chitond
     environment: {CHITOND_ROLE: web, CHITOND_CONFIG: /etc/chitond/web.yaml}
-    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro"]
+    volumes: ["${DEPLOYED_DIR:-./run}:/etc/chitond:ro"]
     ports: ["127.0.0.1:8444:8080", "127.0.0.1:9093:9090"]
     depends_on:
       config-apply: {condition: service_completed_successfully}
       valkey: {condition: service_healthy}
-      exit-dex: {condition: service_started}
+      deployed-dex: {condition: service_started}
 
   web-b:
     <<: *web
     ports: ["127.0.0.1:8445:8080", "127.0.0.1:9094:9090"]
 
   admin-reset:
-    profiles: [exit-commands]
-    image: chitonscan-exit/chitond
+    profiles: [deployed-commands]
+    image: chitonscan-deployed/chitond
     command: ["admin", "reset"]
     environment: {CHITOND_ROLE: web, CHITOND_CONFIG: /etc/chitond/web.yaml}
-    volumes: ["${EXIT_DIR:-./run}:/etc/chitond:ro"]
+    volumes: ["${DEPLOYED_DIR:-./run}:/etc/chitond:ro"]
 
 volumes:
   clamd-db:

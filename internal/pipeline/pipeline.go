@@ -1,5 +1,5 @@
 // Package pipeline holds every decision about content: the pre-scan checks, the scan, what clamd's replies mean and
-// the result. The worker only calls it. See docs/lld/pipeline.md in chitonscan-design.
+// the result. The worker only calls it.
 //
 // ZIP, TAR, GZIP and BZIP2 are walked. What would need another format walked is rejected, never reported clean.
 package pipeline

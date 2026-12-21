@@ -1,5 +1,5 @@
-// Package notify makes one attempt at a signed callback, as the Standard Webhooks specification describes
-// (docs/lld/notify.md). The queue's callback task decides when to try again.
+// Package notify makes one attempt at a signed callback, as the Standard Webhooks specification describes.
+// The queue's callback task decides when to try again.
 package notify
 
 import (

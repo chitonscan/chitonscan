@@ -1,5 +1,5 @@
 // Package blocklist is the administrators' hash lists: the worker's in-memory set, and the hash database that clamd
-// loads them from. See docs/lld/blocklist.md in chitonscan-design.
+// loads them from.
 package blocklist
 
 import (

@@ -1,6 +1,5 @@
 # The inspector: chitond, run as `chitond inspect`, inspect-exec, which starts each tool under the filter, and the
 # tools, for amd64 and arm64.
-# See docs/lld/inspect.md in chitonscan-design.
 # Build from the repository root: docker build -f deploy/inspector/Dockerfile .
 
 FROM docker.io/library/rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build

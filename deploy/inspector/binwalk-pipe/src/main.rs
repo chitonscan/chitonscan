@@ -1,5 +1,4 @@
 //! binwalk-pipe: binwalk's signature scan of standard input, the result on standard output.
-//! See docs/lld/inspect.md in chitonscan-design.
 //!
 //! The answer is one JSON object: `size`, the number of bytes read and scanned, and `file_map`, what was found in
 //! them. There is no answer, and the status is not zero, unless all of the input was read.

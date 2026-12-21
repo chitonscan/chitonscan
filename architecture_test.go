@@ -1,7 +1,9 @@
 package chitonscan_test
 
-// The dependency rule of the system design, and which module may import which library, checked on every build.
-// See docs/system/index.md#modules and docs/lld/index.md in chitonscan-design.
+// The dependency rule, and which module may import which library, checked on every build. The foundation packages
+// import no other module of the service; only cmd/chitond imports the roles (frontdoor, worker and web); the client
+// imports nothing of the service, so it uses only the public API; and each third-party library is imported only by the
+// packages listed for it, so that it can be replaced in one place.
 
 import (
 	"go/parser"

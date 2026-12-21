@@ -1,4 +1,4 @@
--- The lookup of a completed scan by the content's SHA-256 (docs/lld/records.md, LatestBySHA256): the newest completed
+-- The lookup of a completed scan by the content's SHA-256: the newest completed
 -- scan of that content. Built concurrently, so scans are written to while it is made.
 
 -- +goose NO TRANSACTION

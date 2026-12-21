@@ -1,6 +1,5 @@
 // Package inspect is the inspector: the supervisor that runs the tools which read untrusted content, confined, in the
-// inspector container, and the worker's client for it. See docs/lld/inspect.md in chitonscan-design. It depends on obs
-// only.
+// inspector container, and the worker's client for it. It depends on obs only.
 package inspect
 
 import "io"

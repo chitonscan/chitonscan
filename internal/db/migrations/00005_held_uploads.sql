@@ -1,4 +1,4 @@
--- Held uploads (docs/lld/records.md): placement_at is when a placement last became pending, which the lost-placement
+-- Held uploads: placement_at is when a placement last became pending, which the lost-placement
 -- check measures from, so a held upload claimed long after it completed is not taken for lost; and the partial indexes
 -- of the lost-placement check and of the held uploads. Built concurrently, so scans are written to while it is made.
 

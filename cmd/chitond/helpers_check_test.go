@@ -1,4 +1,4 @@
-//go:build integration || exit
+//go:build integration || deployed
 
 package main_test
 

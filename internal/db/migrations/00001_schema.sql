@@ -1,5 +1,4 @@
--- The schema, the grants and purge_audit(), exactly as the system design gives them
--- (docs/system/data-model.md, PostgreSQL schema and Database access).
+-- The schema, the grants and purge_audit(), each role with only the access it needs.
 
 -- +goose Up
 CREATE TABLE groups (

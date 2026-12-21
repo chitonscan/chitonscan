@@ -1,6 +1,5 @@
 // Package storage is the operator's storage locations: which of them a caller is offered, delivering an upload to one,
-// reading a referenced artefact from one and recording the outcome there, and probing each. See docs/lld/storage.md in
-// chitonscan-design.
+// reading a referenced artefact from one and recording the outcome there, and probing each.
 //
 // The working bucket is not here: it is store's. A location is an S3 bucket or a directory of a volume mounted in every
 // worker. Volumes are reached only through os.Root, so nothing outside the location can be touched, by ".." or by a

@@ -1,11 +1,11 @@
-//go:build exit
+//go:build deployed
 
-// M3's exit test: the deployed service takes a webhook through the real fetch and netguard to a callback the Standard
+// Webhooks as deployed: the service takes a webhook through the real fetch and netguard to a callback the Standard
 // Webhooks library verifies, refuses what the SSRF protection refuses, refuses at its queue limit and recovers, and
 // ends every scan Valkey's data was wiped under as lost, with its callback still sent. It starts its own project,
-// chitonscan-exit-m3, from the same compose profile as M1's exit test, so the two must not run together.
+// chitonscan-deployed-webhooks, from the same compose profile as TestDeployed, so the two must not run together.
 //
-//	go test -tags exit -timeout 30m -run ExitM3 ./cmd/chitond
+//	go test -tags deployed -timeout 30m -run '^TestDeployedWebhooks$' ./cmd/chitond
 package main_test
 
 import (
@@ -42,8 +42,8 @@ import (
 	"github.com/chitonscan/chitonscan/internal/identity"
 )
 
-// m3Settings gives admission a queue limit of 3, all of it to one owner.
-const m3Settings = `settings:
+// webhookSettings gives admission a queue limit of 3, all of it to one owner.
+const webhookSettings = `settings:
   admission.queue_limit: 3
   admission.owner_share: 100
 `
@@ -237,8 +237,8 @@ func hostCertificate(t *testing.T, dir, name string) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-// m3 is what the scenarios share.
-type m3 struct {
+// webhookRun is what the scenarios share.
+type webhookRun struct {
 	t      *testing.T
 	s      stack
 	client *http.Client
@@ -250,11 +250,11 @@ type m3 struct {
 }
 
 // submit posts a webhook scan, and returns the status, the problem's code (if any) and the scan id (if accepted).
-func (m *m3) submit(artefact, callbackURL string) (status int, code, scanID string) {
+func (m *webhookRun) submit(artefact, callbackURL string) (status int, code, scanID string) {
 	m.t.Helper()
 	m.seq++
 	body, _ := json.Marshal(map[string]any{
-		"artefactUrl": artefact, "callbackUrl": callbackURL, "jobId": fmt.Sprintf("exit-m3-%d", m.seq),
+		"artefactUrl": artefact, "callbackUrl": callbackURL, "jobId": fmt.Sprintf("webhook-%d", m.seq),
 		"expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 	})
 	req, err := http.NewRequestWithContext(m.t.Context(), http.MethodPost, apiURL+"/v1/webhook", bytes.NewReader(body))
@@ -277,12 +277,12 @@ func (m *m3) submit(artefact, callbackURL string) (status int, code, scanID stri
 	return resp.StatusCode, out.Code, out.ScanID
 }
 
-func (m *m3) url(path string) string {
+func (m *webhookRun) url(path string) string {
 	return "https://" + hostName + ":" + strconv.Itoa(m.rcv.port) + path
 }
 
 // accepted submits a scan that must be accepted.
-func (m *m3) accepted(artefact, callbackURL string) string {
+func (m *webhookRun) accepted(artefact, callbackURL string) string {
 	m.t.Helper()
 	status, code, id := m.submit(artefact, callbackURL)
 	if status != http.StatusAccepted || id == "" {
@@ -293,7 +293,7 @@ func (m *m3) accepted(artefact, callbackURL string) string {
 
 type row struct{ outcome, reason, detail, callback string }
 
-func (m *m3) row(scanID string) row {
+func (m *webhookRun) row(scanID string) row {
 	var r row
 	err := m.pool.QueryRow(m.t.Context(), `SELECT coalesce(outcome, ''), coalesce(reason, ''), coalesce(detail, ''),
 		coalesce(callback_state, '') FROM scans WHERE id = $1`, scanID).Scan(&r.outcome, &r.reason, &r.detail, &r.callback)
@@ -304,7 +304,7 @@ func (m *m3) row(scanID string) row {
 }
 
 // settled waits for the scan to complete, and returns its row.
-func (m *m3) settled(scanID string, d time.Duration) row {
+func (m *webhookRun) settled(scanID string, d time.Duration) row {
 	m.t.Helper()
 	var r row
 	within(m.t, d, "scan "+scanID+" completed", m.logs("worker"), func() bool {
@@ -315,7 +315,7 @@ func (m *m3) settled(scanID string, d time.Duration) row {
 }
 
 // delivered waits for the callback to be settled in the row, and checks what the receiver verified.
-func (m *m3) delivered(scanID string, want row) callback {
+func (m *webhookRun) delivered(scanID string, want row) callback {
 	m.t.Helper()
 	cb := m.rcv.callback(m.t, scanID, 3*time.Minute, m.logs("worker"))
 	within(m.t, time.Minute, "the callback of "+scanID+" recorded delivered", m.logs("worker"), func() bool {
@@ -338,7 +338,7 @@ func (m *m3) delivered(scanID string, want row) callback {
 var lostMetric = regexp.MustCompile(`(?m)^chitond_scans_lost_total\{[^}]*\} ([0-9.e+]+)`)
 
 // lostCount is the sum of the worker's scans_lost_total.
-func (m *m3) lostCount() float64 {
+func (m *webhookRun) lostCount() float64 {
 	m.t.Helper()
 	_, body, err := get(m.t, m.client, workerHealth, "/metrics")
 	if err != nil {
@@ -352,10 +352,10 @@ func (m *m3) lostCount() float64 {
 	return sum
 }
 
-func TestExitM3(t *testing.T) {
+func TestDeployedWebhooks(t *testing.T) {
 	t.Setenv("CHITOND_TEST_POSTGRES", "127.0.0.1:5432")
 	dir := t.TempDir()
-	s := stack{dir: dir, project: "chitonscan-exit-m3"}
+	s := stack{dir: dir, project: "chitonscan-deployed-webhooks"}
 
 	// The test's servers first, so that the files can name their port.
 	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "0.0.0.0:0")
@@ -366,7 +366,7 @@ func TestExitM3(t *testing.T) {
 	port := l.Addr().(*net.TCPAddr).Port
 	netYAML := "net: {cluster_ranges: [10.42.0.0/16], allow: [" + hostName + "], ca: /etc/chitond/ca.crt, " +
 		"egress_ports: [80, 443, 8080, 8081, 8082, 8443, " + strconv.Itoa(port) + "]}\n"
-	keyFile, _, client := exitFilesWith(t, dir, m3Settings, netYAML)
+	keyFile, _, client := deployedFilesWith(t, dir, webhookSettings, netYAML)
 
 	s.run(t, "down", "-v", "--remove-orphans")
 	t.Cleanup(func() {
@@ -394,12 +394,12 @@ func TestExitM3(t *testing.T) {
 	}
 	ids := identity.New(identity.Deps{Pool: web, Crypt: crypt.New(keyFile), Role: config.RoleWeb,
 		Config: func() *config.Snapshot { return &config.Snapshot{Settings: config.Defaults()} }})
-	token, secret, err := ids.CreatePersonalToken(t.Context(), admin, "exit test M3", time.Now().Add(time.Hour))
+	token, secret, err := ids.CreatePersonalToken(t.Context(), admin, "deployed webhooks test", time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	m := &m3{t: t, s: s, client: client, token: token, rcv: serve(t, l, cert, secret), logs: output,
+	m := &webhookRun{t: t, s: s, client: client, token: token, rcv: serve(t, l, cert, secret), logs: output,
 		pool: web}
 	hook := m.url("/hook")
 

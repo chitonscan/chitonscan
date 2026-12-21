@@ -1,6 +1,5 @@
 // Command inspect-exec installs the inspector's seccomp filter and then becomes the tool it is given. The supervisor
 // starts every tool through it, so it holds the filter and nothing else, and imports no package of the service.
-// See docs/lld/inspect.md in chitonscan-design.
 //
 //	inspect-exec [-as=BYTES] [-utf8] PATH [ARG…]
 //

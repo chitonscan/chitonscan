@@ -437,7 +437,7 @@ func startMetadefenderStack(t *testing.T) *mdStack {
 	return &mdStack{url: srv.URL, token: token, rows: rows, qc: qc, notifier: notifier, change: change}
 }
 
-// The exit's conditions: the same bytes through /metadefender/file and /v1/scans give the same record apart from via;
+// The same bytes through /metadefender/file and /v1/scans give the same record apart from via;
 // a scan with callbackurl is called back in MetaDefender's shape; several passwords open an archive whose entries need
 // the second.
 func TestMetadefenderSamePipeline(t *testing.T) {

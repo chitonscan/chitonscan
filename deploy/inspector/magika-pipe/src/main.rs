@@ -1,5 +1,4 @@
 //! magika-pipe: Google's Magika content model over standard input and output, one process for many samples.
-//! See docs/lld/inspect.md in chitonscan-design.
 //!
 //! A request is the artefact's size as eight bytes, then its head and its tail, each after its length as four, all big
 //! endian. Each answer is one line of JSON. The process ends when standard input does, or at the first error.

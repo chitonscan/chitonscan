@@ -1,6 +1,6 @@
-//go:build exit
+//go:build deployed
 
-// M2's exit test, run inside TestExitDeployed on the same stack: a corpus of large files, nested and encrypted
+// The corpus check, run inside TestDeployed on the same stack: a corpus of large files, nested and encrypted
 // archives, disk images and archive bombs gives the expected outcome for each; a walk interrupted by killing its worker
 // resumes with the same bundles; and a blocklisted hash inside an archive is found.
 package main_test
@@ -38,7 +38,7 @@ import (
 
 // The limits the stack runs with, lowered from the defaults so that a few MiB take every path that gigabytes would:
 // chunks, walks and the bomb limits.
-const m2Settings = `settings:
+const corpusSettings = `settings:
   api.sync_max: 1M
   scan.max_file_bytes: 4M
   scan.chunk_size: 1M
@@ -74,7 +74,7 @@ type finding struct {
 	location  []string
 }
 
-// corpus is what the tests of M2 run against.
+// corpus is what the corpus check runs against.
 type corpus struct {
 	t      *testing.T
 	s      stack
@@ -337,8 +337,8 @@ func (c corpus) compare(name string, got scanned, want result) {
 	}
 }
 
-// exitM2 is M2's exit test. It stops and starts the worker, so it runs before the rest of the exit test's.
-func exitM2(t *testing.T, c corpus, eicar []byte) {
+// deployedCorpus is the corpus check. It stops and starts the worker, so it runs before the rest of TestDeployed's.
+func deployedCorpus(t *testing.T, c corpus, eicar []byte) {
 	const (
 		test     = eicarName
 		boundary = "CHITONSCAN-TEST-BOUNDARY-PATTERN" // the stack's test signature, ChitonScan.Test.Boundary
@@ -498,8 +498,8 @@ func list(t *testing.T, values ...string) {
 // starts, which is at once.
 func listBeforeTheWorkerRestarts(t *testing.T) {
 	t.Helper()
-	list(t, fmt.Sprintf("('exitlist', '%s', %d)", sum(listedSized), len(listedSized)),
-		fmt.Sprintf("('exitlist', '%s', NULL)", sum(listedUnsized)))
+	list(t, fmt.Sprintf("('deployedlist', '%s', %d)", sum(listedSized), len(listedSized)),
+		fmt.Sprintf("('deployedlist', '%s', NULL)", sum(listedUnsized)))
 }
 
 // blocklisted finds the listed files inside archives, after the worker has applied the lists, and a whole file that
@@ -528,7 +528,7 @@ func (c corpus) blocklisted(t *testing.T) {
 	}
 	within(t, 5*time.Minute, "clamd loaded the blocklists", c.logs("worker"), func() bool { return loaded() == version })
 
-	found := "Blocklist.exitlist"
+	found := "Blocklist.deployedlist"
 	// In a ZIP below the walk limit, which clamd opens itself.
 	c.scan("listed-sized.zip", zipOf(t, entry{name: "inner/a.txt", content: listedSized}),
 		result{outcome: "infected", signature: found})
@@ -539,7 +539,7 @@ func (c corpus) blocklisted(t *testing.T) {
 
 	// A whole file, clean and cached, then listed: the cache is not asked before the lists.
 	c.scan("whole.txt", listedWhole, result{outcome: "clean"})
-	list(t, fmt.Sprintf("('exitlist', '%s', %d)", sum(listedWhole), len(listedWhole)))
+	list(t, fmt.Sprintf("('deployedlist', '%s', %d)", sum(listedWhole), len(listedWhole)))
 	within(t, time.Minute, "the whole file blocked", c.logs("worker"), func() bool {
 		path := filepath.Join(c.dir, "whole.txt")
 		var out bytes.Buffer
