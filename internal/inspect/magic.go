@@ -12,7 +12,7 @@ import (
 
 // magicVersion goes into the scan profile. The number after the library's version changes with the detectors added
 // here.
-const magicVersion = "mimetype 1.4.16, detectors 2"
+const magicVersion = "mimetype 1.4.17, detectors 2"
 
 // diskMIME starts the MIME type of each disk mark's detector.
 const diskMIME = "application/x-chitonscan-"
