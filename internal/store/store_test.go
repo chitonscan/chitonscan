@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -122,5 +123,35 @@ func TestUnavailable(t *testing.T) {
 	}
 	if Unavailable(ErrNotFound) || Unavailable(errors.New("x")) {
 		t.Error("other errors are not")
+	}
+}
+
+// The check accepts what the table makes, and refuses it with any one of the three rules gone, so the check and
+// SetLifecycle, which are both written from the table, cannot disagree.
+func TestTheCheckAcceptsWhatTheTableMakes(t *testing.T) {
+	const p = "x/artefacts/"
+	var rules []types.LifecycleRule
+	for _, want := range lifecycleRules {
+		days := int32(2)
+		if want.held {
+			days = 30
+		}
+		f := &types.LifecycleRuleFilter{Prefix: aws.String(p)}
+		if want.value != "" {
+			f = tagged(p, want.value)
+		}
+		rules = append(rules, rule(days, true, f))
+	}
+	if err := checkRules(rules, p, 25*time.Hour); err != nil {
+		t.Fatalf("the rules the table makes: %v", err)
+	}
+	if len(rules) != 3 {
+		t.Fatalf("the table has %d rules, the system design names three", len(rules))
+	}
+	for i, want := range lifecycleRules {
+		without := append(slices.Clone(rules[:i]), rules[i+1:]...)
+		if err := checkRules(without, p, time.Hour); err == nil || !strings.Contains(err.Error(), want.name) {
+			t.Errorf("without %s: %v, want an error naming it", want.name, err)
+		}
 	}
 }

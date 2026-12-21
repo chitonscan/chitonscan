@@ -21,6 +21,18 @@ services:
       interval: 2s
       retries: 30
 
+  # A second PostgreSQL with none of the four roles, for the tests of chitond setup database (CHITOND_TEST_POSTGRES_SETUP):
+  # setting the roles up on the first would change the passwords the other tests log in with.
+  postgres-setup:
+    image: postgres:19
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports: ["127.0.0.1:5433:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+
   valkey:
     image: valkey/valkey:9
     # Persistence as the design requires: the append-only file, fsync every second.

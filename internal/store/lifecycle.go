@@ -13,6 +13,23 @@ import (
 	"github.com/aws/smithy-go"
 )
 
+// lifecycleRules are the three rules of the system design, on artefacts/ under the bucket's prefix. CheckLifecycle
+// looks for them and SetLifecycle writes them, both from this table, so what one looks for is what the other makes.
+// held says which day count a rule takes: the working days, or the held days.
+var lifecycleRules = []struct {
+	id, value, name string
+	held            bool
+}{
+	{"chitonscan-working", "working", "tag chitonscan=working", false},
+	{"chitonscan-held", "held", "tag chitonscan=held", true},
+	// The backstop for an object that missed its tag: as long as the held rule, so it does not lengthen the others.
+	{"chitonscan-all", "", "no tag filter", true},
+}
+
+// multipartRuleID is the rule that aborts incomplete multipart uploads. SetLifecycle writes it; CheckLifecycle does not
+// look for it.
+const multipartRuleID = "chitonscan-multipart"
+
 // CheckLifecycle reads the bucket's lifecycle rules and names whichever of the system design's three is missing, or a
 // working rule that expires sooner than minWorking. It only reads the configuration; the service never changes it.
 func (s *Store) CheckLifecycle(ctx context.Context, minWorking time.Duration) error {
@@ -52,9 +69,8 @@ func checkRules(rules []types.LifecycleRule, prefix string, minWorking time.Dura
 		}
 	}
 	var errs []error
-	for _, want := range []struct{ tag, name string }{{"working", "tag chitonscan=working"},
-		{"held", "tag chitonscan=held"}, {"", "no tag filter"}} {
-		if days[want.tag] == 0 {
+	for _, want := range lifecycleRules {
+		if days[want.value] == 0 {
 			errs = append(errs, fmt.Errorf("no enabled expiry rule on %s with %s", prefix, want.name))
 		}
 	}
@@ -93,4 +109,65 @@ func filterOf(r types.LifecycleRule) (prefix, tag string, ok bool) {
 		}
 	}
 	return prefix, tag, true
+}
+
+// SetLifecycle writes the rules CheckLifecycle looks for, and a fourth that aborts incomplete multipart uploads after 1
+// day. The rules of the same IDs that are there are replaced and any other rule is kept. It reads the configuration
+// again and checks it for workingDays, so a store that took the rules but changed them is an error. Only
+// chitond setup bucket calls it, on a store built with the administrator's credentials: no role does.
+func (s *Store) SetLifecycle(ctx context.Context, workingDays, heldDays int32) error {
+	if workingDays < 1 || heldDays < workingDays {
+		return fmt.Errorf("store: the working days (%d) must be at least 1 and the held days (%d) at least as many",
+			workingDays, heldDays)
+	}
+	prefix := s.key("artefacts/")
+	out, err := s.c.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: &s.bucket})
+	var api smithy.APIError
+	var rules []types.LifecycleRule
+	switch {
+	case errors.As(err, &api) && api.ErrorCode() == "NoSuchLifecycleConfiguration":
+	case err != nil:
+		return fmt.Errorf("store: reading the lifecycle rules: %w", err)
+	default:
+		for _, r := range out.Rules {
+			if !ours(aws.ToString(r.ID)) {
+				rules = append(rules, r)
+			}
+		}
+	}
+	for _, want := range lifecycleRules {
+		days := workingDays
+		if want.held {
+			days = heldDays
+		}
+		f := &types.LifecycleRuleFilter{Prefix: aws.String(prefix)}
+		if want.value != "" {
+			f = &types.LifecycleRuleFilter{And: &types.LifecycleRuleAndOperator{Prefix: aws.String(prefix),
+				Tags: []types.Tag{{Key: aws.String(tagKey), Value: aws.String(want.value)}}}}
+		}
+		rules = append(rules, types.LifecycleRule{ID: aws.String(want.id), Status: types.ExpirationStatusEnabled, Filter: f,
+			Expiration: &types.LifecycleExpiration{Days: aws.Int32(days)}})
+	}
+	rules = append(rules, types.LifecycleRule{ID: aws.String(multipartRuleID), Status: types.ExpirationStatusEnabled,
+		Filter:                         &types.LifecycleRuleFilter{Prefix: aws.String(prefix)},
+		AbortIncompleteMultipartUpload: &types.AbortIncompleteMultipartUpload{DaysAfterInitiation: aws.Int32(1)}})
+	_, err = s.c.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{Bucket: &s.bucket,
+		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: rules}})
+	if err != nil {
+		return fmt.Errorf("store: writing the lifecycle rules: %w", err)
+	}
+	return s.CheckLifecycle(ctx, time.Duration(workingDays)*24*time.Hour)
+}
+
+// ours is whether a rule ID is one of those SetLifecycle writes.
+func ours(id string) bool {
+	if id == multipartRuleID {
+		return true
+	}
+	for _, r := range lifecycleRules {
+		if r.id == id {
+			return true
+		}
+	}
+	return false
 }

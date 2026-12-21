@@ -38,12 +38,14 @@ type env struct {
 
 // commands are chitond's, by their words. Each parses its own arguments.
 var commands = map[string]func(ctx context.Context, e env, args []string) error{
-	"migrate":      migrate,
-	"config apply": configApply,
-	"config get":   configGet,
-	"rekey":        rekey,
-	"admin reset":  adminReset,
-	"clamd-config": clamdConfig,
+	"migrate":        migrate,
+	"config apply":   configApply,
+	"config get":     configGet,
+	"rekey":          rekey,
+	"admin reset":    adminReset,
+	"clamd-config":   clamdConfig,
+	"setup database": setupDatabase,
+	"setup bucket":   setupBucket,
 }
 
 const usage = `usage: chitond [command]
@@ -52,6 +54,8 @@ const usage = `usage: chitond [command]
   config get
   rekey
   admin reset
+  setup database --admin-url-file F --migrate-url-file F --ingress-url-file F --worker-url-file F --web-url-file F
+  setup bucket --url URL --credentials-file F [--working-days N] [--held-days N]
   clamd-config
   inspect
   version
@@ -90,7 +94,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = serve(ctx, e)
 	} else {
 		name := args[0]
-		if len(args) > 1 && (name == "config" || name == "admin") {
+		if len(args) > 1 && (name == "config" || name == "admin" || name == "setup") {
 			name, args = name+" "+args[1], args[1:]
 		}
 		c, ok := commands[name]
