@@ -13,8 +13,11 @@ import (
 	"github.com/chitonscan/chitonscan/internal/obs"
 )
 
+// fakeSetter records what is written, and sends each value on sent. The tests that call step read values, all in the
+// one goroutine; the test that runs Run in another reads sent.
 type fakeSetter struct {
 	values []string
+	sent   chan string
 	fail   error
 }
 
@@ -26,6 +29,9 @@ func (f *fakeSetter) PatchAnnotation(_ context.Context, key, value string) error
 		return f.fail
 	}
 	f.values = append(f.values, value)
+	if f.sent != nil {
+		f.sent <- value
+	}
 	return nil
 }
 
@@ -93,21 +99,18 @@ func TestPodCostRetriesAFailedWriteAtTheNextLook(t *testing.T) {
 }
 
 func TestPodCostRunStopsWithItsContext(t *testing.T) {
-	f := &fakeSetter{}
+	f := &fakeSetter{sent: make(chan string, 8)}
 	now := time.Unix(1000, 0)
 	c := newCost(f, &now)
 	c.Check = time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error)
+	done := make(chan error, 1)
 	go func() { done <- c.Run(ctx, func() int { return 3 }) }()
-	for i := 0; i < 1000 && len(f.values) == 0; i++ {
-		time.Sleep(time.Millisecond)
+	if first := <-f.sent; first != "3" {
+		t.Errorf("the first write was %q", first)
 	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
-	}
-	if len(f.values) < 1 || f.values[0] != "3" {
-		t.Errorf("written %v", f.values)
 	}
 }
