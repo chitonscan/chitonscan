@@ -384,6 +384,24 @@ jobs:
           --tmpfs /tmp:size=1g,mode=1777 -v "$PWD":/src:ro --entrypoint /src/pipeline.test
           clamav/clamav-debian:1.5 -test.v -test.count=1 -test.run ImageDatabases
 
+  # The alert rules, with promtool from the pinned Prometheus image (v3.17.0), run as the runner's own user on the
+  # directory mounted read-only. The rules do not depend on the architecture. A Go test of internal/obs checks that the
+  # metrics they name are in the registry.
+  alerts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: The rules are valid
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/deploy/alerts:/alerts:ro" --entrypoint promtool \
+            quay.io/prometheus/prometheus@sha256:6f3b8b7ead4fb2d146b89503b5d244ee51dfa58316badee0fabbbca78c141438 \
+            check rules --lint=all --lint-fatal /alerts/rules.yaml
+      - name: The rules' tests
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/deploy/alerts:/alerts:ro" --entrypoint promtool \
+            quay.io/prometheus/prometheus@sha256:6f3b8b7ead4fb2d146b89503b5d244ee51dfa58316badee0fabbbca78c141438 \
+            test rules /alerts/rules_test.yaml
+
   lint:
     runs-on: ubuntu-24.04
     steps:

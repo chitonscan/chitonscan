@@ -1,0 +1,329 @@
+# Tests of rules.yaml, for `promtool test rules`: each rule has a case where it fires and a case where it does not. Series
+# are given every minute.
+rule_files:
+  - rules.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: a dependency that is down for 2 minutes fires ChitonScanDependencyDown
+    interval: 1m
+    input_series:
+      - series: 'chitond_dependency_up{dependency="valkey", instance="w1"}'
+        values: '1 1 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ChitonScanDependencyDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              dependency: valkey
+              instance: w1
+            exp_annotations:
+              summary: A pod cannot reach valkey
+              description: The latest call from w1 to valkey did not reach it, for 2 minutes.
+
+  - name: a dependency that has been down for 1 minute does not fire ChitonScanDependencyDown yet
+    interval: 1m
+    input_series:
+      - series: 'chitond_dependency_up{dependency="valkey", instance="w1"}'
+        values: '1 1 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ChitonScanDependencyDown
+        exp_alerts: []
+
+  - name: a scan older than 600 s for 10 minutes fires ChitonScanBacklogOld, once for all pods
+    interval: 1m
+    input_series:
+      - series: 'chitond_queue_oldest_age_seconds{queue="scan", instance="w1"}'
+        values: '700x20'
+      - series: 'chitond_queue_oldest_age_seconds{queue="scan", instance="w2"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ChitonScanBacklogOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Scans have waited more than 10 minutes to start
+              description: The oldest task waiting in the scan queue is 11m 40s old.
+
+  - name: a backlog that is old for less than 10 minutes, or below 600 s, does not fire ChitonScanBacklogOld
+    interval: 1m
+    input_series:
+      - series: 'chitond_queue_oldest_age_seconds{queue="scan", instance="w1"}'
+        values: '0 0 0 700 700 700 700 700 700 700'
+      - series: 'chitond_queue_oldest_age_seconds{queue="scan", instance="w2"}'
+        values: '600x10'
+      - series: 'chitond_queue_oldest_age_seconds{queue="prepare", instance="w1"}'
+        values: '9000x10'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ChitonScanBacklogOld
+        exp_alerts: []
+
+  - name: refusals with the code queue_full for 5 minutes fire ChitonScanAdmissionRefusing
+    interval: 1m
+    input_series:
+      - series: 'chitond_requests_refused_total{via="api", code="queue_full", instance="i1"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ChitonScanAdmissionRefusing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Requests are refused because the queue is full
+              description: Ingress has refused requests with the code queue_full for 5 minutes.
+
+  - name: refusals with another code do not fire ChitonScanAdmissionRefusing
+    interval: 1m
+    input_series:
+      - series: 'chitond_requests_refused_total{via="api", code="queue_full", instance="i1"}'
+        values: '3x30'
+      - series: 'chitond_requests_refused_total{via="api", code="invalid_credentials", instance="i1"}'
+        values: '0+5x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ChitonScanAdmissionRefusing
+        exp_alerts: []
+
+  - name: 10% failed fires ChitonScanFailedRate
+    interval: 1m
+    input_series:
+      - series: 'chitond_scans_completed_total{via="api", outcome="failed", instance="i1"}'
+        values: '0+1x30'
+      - series: 'chitond_scans_completed_total{via="api", outcome="clean", instance="i1"}'
+        values: '0+9x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ChitonScanFailedRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: More than 5% of scans fail
+              description: 10% of the scans completed in the last 15 minutes ended failed.
+
+  - name: 1% failed does not fire ChitonScanFailedRate
+    interval: 1m
+    input_series:
+      - series: 'chitond_scans_completed_total{via="api", outcome="failed", instance="i1"}'
+        values: '0+1x30'
+      - series: 'chitond_scans_completed_total{via="api", outcome="clean", instance="i1"}'
+        values: '0+99x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ChitonScanFailedRate
+        exp_alerts: []
+
+  - name: a failed callback fires ChitonScanCallbacksFailing, for an hour
+    interval: 1m
+    input_series:
+      - series: 'chitond_callbacks_total{result="failed", instance="w1"}'
+        values: '0 0 0 1 1x100'
+      - series: 'chitond_callbacks_total{result="delivered", instance="w1"}'
+        values: '0+5x100'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ChitonScanCallbacksFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Callbacks have failed for good
+              description: Callbacks have been given up on in the last hour.
+      - eval_time: 90m
+        alertname: ChitonScanCallbacksFailing
+        exp_alerts: []
+
+  - name: callbacks that are delivered or retried do not fire ChitonScanCallbacksFailing
+    interval: 1m
+    input_series:
+      - series: 'chitond_callbacks_total{result="failed", instance="w1"}'
+        values: '4x20'
+      - series: 'chitond_callbacks_total{result="retry", instance="w1"}'
+        values: '0+2x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ChitonScanCallbacksFailing
+        exp_alerts: []
+
+  - name: signatures between 2 and 7 days old fire ChitonScanSignaturesStale as a warning, and at exactly 7 days
+    interval: 1m
+    input_series:
+      - series: 'chitond_signature_age_seconds{instance="w1"}'
+        values: '200000x10'
+      - series: 'chitond_signature_age_seconds{instance="w2"}'
+        values: '604800x10'
+      - series: 'chitond_signature_age_seconds{instance="w3"}'
+        values: '100000x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ChitonScanSignaturesStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: w1
+            exp_annotations:
+              summary: A worker's signatures are more than 2 days old
+              description: The signatures of w1 are 2d 7h 33m 20s old.
+          - exp_labels:
+              severity: warning
+              instance: w2
+            exp_annotations:
+              summary: A worker's signatures are more than 2 days old
+              description: The signatures of w2 are 7d 0h 0m 0s old.
+
+  - name: signatures more than 7 days old fire ChitonScanSignaturesStale as critical only
+    interval: 1m
+    input_series:
+      - series: 'chitond_signature_age_seconds{instance="w1"}'
+        values: '700000x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ChitonScanSignaturesStale
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: w1
+            exp_annotations:
+              summary: A worker's signatures are more than 7 days old
+              description: The signatures of w1 are 8d 2h 26m 40s old.
+
+  - name: signatures less than 2 days old do not fire ChitonScanSignaturesStale
+    interval: 1m
+    input_series:
+      - series: 'chitond_signature_age_seconds{instance="w1"}'
+        values: '172800x10'
+      - series: 'chitond_signature_age_seconds{instance="w2"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ChitonScanSignaturesStale
+        exp_alerts: []
+
+  - name: a task set aside fires ChitonScanTasksSetAside for its queue
+    interval: 1m
+    input_series:
+      - series: 'chitond_tasks_set_aside_total{queue="part", instance="w1"}'
+        values: '0 0 0 2 2 2'
+      - series: 'chitond_tasks_set_aside_total{queue="scan", instance="w1"}'
+        values: '5x6'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ChitonScanTasksSetAside
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              queue: part
+            exp_annotations:
+              summary: Tasks have been set aside after their last retry
+              description: Tasks of the part queue were set aside in the last hour.
+
+  - name: no task set aside does not fire ChitonScanTasksSetAside
+    interval: 1m
+    input_series:
+      - series: 'chitond_tasks_set_aside_total{queue="part", instance="w1"}'
+        values: '3x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ChitonScanTasksSetAside
+        exp_alerts: []
+
+  - name: a storage location that does not answer for 5 minutes fires ChitonScanStorageLocationDown
+    interval: 1m
+    input_series:
+      - series: 'chitond_storage_location_up{location="archive", instance="w1"}'
+        values: '1 1 0 0 0 0 0 0 0'
+      - series: 'chitond_storage_location_up{location="drop", instance="w1"}'
+        values: '1x9'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ChitonScanStorageLocationDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              location: archive
+              instance: w1
+            exp_annotations:
+              summary: A storage location does not answer
+              description: The storage location archive has not answered its probe for 5 minutes.
+
+  - name: a storage location that has been down for 4 minutes does not fire ChitonScanStorageLocationDown yet
+    interval: 1m
+    input_series:
+      - series: 'chitond_storage_location_up{location="archive", instance="w1"}'
+        values: '1 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ChitonScanStorageLocationDown
+        exp_alerts: []
+
+  - name: a failed delivery fires ChitonScanPlacementsFailing, and a held one too
+    interval: 1m
+    input_series:
+      - series: 'chitond_placements_total{kind="upload", result="failed", reason="s3", instance="w1"}'
+        values: '0 0 0 1 1 1'
+      - series: 'chitond_placements_total{kind="reference", result="held", reason="exists", instance="w1"}'
+        values: '0 0 0 1 1 1'
+      - series: 'chitond_placements_total{kind="upload", result="done", reason="", instance="w1"}'
+        values: '0+4x6'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ChitonScanPlacementsFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: upload
+              result: failed
+            exp_annotations:
+              summary: Deliveries to storage locations fail or are held
+              description: Deliveries of kind upload ended failed in the last hour.
+          - exp_labels:
+              severity: warning
+              kind: reference
+              result: held
+            exp_annotations:
+              summary: Deliveries to storage locations fail or are held
+              description: Deliveries of kind reference ended held in the last hour.
+
+  - name: deliveries that are done or moved do not fire ChitonScanPlacementsFailing
+    interval: 1m
+    input_series:
+      - series: 'chitond_placements_total{kind="upload", result="done", reason="", instance="w1"}'
+        values: '0+4x20'
+      - series: 'chitond_placements_total{kind="upload", result="moved_by_user", reason="", instance="w1"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ChitonScanPlacementsFailing
+        exp_alerts: []
+
+  - name: a lost scan fires ChitonScanScansLost as critical
+    interval: 1m
+    input_series:
+      - series: 'chitond_scans_lost_total{via="api", instance="w1"}'
+        values: '0 0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ChitonScanScansLost
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              via: api
+            exp_annotations:
+              summary: Scans were lost
+              description: The lost-scan check ended scans requested via api in the last hour.
+
+  - name: no lost scan does not fire ChitonScanScansLost
+    interval: 1m
+    input_series:
+      - series: 'chitond_scans_lost_total{via="api", instance="w1"}'
+        values: '2x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ChitonScanScansLost
+        exp_alerts: []
