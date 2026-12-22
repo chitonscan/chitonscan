@@ -1,0 +1,99 @@
+# The alert rules of ChitonScan, as a plain Prometheus rules file. Every metric has the prefix chitond_; api/metrics.txt
+# lists them with their labels, and a test fails if a rule names one that is not there. rules_test.yaml tests each rule.
+groups:
+  - name: chitonscan
+    rules:
+      - alert: ChitonScanDependencyDown
+        expr: chitond_dependency_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: A pod cannot reach {{ $labels.dependency }}
+          description: The latest call from {{ $labels.instance }} to {{ $labels.dependency }} did not reach it, for 2 minutes.
+
+      - alert: ChitonScanBacklogOld
+        expr: max(chitond_queue_oldest_age_seconds{queue="scan"}) > 600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Scans have waited more than 10 minutes to start
+          description: The oldest task waiting in the scan queue is {{ $value | humanizeDuration }} old.
+
+      - alert: ChitonScanAdmissionRefusing
+        expr: sum(increase(chitond_requests_refused_total{code="queue_full"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Requests are refused because the queue is full
+          description: Ingress has refused requests with the code queue_full for 5 minutes.
+
+      - alert: ChitonScanFailedRate
+        expr: |
+          sum(increase(chitond_scans_completed_total{outcome="failed"}[15m]))
+            / sum(increase(chitond_scans_completed_total[15m])) > 0.05
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 5% of scans fail
+          description: '{{ $value | humanizePercentage }} of the scans completed in the last 15 minutes ended failed.'
+
+      - alert: ChitonScanCallbacksFailing
+        expr: sum(increase(chitond_callbacks_total{result="failed"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Callbacks have failed for good
+          description: Callbacks have been given up on in the last hour.
+
+      # Stale signatures: a warning from 2 days to 7, and critical beyond 7, so that only one of them fires.
+      - alert: ChitonScanSignaturesStale
+        expr: chitond_signature_age_seconds > 2 * 86400 and chitond_signature_age_seconds <= 7 * 86400
+        labels:
+          severity: warning
+        annotations:
+          summary: A worker's signatures are more than 2 days old
+          description: The signatures of {{ $labels.instance }} are {{ $value | humanizeDuration }} old.
+
+      - alert: ChitonScanSignaturesStale
+        expr: chitond_signature_age_seconds > 7 * 86400
+        labels:
+          severity: critical
+        annotations:
+          summary: A worker's signatures are more than 7 days old
+          description: The signatures of {{ $labels.instance }} are {{ $value | humanizeDuration }} old.
+
+      - alert: ChitonScanTasksSetAside
+        expr: sum by (queue) (increase(chitond_tasks_set_aside_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Tasks have been set aside after their last retry
+          description: Tasks of the {{ $labels.queue }} queue were set aside in the last hour.
+
+      - alert: ChitonScanStorageLocationDown
+        expr: chitond_storage_location_up == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: A storage location does not answer
+          description: The storage location {{ $labels.location }} has not answered its probe for 5 minutes.
+
+      - alert: ChitonScanPlacementsFailing
+        expr: sum by (kind, result) (increase(chitond_placements_total{result=~"failed|held"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Deliveries to storage locations fail or are held
+          description: Deliveries of kind {{ $labels.kind }} ended {{ $labels.result }} in the last hour.
+
+      - alert: ChitonScanScansLost
+        expr: sum by (via) (increase(chitond_scans_lost_total[1h])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: Scans were lost
+          description: The lost-scan check ended scans requested via {{ $labels.via }} in the last hour.
