@@ -31,7 +31,6 @@ var table = []struct{ key, value string }{
 	{"admission.owner_share", `40`},
 	{"webhook.max_expiry", `"24h"`},
 	{"callback.retry_for", `"24h"`},
-	{"autoscale.target_wait", `"30s"`},
 	{"cache.enabled", `true`},
 	{"cache.clean_ttl", `"24h"`}, {"cache.infected_ttl", `"168h"`},
 	{"metadefender.enabled", `false`}, {"metadefender.pua_allowed", `false`},
@@ -70,6 +69,23 @@ func TestDefaults(t *testing.T) {
 		if _, ok := got[k]; !ok {
 			t.Errorf("restart setting %s is not a setting", k)
 		}
+	}
+}
+
+// A database that still holds a setting the service no longer has keeps loading: the row is ignored and every other
+// setting is read as stored.
+func TestStoredSettingOfARemovedKeyStillLoads(t *testing.T) {
+	s, err := decodeSettings(json.RawMessage(`{"autoscale.target_wait": "45s", "scan.timeout": "30m"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Duration(s.ScanTimeout) != 30*time.Minute {
+		t.Errorf("scan.timeout %v, want the stored 30m", time.Duration(s.ScanTimeout))
+	}
+	want := Defaults()
+	want.ScanTimeout = Duration(30 * time.Minute)
+	if !equalSettings(s, want) {
+		t.Errorf("the stored row changed another setting: %+v", s)
 	}
 }
 

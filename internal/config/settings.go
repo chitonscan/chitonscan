@@ -39,7 +39,6 @@ type Settings struct {
 	AdmissionOwnerShare    int      `json:"admission.owner_share"`
 	WebhookMaxExpiry       Duration `json:"webhook.max_expiry"`
 	CallbackRetryFor       Duration `json:"callback.retry_for"`
-	AutoscaleTargetWait    Duration `json:"autoscale.target_wait"`
 	CacheEnabled           bool     `json:"cache.enabled"`
 	CacheCleanTTL          Duration `json:"cache.clean_ttl"`
 	CacheInfectedTTL       Duration `json:"cache.infected_ttl"`
@@ -86,7 +85,6 @@ func Defaults() Settings {
 		AdmissionOwnerShare:  40,
 		WebhookMaxExpiry:     Duration(24 * time.Hour),
 		CallbackRetryFor:     Duration(24 * time.Hour),
-		AutoscaleTargetWait:  Duration(30 * time.Second),
 		CacheEnabled:         true,
 		CacheCleanTTL:        Duration(24 * time.Hour),
 		CacheInfectedTTL:     Duration(168 * time.Hour),
