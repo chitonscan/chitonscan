@@ -1111,3 +1111,28 @@ func (b blocking) Get(ctx context.Context, _ string) (*records.Scan, error) {
 	b.ended <- time.Now()
 	return nil, ctx.Err()
 }
+
+// Outermost wraps the whole API: it sees an unauthenticated request, which the API refuses, and one for a route the
+// API does not have, before anything else does.
+func TestOutermostSeesEveryRequest(t *testing.T) {
+	e := newEnv(t)
+	var seen []string
+	s := New(Deps{Auth: e.fake, Queue: e.fake, Records: e.fake, Store: e.fake, Addresses: e.fake, UploadsMax: 2,
+		Config: func() *config.Snapshot { return &config.Snapshot{Settings: e.settings} },
+		Outermost: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen = append(seen, r.Method+" "+r.URL.Path)
+				next.ServeHTTP(w, r)
+			})
+		}})
+	for _, path := range []string{"/v1/scans/x", "/nothing"} {
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		if rec.Code < 400 {
+			t.Errorf("%s answered %d, want a refusal", path, rec.Code)
+		}
+	}
+	if len(seen) != 2 {
+		t.Errorf("Outermost saw %v, want both requests", seen)
+	}
+}

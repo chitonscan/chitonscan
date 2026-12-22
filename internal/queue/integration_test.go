@@ -1451,3 +1451,101 @@ func TestPasswordsAreAnOrderedList(t *testing.T) {
 		t.Errorf("after a wait: %q, %v, %v", got, err, err2)
 	}
 }
+
+// Backlog counts the pending and the active tasks of the five scanning queues, and not those of the others.
+func TestBacklog(t *testing.T) {
+	rdb := testValkey(t)
+	ctx := t.Context()
+	c := NewClient(rdb)
+
+	empty, err := c.Backlog(ctx)
+	if err != nil || empty != (Backlog{}) {
+		t.Fatalf("an empty deployment: %+v, %v", empty, err)
+	}
+
+	for _, task := range []Task{
+		{Kind: KindPrepare, ScanID: "a"}, {Kind: KindPrepare, ScanID: "b"}, {Kind: KindScan, ScanID: "c"},
+		{Kind: KindCallback, ScanID: "d"}, // not a scanning queue
+	} {
+		if err := c.Enqueue(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(1100 * time.Millisecond) // the oldest task's age is in whole seconds
+	got, err := c.Backlog(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Waiting != 3 || got.Running != 0 || got.OldestWait < time.Second {
+		t.Errorf("three tasks waiting: %+v", got)
+	}
+	if d := got.Demand(2); d != 2 {
+		t.Errorf("demand of 3 tasks over 2 slots = %d, want 2", d)
+	}
+}
+
+// A task a worker has taken is running and no longer waiting.
+func TestBacklogCountsRunningTasks(t *testing.T) {
+	rdb := testValkey(t)
+	c := NewClient(rdb)
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	h := Handlers{Prepare: func(context.Context, *Job) error {
+		started <- struct{}{}
+		<-release
+		return nil
+	}}
+	s := NewServer(rdb, h, 1, 1, time.Second, quiet())
+	for _, id := range []string{"a", "b"} {
+		reserve(t, s.c, id, "o")
+		activate(t, s.c, id)
+		if err := c.Enqueue(t.Context(), Task{Kind: KindPrepare, ScanID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runServer(t, s)
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no task started")
+	}
+	got, err := c.Backlog(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Running != 1 || got.Waiting != 1 {
+		t.Errorf("two tasks, one slot: %+v, want 1 running and 1 waiting", got)
+	}
+}
+
+// The counters are shared: what one pod writes, another reads; they expire; and an idle second reads as zero.
+func TestRateThroughValkey(t *testing.T) {
+	rdb := testValkey(t)
+	ctx := t.Context()
+	at := time.Unix(2_000_000, 0)
+	pod := func() *Rate { return newRate(valkeyRates{rdb}, quiet(), func() time.Time { return at }) }
+	a, b := pod(), pod()
+	for range 30 {
+		a.Count()
+	}
+	for range 20 {
+		b.Count()
+	}
+	a.flush(ctx)
+	b.flush(ctx)
+
+	for _, r := range []*Rate{a, b} {
+		got, err := r.PerSecond(ctx)
+		if err != nil || got != 5 {
+			t.Errorf("requestsPerSecond %v, %v, want (30+20)/10 = 5 from either pod", got, err)
+		}
+	}
+	ttl, err := rdb.TTL(ctx, rateKey(at.Unix()-1)).Result()
+	if err != nil || ttl <= 0 || ttl > 30*time.Second {
+		t.Errorf("counter lifetime %v, %v, want at most 30s", ttl, err)
+	}
+	if got, err := newRate(valkeyRates{rdb}, quiet(), func() time.Time { return at.Add(time.Minute) }).PerSecond(ctx); err != nil || got != 0 {
+		t.Errorf("a minute later: %v, %v, want 0", got, err)
+	}
+}

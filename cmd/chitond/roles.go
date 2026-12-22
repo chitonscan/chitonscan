@@ -63,23 +63,30 @@ func ingressRole(s shared) (role, error) {
 	if err != nil {
 		return role{}, err
 	}
+	qc := queue.NewClient(s.valkey)
+	rate := queue.NewRate(s.valkey, s.log)
 	front := frontdoor.New(frontdoor.Deps{
 		Addresses: guard,
 		Locations: storage.New(storage.Deps{Config: s.config.Current}),
 		Auth: identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: crypt.New(s.dep.Encryption.KeyFile),
 			Role: config.RoleIngress, Config: s.config.Current, Log: s.log}),
-		Queue:      queue.NewClient(s.valkey),
+		Queue:      qc,
 		Records:    records.New(s.pool),
 		Store:      st,
 		Config:     s.config.Current,
 		UploadsMax: s.dep.Ingress.UploadsMax,
+		Outermost:  rate.Middleware,
 		Log:        s.log,
 	})
 	mountMetadefender(front, func() config.Settings { return s.config.Current().Settings })
+	addIngressFigures(s.server, qc, rate, s.dep.Worker.Slots, s.log)
 	return role{
-		parts: []part{func(ctx context.Context) error {
-			return front.Run(ctx, config.Listen, s.dep.TLS.CertFile, s.dep.TLS.KeyFile)
-		}},
+		parts: []part{
+			func(ctx context.Context) error {
+				return front.Run(ctx, config.Listen, s.dep.TLS.CertFile, s.dep.TLS.KeyFile)
+			},
+			rate.Run,
+		},
 		ready: func(context.Context) error { return front.Ready() },
 	}, nil
 }

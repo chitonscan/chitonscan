@@ -88,7 +88,9 @@ type Deps struct {
 	Addresses  Addresses
 	Config     func() *config.Snapshot
 	UploadsMax int // ingress.uploads_max
-	Log        *slog.Logger
+	// Outermost, if set, wraps the whole API, so it sees every request before anything else does.
+	Outermost func(http.Handler) http.Handler
+	Log       *slog.Logger
 }
 
 // Server serves the /v1 API.
@@ -122,6 +124,9 @@ func New(d Deps) *Server {
 	s.stop, s.endWaits = context.WithCancel(context.Background())       //nolint:gosec // G118: serve calls it
 	s.drained, s.endRequests = context.WithCancel(context.Background()) //nolint:gosec // G118: serve calls it
 	s.handler = s.routes()
+	if d.Outermost != nil {
+		s.handler = d.Outermost(s.handler)
+	}
 	return s
 }
 
