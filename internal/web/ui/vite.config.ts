@@ -23,6 +23,8 @@ export default defineConfig({
     emptyOutDir: true,
     assetsDir: 'assets',
     sourcemap: false,
+    // The page's policy allows no data: URL, so no font or image is inlined into the stylesheet.
+    assetsInlineLimit: 0,
   },
   server: {
     // The development server stands in front of a web role that is already running.

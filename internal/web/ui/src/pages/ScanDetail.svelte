@@ -7,7 +7,7 @@
   import ScanProgress from '../components/ScanProgress.svelte';
   import StateBadge from '../components/StateBadge.svelte';
   import { watch } from '../lib/events';
-  import { bytes, when, whenExact, words } from '../lib/format';
+  import { bytes, clock, when, whenExact, words } from '../lib/format';
   import { get, post, ProblemError } from '../lib/http';
   import { every } from '../lib/poll';
 
@@ -20,6 +20,7 @@
   let confirm = $state(false);
   let cancelError = $state<unknown>(null);
   const scan = $derived(d?.scan);
+  const label = $derived(scan ? (scan.state === 'completed' ? (scan.outcome ?? 'completed') : scan.state) : '');
 
   async function load() {
     try {
@@ -67,39 +68,45 @@
   }
 </script>
 
-<p><a href="/">&larr; All scans</a></p>
+<a class="back" href="/">
+  <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15l-5-5 5-5" /></svg>
+  All scans
+</a>
 
 {#if error && !d}
   <h1>Scan</h1>
   <ProblemText {error} />
 {:else if d && scan}
-  <h1>{scan.fileName || scan.id}</h1>
   <ProblemText {error} />
 
-  <div class="panel">
-    <div class="row">
-      <StateBadge scan={scan} />
-      <ScanProgress {scan} />
-      {#if scan.reason}<span class="muted">{words(scan.reason)}</span>{/if}
-    </div>
-    {#if d.detail}<p>{d.detail}</p>{/if}
-    {#if d.cautionReasons?.length}
-      <p>Caution: {d.cautionReasons.map(words).join(', ')}</p>
-    {/if}
-    {#if d.canCancel}
-      <div class="row">
-        {#if cancelRequested}
-          <span role="status">Cancelling. The scan ends when its running work stops.</span>
-        {:else if confirm}
-          <span>Cancel this scan?</span>
-          <button class="danger" onclick={cancel} disabled={cancelling}>Yes, cancel it</button>
-          <button onclick={() => (confirm = false)}>No</button>
-        {:else}
-          <button onclick={() => (confirm = true)}>Cancel scan</button>
-        {/if}
+  <div class="result-banner {label}">
+    <div>
+      <p class="mono faint">{scan.id}</p>
+      <h1>{scan.fileName || scan.id}</h1>
+      <div class="row center">
+        <ScanProgress {scan} />
+        {#if scan.reason}<span class="muted">{words(scan.reason)}</span>{/if}
       </div>
-      <ProblemText error={cancelError} />
-    {/if}
+      {#if d.detail}<p>{d.detail}</p>{/if}
+      {#if d.cautionReasons?.length}
+        <p>Caution: {d.cautionReasons.map(words).join(', ')}</p>
+      {/if}
+      {#if d.canCancel}
+        <div class="actions">
+          {#if cancelRequested}
+            <span role="status">Cancelling. The scan ends when its running work stops.</span>
+          {:else if confirm}
+            <span>Cancel this scan?</span>
+            <button class="danger" onclick={cancel} disabled={cancelling}>Yes, cancel it</button>
+            <button onclick={() => (confirm = false)}>No</button>
+          {:else}
+            <button onclick={() => (confirm = true)}>Cancel scan</button>
+          {/if}
+        </div>
+        <ProblemText error={cancelError} />
+      {/if}
+    </div>
+    <StateBadge scan={scan} large />
   </div>
 
   {#if d.canAct && d.destinations}
@@ -114,60 +121,67 @@
     <p class="notice">This scan waits for its archive password, which only the person who submitted it can give.</p>
   {/if}
 
-  <h2>Details</h2>
-  <dl class="facts panel">
-    <dt>Scan</dt><dd class="mono">{scan.id}</dd>
-    <dt>Received</dt><dd title={whenExact(scan.receivedAt)}>{when(scan.receivedAt)}</dd>
-    {#if scan.completedAt}<dt>Completed</dt><dd title={whenExact(scan.completedAt)}>{when(scan.completedAt)}</dd>{/if}
-    <dt>Submitted by</dt><dd>{scan.submitter} through {words(scan.via)}</dd>
-    {#if scan.size != null}<dt>Size</dt><dd>{bytes(scan.size)}</dd>{/if}
-    {#if d.sha256}<dt>SHA-256</dt><dd class="mono">{d.sha256}</dd>{/if}
-    {#if d.detectedType}<dt>Type</dt><dd>{d.detectedType}</dd>{/if}
-    {#if d.mode}<dt>Mode</dt><dd>{words(d.mode)}</dd>{/if}
-    {#if d.coverage}<dt>Coverage</dt><dd>{words(d.coverage)}</dd>{/if}
-    {#if d.signatureVersion}<dt>Signatures</dt><dd>{d.signatureVersion}</dd>{/if}
-    <dt>Placement</dt>
-    <dd>
-      {words(scan.placement)}{#if d.placedTo}: {d.placedTo}{/if}{#if d.placementReason} ({words(d.placementReason)}){/if}
-      {#if d.heldUntil}<div class="muted">Held until {when(d.heldUntil)}</div>{/if}
-    </dd>
-  </dl>
+  <div class="detail-cols">
+    <section class="panel side">
+      <h2>Details</h2>
+      <dl class="facts">
+        <dt>Received</dt><dd title={whenExact(scan.receivedAt)}>{when(scan.receivedAt)}</dd>
+        {#if scan.completedAt}<dt>Completed</dt><dd title={whenExact(scan.completedAt)}>{when(scan.completedAt)}</dd>{/if}
+        <dt>Submitted by</dt><dd>{scan.submitter} through {words(scan.via)}</dd>
+        {#if scan.size != null}<dt>Size</dt><dd>{bytes(scan.size)}</dd>{/if}
+        {#if d.sha256}<dt>SHA-256</dt><dd class="mono">{d.sha256}</dd>{/if}
+        {#if d.detectedType}<dt>Type</dt><dd>{d.detectedType}</dd>{/if}
+        {#if d.mode}<dt>Mode</dt><dd>{words(d.mode)}</dd>{/if}
+        {#if d.coverage}<dt>Coverage</dt><dd>{words(d.coverage)}</dd>{/if}
+        {#if d.signatureVersion}<dt>Signatures</dt><dd>{d.signatureVersion}</dd>{/if}
+        <dt>Placement</dt>
+        <dd>
+          {words(scan.placement)}{#if d.placedTo}: {d.placedTo}{/if}{#if d.placementReason} ({words(d.placementReason)}){/if}
+          {#if d.heldUntil}<div class="muted">Held until {when(d.heldUntil)}</div>{/if}
+        </dd>
+      </dl>
+    </section>
 
-  <h2>Findings</h2>
-  {#if d.findings.length === 0}
-    <p class="muted">None.</p>
-  {:else}
-    <div class="scroll">
-      <table>
-        <thead><tr><th>Signature</th><th>Kind</th><th>Severity</th><th>Where</th></tr></thead>
-        <tbody>
-          {#each d.findings as f, i (i)}
-            <tr>
-              <td class="mono">{f.signature}</td>
-              <td>{words(f.kind)}</td>
-              <td>{words(f.severity)}</td>
-              <td class="mono">{f.location.join(' › ')}</td>
-            </tr>
+    <div class="main">
+      <section class="panel">
+        <h2>Findings</h2>
+        {#if d.findings.length === 0}
+          <p class="muted">None.</p>
+        {:else}
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Signature</th><th>Kind</th><th>Severity</th><th>Where</th></tr></thead>
+              <tbody>
+                {#each d.findings as f, i (i)}
+                  <tr>
+                    <td class="mono finding-sig">{f.signature}</td>
+                    <td>{words(f.kind)}</td>
+                    <td>{words(f.severity)}</td>
+                    <td class="mono">{f.location.join(' › ')}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </section>
+
+      <section class="panel">
+        <h2>Timeline</h2>
+        <ol class="timeline">
+          {#each d.timeline as t, i (i)}
+            <li>
+              <time datetime={t.at} title={whenExact(t.at)}>{clock(t.at)}</time>
+              <span class="track"><span class="dot {t.event === scan.outcome ? t.event : ''}"></span><span class="line"></span></span>
+              <div class="what">
+                <strong>{words(t.event)}</strong>
+                {#if t.detail}<span class="mono">{JSON.stringify(t.detail)}</span>{/if}
+              </div>
+            </li>
           {/each}
-        </tbody>
-      </table>
+        </ol>
+      </section>
     </div>
-  {/if}
-
-  <h2>Timeline</h2>
-  <div class="scroll">
-    <table>
-      <thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead>
-      <tbody>
-        {#each d.timeline as t, i (i)}
-          <tr>
-            <td title={whenExact(t.at)}>{when(t.at)}</td>
-            <td>{words(t.event)}</td>
-            <td class="mono">{t.detail ? JSON.stringify(t.detail) : ''}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
   </div>
 {:else}
   <p class="muted">Loading</p>

@@ -75,7 +75,16 @@
   }
 </script>
 
-<h1>Scans</h1>
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Your scans</p>
+    <h1>Scans</h1>
+  </div>
+  <a class="button primary" href="/upload">
+    <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13V4M6 8l4-4 4 4M4 16h12" /></svg>
+    Upload a file
+  </a>
+</div>
 
 <form class="row panel" onsubmit={filter}>
   <label>
@@ -100,15 +109,15 @@
 {#if loaded && items.length === 0 && !error}
   <p class="muted">No scans match.</p>
 {:else if items.length}
-  <div class="scroll">
+  <div class="scroll scans">
     <table>
       <thead>
-        <tr><th>File</th><th>Result</th><th>Progress</th><th>Group</th><th>Size</th><th>Received</th></tr>
+        <tr><th>File</th><th>Result</th><th>Progress</th><th>Group</th><th class="num">Size</th><th>Received</th></tr>
       </thead>
       <tbody>
         {#each items as s (s.id)}
           <tr>
-            <td><a href="/scans/{s.id}">{s.fileName || s.id}</a></td>
+            <td><a href="/scans/{s.id}" class="file">{s.fileName || s.id}</a></td>
             <td>
               <StateBadge scan={s} />
               {#if s.reason}<div class="muted">{words(s.reason)}</div>{/if}
@@ -116,7 +125,7 @@
             </td>
             <td><ScanProgress scan={s} /></td>
             <td>{groupName(s.groupId)}</td>
-            <td>{bytes(s.size)}</td>
+            <td class="num">{bytes(s.size)}</td>
             <td title={whenExact(s.receivedAt)}>{when(s.receivedAt)}</td>
           </tr>
         {/each}
@@ -124,6 +133,6 @@
     </table>
   </div>
   {#if next}
-    <p><button onclick={() => load(true)}>Older scans</button></p>
+    <p class="more"><button onclick={() => load(true)}>Older scans</button></p>
   {/if}
 {/if}

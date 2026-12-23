@@ -22,11 +22,28 @@
   let total = $state(0);
   let busy = $state(false);
   let error = $state<unknown>(null);
+  let over = $state(false);
+  let input: HTMLInputElement | undefined = $state();
   const ready = $derived(target !== '');
   const where = $derived(targets.find((t) => t.name === target));
 
   /** What becomes of a result that is not clean: the location it goes to, or that it is deleted. */
   const goes = (to: string) => (to === 'delete' ? 'is deleted' : `goes to ${to}`);
+
+  // A file dropped on the zone becomes the file of the same input, as if it had been chosen there.
+  function drop(e: DragEvent) {
+    e.preventDefault();
+    over = false;
+    const files = e.dataTransfer?.files;
+    if (!ready || !files?.length || !input) return;
+    input.files = files;
+    file = files[0] ?? null;
+  }
+
+  function dragging(e: DragEvent, on: boolean) {
+    e.preventDefault();
+    over = on && ready;
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -55,7 +72,7 @@
   }
 </script>
 
-<form class="panel stack" onsubmit={submit}>
+<form class="panel stack upload" onsubmit={submit}>
   {#if targets.length === 0}
     <p class="notice" id="no-targets">
       No destination is offered to you yet, so a file cannot be uploaded. Ask your administrator to set one up for your
@@ -82,23 +99,43 @@
       {#each groups as g (g.groupId)}<option value={g.groupId}>{g.group}</option>{/each}
     </select>
   </label>
-  <label>
-    File
-    <input
-      type="file"
-      name="file"
-      disabled={!ready}
-      aria-describedby={targets.length === 0 ? 'no-targets' : undefined}
-      onchange={(e) => (file = e.currentTarget.files?.[0] ?? null)}
-    />
-  </label>
+  <div class="field">
+    <label for="upload-file">File</label>
+    <div
+      class="drop"
+      class:over
+      class:disabled={!ready}
+      role="presentation"
+      ondragover={(e) => dragging(e, true)}
+      ondragleave={(e) => dragging(e, false)}
+      ondrop={drop}
+    >
+      <input
+        id="upload-file"
+        type="file"
+        name="file"
+        bind:this={input}
+        disabled={!ready}
+        aria-describedby={targets.length === 0 ? 'no-targets' : 'drop-hint'}
+        onchange={(e) => (file = e.currentTarget.files?.[0] ?? null)}
+      />
+      <svg aria-hidden="true" viewBox="0 0 20 20" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13V4M6 8l4-4 4 4M4 16h12" /></svg>
+      {#if file}
+        <span class="chosen">{file.name}</span>
+        <span id="drop-hint">{bytes(file.size)}. Drop or choose another to replace it.</span>
+      {:else}
+        <strong>Drop a file here</strong>
+        <span id="drop-hint">or choose one from your computer</span>
+      {/if}
+    </div>
+  </div>
   <label>
     Archive password, if you know it
     <input type="password" name="archivePassword" autocomplete="off" maxlength="1024" disabled={!ready} bind:value={password} />
   </label>
   {#if busy}
-    <div>
-      <progress max={total || 1} value={sent} aria-label="Upload"></progress>
+    <div class="busy">
+      <progress class="wide" max={total || 1} value={sent} aria-label="Upload"></progress>
       <span class="muted">{bytes(sent)} of {bytes(total)}</span>
     </div>
   {/if}

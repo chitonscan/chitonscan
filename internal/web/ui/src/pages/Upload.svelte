@@ -22,6 +22,7 @@
   });
 </script>
 
+<p class="eyebrow">Scan a file</p>
 <h1>Upload</h1>
 <ProblemText {error} />
 {#if loaded}
