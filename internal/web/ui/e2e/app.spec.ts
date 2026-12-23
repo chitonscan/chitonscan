@@ -129,18 +129,23 @@ test('an API key is made, shown once and revoked', async ({ page }) => {
 });
 
 test('the default administrator sets up a second factor, then signs in with a recovery code', async ({ page }) => {
+  // The second factor is the operator's choice (auth.require_mfa), so the administrator signs in with the password
+  // alone and sets one up from the Account page.
   await signIn(page, seed.admin);
-  await expect(page.getByRole('heading', { name: 'Set up a second factor' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Scans' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Operations' })).toBeVisible(); // an administrator's pages
+  await page.getByRole('link', { name: 'Account' }).click();
+  await expect(page.getByText('No second factor is set up.')).toBeVisible();
+  await page.getByRole('button', { name: 'Set one up' }).click();
   await expect(page.getByRole('img', { name: /QR code/ })).toBeVisible();
   const secret = await page.locator('span.mono').first().innerText();
   await page.getByLabel('Code', { exact: true }).fill(totp(secret));
   await page.getByRole('button', { name: 'Confirm' }).click();
-  await expect(page.getByRole('heading', { name: 'Keep your recovery codes' })).toBeVisible();
-  const codes = (await page.getByRole('list', { name: 'Recovery codes' }).locator('li').allInnerTexts()).map((c) => c.trim());
+  await expect(page.getByText('Keep your recovery codes.')).toBeVisible();
+  const codes = (await page.locator('ul.mono li').allInnerTexts()).map((c) => c.trim());
   expect(codes.length).toBeGreaterThan(1);
   await page.getByRole('button', { name: 'I have kept them' }).click();
-  await expect(page.getByRole('heading', { name: 'Scans' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Operations' })).toBeVisible(); // an administrator's pages
+  await expect(page.getByText('A second factor is on.')).toBeVisible();
   await signOut(page);
 
   await signIn(page, seed.admin);
