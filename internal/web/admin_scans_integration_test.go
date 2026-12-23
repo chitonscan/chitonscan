@@ -3,13 +3,20 @@
 package web
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/db/dbtest"
+	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
@@ -334,5 +341,57 @@ func TestAdministratorSearches(t *testing.T) {
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A list request that is given up cancels its query: the dashboard gives one up when Show is pressed again.
+func TestGivingUpAListCancelsItsQuery(t *testing.T) {
+	h := newHarness(t)
+	boss := h.admin()
+	ts := httptest.NewServer(h.srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// A lock on the table holds the query where it is, so that only a cancel can end it.
+	lock, err := pgx.Connect(t.Context(), dbtest.ConnString(t, "postgres", h.db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close(context.Background()) })
+	if _, err := lock.Exec(t.Context(), "BEGIN; LOCK TABLE scans IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func() int {
+		return h.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND usename = 'chitond_web' AND wait_event_type = 'Lock' AND query LIKE '%FROM scans%'`)
+	}
+	until := func(want int) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); waiting() != want; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d list queries waiting, want %d", waiting(), want)
+			}
+		}
+	}
+
+	ctx, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/ui/api/scans?q=needle", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: identity.CookieName, Value: boss.cookie}) //nolint:gosec // a request cookie
+	ended := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		ended <- err
+	}()
+	until(1)
+	giveUp()
+	until(0) // the lock is still held: the query was cancelled, not finished
+	if err := <-ended; !errors.Is(err, context.Canceled) {
+		t.Errorf("the request: %v", err)
 	}
 }

@@ -12,6 +12,12 @@
 
   const pageSize = 50;
   const refreshEvery = 5000;
+  // How long after an event the rows are read again, so that events that come together make one read, and the least
+  // time between one read and the next.
+  const gather = 300;
+  // The least time an administrator's page leaves between reads: their events are every scan's, and their search reads
+  // every row.
+  const administratorGap = 2000;
 
   let items = $state<Scan[]>([]);
   let next = $state<string | undefined>();
@@ -39,17 +45,38 @@
   let epoch = 0;
   let loadingMore = $state(false);
 
+  // The read in hand, of the first page or of the rows again, and of older rows.
+  let reading: AbortController | undefined;
+  let readingOlder: AbortController | undefined;
+  // Something has arrived that the rows shown may not have.
+  let stale = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finished = 0; // when the last read ended
+  let took = 0; // and how long it took
+  let gone = false; // the page is left
+
   async function load(more = false) {
     if (more && loadingMore) return;
-    if (!more) {
+    const request = new AbortController();
+    if (more) {
+      readingOlder = request;
+    } else {
+      // What is being read is not what is asked for now: it is given up, and this read does not wait.
       epoch++;
       loadingMore = false;
       shown = { group, outcome, q: search.trim() };
+      reading?.abort();
+      readingOlder?.abort();
+      clearTimeout(timer);
+      timer = undefined;
+      stale = false;
+      reading = request;
     }
     const mine = epoch;
+    const started = Date.now();
     loadingMore = more;
     try {
-      const page = await get<ScanList>('/ui/api/scans', { ...shown, limit: pageSize, before: more ? next : undefined });
+      const page = await get<ScanList>('/ui/api/scans', { ...shown, limit: pageSize, before: more ? next : undefined }, request.signal);
       if (mine !== epoch) return;
       items = more ? [...items, ...page.items] : page.items;
       next = page.next;
@@ -61,6 +88,7 @@
         loaded = true;
         loadingMore = false;
       }
+      if (!more) ended(request, started);
     }
   }
 
@@ -68,8 +96,13 @@
   // older rows after them.
   async function reread() {
     const mine = epoch;
+    const request = new AbortController();
+    const started = Date.now();
+    reading = request;
+    stale = false;
     try {
-      const page = await get<ScanList>('/ui/api/scans', { ...shown, limit: Math.min(Math.max(items.length, pageSize), 200) });
+      const query = { ...shown, limit: Math.min(Math.max(items.length, pageSize), 200) };
+      const page = await get<ScanList>('/ui/api/scans', query, request.signal);
       if (mine !== epoch) return;
       const fresh = new Set(page.items.map((s) => s.id));
       const last = page.items.at(-1);
@@ -79,17 +112,37 @@
       error = null;
     } catch (e) {
       if (mine === epoch) error = e;
+    } finally {
+      ended(request, started);
     }
   }
 
-  // Events that keep coming, as every scan's do to an administrator, must not put the read off for ever: the first
-  // sets the time, and the others that arrive before it are covered by that read.
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  function soon() {
-    timer ??= setTimeout(() => {
-      timer = undefined;
-      void reread();
-    }, 300);
+  // A read of the rows has ended. One that was given up is not the one in hand any more.
+  function ended(request: AbortController, started: number) {
+    if (reading !== request) return;
+    reading = undefined;
+    finished = Date.now();
+    took = finished - started;
+    schedule(gather);
+  }
+
+  // Ask for the rows to be read again, after wait at the soonest.
+  function want(wait: number) {
+    stale = true;
+    schedule(wait);
+  }
+
+  // One read at a time. What arrives during a read, or while the next is waiting, is covered by that next one.
+  function schedule(wait: number) {
+    if (gone || !stale || reading || timer !== undefined) return;
+    const gap = admin ? Math.max(administratorGap, took) : gather;
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        void reread();
+      },
+      Math.max(wait, finished + gap - Date.now()),
+    );
   }
 
   async function loadGroups() {
@@ -103,12 +156,18 @@
   onMount(() => {
     void load();
     if (admin) void loadGroups();
-    const stopEvents = watch(soon, () => void reread());
-    const stopPoll = every(refreshEvery, () => (unfinished ? reread() : undefined));
+    const stopEvents = watch(
+      () => want(gather),
+      () => want(0),
+    );
+    const stopPoll = every(refreshEvery, () => (unfinished ? want(0) : undefined));
     return () => {
+      gone = true;
       stopEvents();
       stopPoll();
       clearTimeout(timer);
+      reading?.abort();
+      readingOlder?.abort();
     };
   });
 

@@ -40,6 +40,8 @@ export interface Options {
   query?: Record<string, string | number | undefined>;
   /** Refusals that are the caller's to handle, not the session's. */
   quiet?: boolean;
+  /** Aborting it gives the request up: the call fails with the abort, which is no problem of the service's. */
+  signal?: AbortSignal;
 }
 
 function url(path: string, query?: Options['query']): string {
@@ -63,8 +65,9 @@ export async function call<T = void>(method: string, path: string, o: Options = 
   }
   let res: Response;
   try {
-    res = await fetch(url(path, o.query), { method, headers, body, credentials: 'same-origin' });
-  } catch {
+    res = await fetch(url(path, o.query), { method, headers, body, credentials: 'same-origin', signal: o.signal });
+  } catch (cause) {
+    if (o.signal?.aborted) throw cause;
     const e = new ProblemError(0, { title: 'The service cannot be reached', code: 'dependency_unavailable' });
     if (!o.quiet) onProblem(e);
     throw e;
@@ -86,7 +89,7 @@ export async function call<T = void>(method: string, path: string, o: Options = 
   throw e;
 }
 
-export const get = <T>(path: string, query?: Options['query']) => call<T>('GET', path, { query });
+export const get = <T>(path: string, query?: Options['query'], signal?: AbortSignal) => call<T>('GET', path, { query, signal });
 export const post = <T = void>(path: string, body?: unknown, o: Options = {}) => call<T>('POST', path, { ...o, body });
 export const put = <T = void>(path: string, body?: unknown) => call<T>('PUT', path, { body });
 export const patch = <T = void>(path: string, body?: unknown) => call<T>('PATCH', path, { body });
