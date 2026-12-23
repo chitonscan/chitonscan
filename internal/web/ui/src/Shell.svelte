@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Logo from './components/Logo.svelte';
   import Account from './pages/Account.svelte';
   import Admin from './pages/Admin.svelte';
   import Config from './pages/Config.svelte';
@@ -25,6 +26,15 @@
   );
   const scanId = $derived(match('/scans/:id', route.path)?.id);
 
+  const initials = $derived(
+    (me?.displayName || me?.username || '?')
+      .split(/[\s._-]+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => (w[0] ?? '').toUpperCase())
+      .join(''),
+  );
+
   function current(href: string): boolean {
     return href === '/' ? route.path === '/' || route.path.startsWith('/scans/') : route.path === href;
   }
@@ -39,18 +49,22 @@
   }
 </script>
 
-<header class="top">
-  <span class="brand">ChitonScan</span>
-  <nav aria-label="Main">
-    {#each links as l (l.href)}
-      <a href={l.href} aria-current={current(l.href) ? 'page' : undefined}>{l.label}</a>
-    {/each}
-  </nav>
-  <div class="who">
-    <span>{me?.displayName || me?.username}</span>
-    <button onclick={signOut}>Sign out</button>
-  </div>
-</header>
+<div class="top-wrap">
+  <header class="top">
+    <a class="brand" href="/"><Logo />ChitonScan</a>
+    <nav aria-label="Main">
+      {#each links as l (l.href)}
+        <a href={l.href} aria-current={current(l.href) ? 'page' : undefined}>{l.label}</a>
+      {/each}
+    </nav>
+    <div class="who">
+      <span class="avatar" aria-hidden="true">{initials}</span>
+      <span class="visually-hidden">Signed in as</span>
+      <span>{me?.displayName || me?.username}</span>
+      <button onclick={signOut}>Sign out</button>
+    </div>
+  </header>
+</div>
 
 <main>
   {#if route.path === '/'}

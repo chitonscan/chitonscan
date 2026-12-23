@@ -51,15 +51,25 @@ describe('Login', () => {
   it('offers only what the installation has on', async () => {
     serve({ 'GET /auth/options': { body: { oidc: true, local: false } } });
     render(Login);
-    expect(await screen.findByRole('link', { name: /Sign in with your organisation/ })).toHaveAttribute('href', '/auth/oidc/login');
+    expect(await screen.findByRole('link', { name: 'Sign in with SSO' })).toHaveAttribute('href', '/auth/oidc/login');
     expect(screen.queryByLabelText('Password')).toBeNull();
+  });
+
+  it('puts single sign-on first and the local form behind a link when both are on', async () => {
+    serve({ 'GET /auth/options': { body: { oidc: true, local: true } } });
+    render(Login);
+    expect(await screen.findByRole('link', { name: 'Sign in with SSO' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Password')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Use a local account instead' }));
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign in with a local account' })).toBeInTheDocument();
   });
 
   it('offers a local sign-in alone when there is no provider', async () => {
     serve({ 'GET /auth/options': { body: { oidc: false, local: true } } });
     render(Login);
     expect(await screen.findByLabelText('Password')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /organisation/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: /SSO/ })).toBeNull();
   });
 
   it('says so when nothing is on', async () => {

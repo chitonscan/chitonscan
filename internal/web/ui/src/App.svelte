@@ -20,7 +20,7 @@
 {#if session.phase === 'loading'}
   <main><p class="muted">Loading</p></main>
 {:else if session.phase === 'out'}
-  <main><Login /></main>
+  <Login />
 {:else if session.phase === 'mfa'}
   <main><Mfa /></main>
 {:else if session.phase === 'password'}
