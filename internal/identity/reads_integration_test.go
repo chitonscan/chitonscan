@@ -322,8 +322,8 @@ func TestRevokeOtherSessions(t *testing.T) {
 	}
 }
 
-// A second factor can be removed by its owner, unless the deployment requires one, and never by the default
-// administrator; a refusal changes nothing.
+// A second factor can be removed by its owner, the default administrator included, unless the deployment requires
+// one; a refusal changes nothing.
 func TestRemoveTOTP(t *testing.T) {
 	e := newEnv(t)
 	enrol := func(user string) {
@@ -353,12 +353,18 @@ func TestRemoveTOTP(t *testing.T) {
 	}
 	e.snap.Settings.AuthRequireMFA = false
 
-	// The default administrator: a local user named admin.
+	// The default administrator, a local user named admin, is like any other user: it may remove its factor unless
+	// auth.require_mfa is on.
 	admin := e.defaultAdmin(t)
 	enrol(admin)
-	isErr(t, "default administrator", e.web.RemoveTOTP(t.Context(), asSession(admin)), ErrMFAEnforced)
+	e.snap.Settings.AuthRequireMFA = true
+	isErr(t, "default administrator, required", e.web.RemoveTOTP(t.Context(), asSession(admin)), ErrMFAEnforced)
 	if enrolled(admin) != 2 {
-		t.Error("the default administrator's factor was removed")
+		t.Error("the default administrator's factor was removed while required")
+	}
+	e.snap.Settings.AuthRequireMFA = false
+	if err := e.web.RemoveTOTP(t.Context(), asSession(admin)); err != nil || enrolled(admin) != 0 {
+		t.Errorf("default administrator, not required: %v, %d left", err, enrolled(admin))
 	}
 	// A provider's user named admin is not the default administrator.
 	oidcAdmin := e.user(t, uniq("oa"), "oidc_issuer = 'https://idp.example'", "oidc_subject = 'x'")

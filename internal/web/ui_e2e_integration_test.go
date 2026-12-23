@@ -45,7 +45,7 @@ func TestUIEndToEnd(t *testing.T) {
 	}
 	_, ann := made("ann", true) // owes a new password
 	bobID, bob := made("bob", false)
-	adminID, admin := made("admin", false) // the default administrator, who must have a second factor
+	adminID, admin := made("admin", false) // the default administrator
 	h.sql(fmt.Sprintf("UPDATE users SET is_admin = true, is_account_admin = true WHERE id = '%s'", adminID))
 
 	// Bob's scans: two done, one in parts, one waiting for a password, one that can be cancelled.

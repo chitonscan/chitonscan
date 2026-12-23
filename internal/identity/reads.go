@@ -11,8 +11,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/audit"
 )
 
-// ErrMFAEnforced is a second factor that may not be removed: sign-in policy requires one, or the user is the default
-// administrator.
+// ErrMFAEnforced is a second factor that may not be removed: sign-in policy (auth.require_mfa) requires one.
 var ErrMFAEnforced = errors.New("identity: a second factor is required for this user")
 
 // UserRow is a user as the admin console lists them.
@@ -378,18 +377,15 @@ func (s *Service) RevokeOtherSessions(ctx context.Context, p Principal, cookie s
 }
 
 // RemoveTOTP removes the caller's second factor and recovery codes. It is refused with ErrMFAEnforced when
-// auth.require_mfa is on, and always for the default administrator (the local user named admin), who can sign in with
-// a local password even when local accounts are off and so must not be left with the password alone.
+// auth.require_mfa is on, for every user, the default administrator included.
 func (s *Service) RemoveTOTP(ctx context.Context, p Principal) error {
 	if p.Kind != KindSession || p.UserID == "" || p.MFAPending || p.PasswordChange {
 		return ErrForbidden
 	}
 	return classify(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var username string
-		var issuer *string
 		var enrolled bool
-		err := tx.QueryRow(ctx, `SELECT username, oidc_issuer, totp_secret IS NOT NULL
-			FROM users WHERE id = $1 AND disabled_at IS NULL FOR UPDATE`, p.UserID).Scan(&username, &issuer, &enrolled)
+		err := tx.QueryRow(ctx, `SELECT totp_secret IS NOT NULL
+			FROM users WHERE id = $1 AND disabled_at IS NULL FOR UPDATE`, p.UserID).Scan(&enrolled)
 		switch {
 		case pgNoRows(err):
 			return ErrForbidden
@@ -397,7 +393,7 @@ func (s *Service) RemoveTOTP(ctx context.Context, p Principal) error {
 			return err
 		case !enrolled:
 			return ErrNotFound
-		case s.settings().AuthRequireMFA || isDefaultAdmin(username, issuer):
+		case s.settings().AuthRequireMFA:
 			return ErrMFAEnforced
 		}
 		if _, err := tx.Exec(ctx, `UPDATE users SET totp_secret = NULL WHERE id = $1`, p.UserID); err != nil {
