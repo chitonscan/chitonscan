@@ -678,7 +678,7 @@ components:
         caution: {type: boolean}
         receivedAt: {type: string, format: date-time}
         completedAt: {type: string, format: date-time, nullable: true}
-        metadata: {type: object, nullable: true, additionalProperties: {type: string}, description: 'What the file belongs to, as the submission gave it'}
+        metadata: {type: object, nullable: true, additionalProperties: {type: string}, description: 'What the file belongs to, as the submission gave it. In the list it holds only repository, component, version and digest, whichever of them the scan has; in the detail it holds everything.'}
         stage: {type: string, description: 'The stage of a scan that is not completed; absent when it has no job record'}
         part: {$ref: '#/components/schemas/PartProgress'}
     PartProgress:
@@ -693,7 +693,7 @@ components:
       additionalProperties: false
       required: [items]
       properties:
-        items: {type: array, items: {$ref: '#/components/schemas/Scan'}}
+        items: {type: array, description: 'The scans; the metadata of each holds only repository, component, version and digest', items: {$ref: '#/components/schemas/Scan'}}
         next: {type: string, description: The cursor for the next page; absent on the last}
     Finding:
       type: object

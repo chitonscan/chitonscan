@@ -422,7 +422,7 @@ type Scan struct {
 	GroupId     *string    `json:"groupId"`
 	Id          string     `json:"id"`
 
-	// Metadata What the file belongs to, as the submission gave it
+	// Metadata What the file belongs to, as the submission gave it. In the list it holds only repository, component, version and digest, whichever of them the scan has; in the detail it holds everything.
 	Metadata   *map[string]string `json:"metadata"`
 	Outcome    *string            `json:"outcome"`
 	Part       *PartProgress      `json:"part,omitempty"`
@@ -468,6 +468,7 @@ type ScanDetail struct {
 
 // ScanList defines model for ScanList.
 type ScanList struct {
+	// Items The scans; the metadata of each holds only repository, component, version and digest
 	Items []Scan `json:"items"`
 
 	// Next The cursor for the next page; absent on the last

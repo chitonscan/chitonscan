@@ -27,25 +27,43 @@
   const groupName = (id: string | null | undefined) => groups.find((g) => g.groupId === id)?.group ?? '';
   const unfinished = $derived(items.some((s) => s.state !== 'completed'));
 
+  // Counts the times Show was pressed. An answer to a request sent before the last press is of rows that are not the ones
+  // asked for now, and is dropped.
+  let epoch = 0;
+  let loadingMore = $state(false);
+
   async function load(more = false) {
-    if (!more) shown = { group, outcome, q: search.trim() };
+    if (more && loadingMore) return;
+    if (!more) {
+      epoch++;
+      loadingMore = false;
+      shown = { group, outcome, q: search.trim() };
+    }
+    const mine = epoch;
+    loadingMore = more;
     try {
       const page = await get<ScanList>('/ui/api/scans', { ...shown, limit: pageSize, before: more ? next : undefined });
+      if (mine !== epoch) return;
       items = more ? [...items, ...page.items] : page.items;
       next = page.next;
       error = null;
     } catch (e) {
-      error = e;
+      if (mine === epoch) error = e;
     } finally {
-      loaded = true;
+      if (mine === epoch) {
+        loaded = true;
+        loadingMore = false;
+      }
     }
   }
 
   // Read again what is shown, as one request for the rows already loaded (up to the most a request gives), and keep the
   // older rows after them.
   async function reread() {
+    const mine = epoch;
     try {
       const page = await get<ScanList>('/ui/api/scans', { ...shown, limit: Math.min(Math.max(items.length, pageSize), 200) });
+      if (mine !== epoch) return;
       const fresh = new Set(page.items.map((s) => s.id));
       const last = page.items.at(-1);
       const older = page.next === undefined || !last ? [] : items.filter((s) => !fresh.has(s.id) && Date.parse(s.receivedAt) < Date.parse(last.receivedAt));
@@ -53,7 +71,7 @@
       if (older.length === 0) next = page.next;
       error = null;
     } catch (e) {
-      error = e;
+      if (mine === epoch) error = e;
     }
   }
 
@@ -148,6 +166,6 @@
     </table>
   </div>
   {#if next}
-    <p class="more"><button onclick={() => load(true)}>Older scans</button></p>
+    <p class="more"><button onclick={() => load(true)} disabled={loadingMore}>Older scans</button></p>
   {/if}
 {/if}

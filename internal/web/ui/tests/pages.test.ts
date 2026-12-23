@@ -224,7 +224,9 @@ describe('Scans', () => {
   });
 
   it('reads again what was asked for when Show was pressed, not what was typed since', async () => {
-    const calls = serve({ 'GET /ui/api/scans': { body: { items: rows.slice(0, 1), next: 'cur1' } } });
+    const calls = serve({
+      'GET /ui/api/scans': (c) => ({ body: c.url.includes('before=') ? { items: rows.slice(1, 2) } : { items: rows.slice(0, 1), next: 'cur1' } }),
+    });
     render(Scans);
     await screen.findByRole('link', { name: 'one.zip' });
     await fireEvent.input(screen.getByLabelText('Search'), { target: { value: 'layer' } });
@@ -237,6 +239,65 @@ describe('Scans', () => {
     expect(calls.at(-1)?.url).toContain('q=layer');
     expect(calls.at(-1)?.url).not.toContain('typed');
     expect(calls.at(-1)?.url).not.toContain('outcome=');
+  });
+
+  // fetch that answers each request when the test says so, with the page that the request asks for.
+  function held(pages: (url: string) => unknown) {
+    const open: { url: string; answer: () => void }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (url: string) =>
+          new Promise<Response>((resolve) => {
+            open.push({
+              url,
+              answer: () => resolve(new Response(JSON.stringify(pages(url)), { status: 200, headers: { 'Content-Type': 'application/json' } })),
+            });
+          }),
+      ),
+    );
+    return open;
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it('asks for older scans once, however often the button is pressed while they load', async () => {
+    const asked = held((url) => (url.includes('before=') ? { items: [rows[1]] } : { items: [rows[0]], next: 'cur1' }));
+    render(Scans);
+    await settle();
+    asked[0]?.answer();
+    const more = await screen.findByRole('button', { name: 'Older scans' });
+    await fireEvent.click(more);
+    await fireEvent.click(more);
+    await fireEvent.click(more);
+    expect(more).toBeDisabled();
+    expect(asked.filter((a) => a.url.includes('before='))).toHaveLength(1);
+    asked[1]?.answer();
+    expect(await screen.findByRole('link', { name: 'two.zip' })).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'one.zip' })).toHaveLength(1);
+    expect(screen.queryByText(/each_key_duplicate/)).toBeNull();
+    await settle();
+    expect(screen.queryByRole('button', { name: 'Older scans' })).toBeNull(); // no next page
+  });
+
+  it('drops older scans that arrive after Show was pressed again', async () => {
+    const asked = held((url) => {
+      if (url.includes('before=')) return { items: [rows[1]] };
+      return url.includes('q=three') ? { items: [rows[2]] } : { items: [rows[0]], next: 'cur1' };
+    });
+    render(Scans);
+    await settle();
+    asked[0]?.answer();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Older scans' }));
+    await fireEvent.input(screen.getByLabelText('Search'), { target: { value: 'three' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    const shownNow = asked.find((a) => a.url.includes('q=three'));
+    shownNow?.answer();
+    expect(await screen.findByRole('link', { name: 'three.zip' })).toBeInTheDocument();
+    asked.find((a) => a.url.includes('before='))?.answer(); // the old request answers last
+    await settle();
+    expect(screen.queryByRole('link', { name: 'two.zip' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'one.zip' })).toBeNull();
+    expect(screen.getAllByRole('link', { name: 'three.zip' })).toHaveLength(1);
   });
 
   it('reads the list again when an event comes, and when the stream reconnects', async () => {
