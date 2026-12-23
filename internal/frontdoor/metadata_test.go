@@ -148,6 +148,9 @@ var breaking = map[string]struct{ value, reason string }{
 	"a bad escape":                      {"%zz", "encoding"},
 	"a JSON object cut short":           {`{"k":"v"`, "format"},
 	"a value that is not UTF-8":         {"{\"k\":\"\xff\"}", "encoding"},
+	"a lone surrogate escape":           {`{"k":"a\ud800b"}`, "value"},
+	"a lone surrogate in a key":         {`{"a\ud800":"v"}`, "key"},
+	"two keys that decode alike":        {`{"a\ud800":"1","a\ud801":"2"}`, "key"},
 }
 
 // Metadata that breaks a limit is refused as a schema error, and leaves no reservation, row, object or task.
@@ -210,9 +213,17 @@ func TestMetadataAtTheLimits(t *testing.T) {
 	}
 	// By reference the body holds it all.
 	e := newEnv(t)
-	long := map[string]string{"k": strings.Repeat("v", 8192), "j": strings.Repeat("w", 8192)}
-	if a := e.do(t, jsonScan("alice", map[string]any{"storage": "builds", "path": "x", "metadata": long})); a.status != 202 {
-		t.Errorf("a reference with 16 KiB of metadata: %d %.200s", a.status, a.body)
+	// A body of more than 64 KiB, which the old limit of the body refused, holding metadata near its own limit.
+	near := map[string]any{"storage": "builds", "path": "x", "metadata": json.RawMessage(exactly(65500))}
+	if body := jsonScan("alice", near).body; len(body) <= 64<<10 {
+		t.Fatalf("the body is %d bytes", len(body))
+	}
+	if a := e.do(t, jsonScan("alice", near)); a.status != 202 {
+		t.Errorf("a reference with 65,500 bytes of metadata: %d %.200s", a.status, a.body)
+	}
+	over := map[string]any{"storage": "builds", "path": "x", "metadata": json.RawMessage(exactly(64<<10 + 1))}
+	if a := e.do(t, jsonScan("alice", over)); a.status != 400 || a.code(t) != problem.Schema {
+		t.Errorf("a reference with 64 KiB and a byte of metadata: %d %.200s", a.status, a.body)
 	}
 }
 

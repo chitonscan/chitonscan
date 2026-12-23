@@ -287,6 +287,10 @@ func TestUploadGroupFromRule(t *testing.T) {
 	if a.status != 200 || len(f.subs) != 2 || f.subs[0].Group != "multiscan" || f.subs[1].Group != "" {
 		t.Errorf("rule: %d %s, submissions %+v", a.status, a.body, f.subs)
 	}
+	// The second call is marked as the same upload again, so that its metadata is told of once.
+	if f.subs[0].Again || !f.subs[1].Again {
+		t.Errorf("Again on the calls: %v, %v", f.subs[0].Again, f.subs[1].Again)
+	}
 	f = &fake{submit: deny}
 	a = serve(f, "POST", "/file", "x", append(key, "ChitonScan-Group", "nope")...)
 	if a.status != 403 || len(f.subs) != 1 || a.header.Get("ChitonScan-Error") != problem.GroupForbidden {

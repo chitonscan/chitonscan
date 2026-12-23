@@ -128,8 +128,8 @@ func TestScanMetadata(t *testing.T) {
 	for _, s := range list.Items {
 		switch s.Id {
 		case with:
-			if s.Metadata == nil || (*s.Metadata)["repository"] != "Example/App" || (*s.Metadata)["note"] != "<script>alert(1)</script>" || len(*s.Metadata) != 5 {
-				t.Errorf("the list has %v", s.Metadata)
+			if s.Metadata == nil || (*s.Metadata)["repository"] != "Example/App" || len(*s.Metadata) != 4 || (*s.Metadata)["note"] != "" {
+				t.Errorf("the list has %v: want the four keys it shows", s.Metadata)
 			}
 		case without, percent:
 			if s.Id == without && s.Metadata != nil {
@@ -139,7 +139,8 @@ func TestScanMetadata(t *testing.T) {
 	}
 	var d ScanDetail
 	h.do(&me, "GET", "/ui/api/scans/"+with, nil).into(t, &d)
-	if d.Scan.Metadata == nil || (*d.Scan.Metadata)["digest"] != "sha256:0123456789abcdef0123" {
+	if d.Scan.Metadata == nil || (*d.Scan.Metadata)["digest"] != "sha256:0123456789abcdef0123" ||
+		(*d.Scan.Metadata)["note"] != "<script>alert(1)</script>" || len(*d.Scan.Metadata) != 5 {
 		t.Errorf("the detail has %v", d.Scan.Metadata)
 	}
 
@@ -170,9 +171,9 @@ func TestScanMetadata(t *testing.T) {
 	found("", with, without, percent)
 	found(strings.Repeat("q", 100)) // at the limit
 	_ = theirs
-	for _, bad := range []string{strings.Repeat("q", 101), strings.Repeat("é", 101)} {
+	for _, bad := range []string{strings.Repeat("q", 101), strings.Repeat("é", 101), "a\x00b"} {
 		if a := h.do(&me, "GET", "/ui/api/scans?q="+url.QueryEscape(bad), nil); a.status != http.StatusBadRequest || a.problem(t) != problem.Schema {
-			t.Errorf("q of %d characters: %d %s", len([]rune(bad)), a.status, a.body)
+			t.Errorf("q %q: %d %s", bad[:min(len(bad), 12)], a.status, a.body)
 		}
 	}
 }

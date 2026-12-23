@@ -136,16 +136,19 @@ func checkMetadata(m map[string]string) (map[string]string, error) {
 }
 
 // validMetadataKey holds a key of 1 to 256 printable characters: letters, marks, numbers, punctuation, symbols and the
-// space, which leaves out the control and format characters.
+// space, which leaves out the control and format characters. U+FFFD is left out of keys and values: the JSON decoder
+// writes it for an escape that is not text (\ud800), which would change what was sent, and let two keys become one.
 func validMetadataKey(k string) bool {
 	n := utf8.RuneCountInString(k)
 	return utf8.ValidString(k) && n >= 1 && n <= maxMetadataKey &&
-		!strings.ContainsFunc(k, func(r rune) bool { return !unicode.IsPrint(r) })
+		!strings.ContainsFunc(k, func(r rune) bool { return !unicode.IsPrint(r) || r == utf8.RuneError })
 }
 
 // validMetadataValue holds a value of at most 8,192 characters with no control character (category Cc) and no format
 // character (Cf, which holds the bidirectional overrides and the zero-width characters).
 func validMetadataValue(v string) bool {
 	return utf8.ValidString(v) && utf8.RuneCountInString(v) <= maxMetadataValue &&
-		!strings.ContainsFunc(v, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) })
+		!strings.ContainsFunc(v, func(r rune) bool {
+			return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError
+		})
 }

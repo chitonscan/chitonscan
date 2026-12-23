@@ -518,6 +518,38 @@ func TestMetadata(t *testing.T) {
 	_ = theirs                              // another user's scan is never listed to alice
 }
 
+// TestListCarriesTheKeysItShows: a list has repository, component, version and digest of each scan's metadata and no
+// other key, so a page does not weigh what the details of its rows hold; Get has everything.
+func TestListCarriesTheKeysItShows(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	a := e.user(t, "alice")
+	base := now().Add(-time.Hour)
+	big := strings.Repeat("x", 8000)
+	all := map[string]string{"repository": "r", "component": "c", "version": "v", "digest": "sha256:d", "note": big, "other": big}
+	some := admitted(&a, nil, base)
+	some.Metadata = all
+	must(t, e.ingress.Insert(ctx, some))
+	onlyOthers := admitted(&a, nil, base.Add(time.Second))
+	onlyOthers.Metadata = map[string]string{"note": "n"}
+	must(t, e.ingress.Insert(ctx, onlyOthers))
+
+	rows, err := e.web.List(ctx, ListQuery{UserID: a, Limit: 10})
+	must(t, err)
+	if len(rows) != 2 || rows[0].ID != onlyOthers.ID || rows[0].Metadata != nil {
+		t.Fatalf("a scan with none of the four keys: %+v", rows)
+	}
+	got := rows[1].Metadata
+	if len(got) != 4 || got["repository"] != "r" || got["component"] != "c" || got["version"] != "v" || got["digest"] != "sha256:d" {
+		t.Errorf("the list has %v", got)
+	}
+	full, err := e.web.Get(ctx, some.ID)
+	must(t, err)
+	if len(full.Metadata) != 6 || full.Metadata["note"] != big {
+		t.Errorf("Get has %d keys", len(full.Metadata))
+	}
+}
+
 // TestListPages: paging by cursor is stable while newer rows are added, and ties in received_at are kept apart by id.
 func TestListPages(t *testing.T) {
 	e := newEnv(t)
@@ -738,6 +770,7 @@ func TestPendingCallbacks(t *testing.T) {
 	until := now().Add(time.Hour)
 	pending := func() *Scan {
 		s := admitted(nil, nil, now().Add(-time.Hour))
+		s.Metadata = map[string]string{"repository": "example/app"}
 		must(t, e.ingress.Insert(ctx, s))
 		must(t, e.ingress.SetResume(ctx, s.ID, "https://hooks.example/x"))
 		must(t, errOf(e.worker.Complete(ctx, s.ID, Completion{Outcome: "clean", CallbackPending: true, CallbackUntil: &until})))
@@ -761,6 +794,9 @@ func TestPendingCallbacks(t *testing.T) {
 	if len(got) != 2 || got[0].ID != first.ID || got[1].ID != second.ID || got[0].Findings != nil ||
 		got[0].Resume == nil || *got[0].Resume != "https://hooks.example/x" {
 		t.Errorf("PendingCallbacks: %+v, want the two old pending ones, oldest first", got)
+	}
+	if got[0].Metadata != nil {
+		t.Errorf("PendingCallbacks loaded metadata %v, which the lost-scan check has no use for", got[0].Metadata)
 	}
 	_ = fresh // completed now: too recent
 

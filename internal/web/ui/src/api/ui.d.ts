@@ -1502,7 +1502,7 @@ export interface operations {
             query?: {
                 group?: string;
                 outcome?: string;
-                /** @description Keeps the scans whose file name */
+                /** @description Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case */
                 q?: string;
                 /** @description The cursor of the last row of the previous page */
                 before?: string;

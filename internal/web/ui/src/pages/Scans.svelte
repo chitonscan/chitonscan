@@ -18,6 +18,9 @@
   let group = $state('');
   let outcome = $state('');
   let search = $state('');
+  // What the rows shown were asked for: the form's fields as they were when Show was pressed. Reading the rows again, and
+  // older ones, asks for these, so that text typed since is not mixed in.
+  let shown = { group: '', outcome: '', q: '' };
   let error = $state<unknown>(null);
   let loaded = $state(false);
   const groups = $derived(session.me?.groups ?? []);
@@ -25,8 +28,9 @@
   const unfinished = $derived(items.some((s) => s.state !== 'completed'));
 
   async function load(more = false) {
+    if (!more) shown = { group, outcome, q: search.trim() };
     try {
-      const page = await get<ScanList>('/ui/api/scans', { group, outcome, q: search.trim(), limit: pageSize, before: more ? next : undefined });
+      const page = await get<ScanList>('/ui/api/scans', { ...shown, limit: pageSize, before: more ? next : undefined });
       items = more ? [...items, ...page.items] : page.items;
       next = page.next;
       error = null;
@@ -41,7 +45,7 @@
   // older rows after them.
   async function reread() {
     try {
-      const page = await get<ScanList>('/ui/api/scans', { group, outcome, q: search.trim(), limit: Math.min(Math.max(items.length, pageSize), 200) });
+      const page = await get<ScanList>('/ui/api/scans', { ...shown, limit: Math.min(Math.max(items.length, pageSize), 200) });
       const fresh = new Set(page.items.map((s) => s.id));
       const last = page.items.at(-1);
       const older = page.next === undefined || !last ? [] : items.filter((s) => !fresh.has(s.id) && Date.parse(s.receivedAt) < Date.parse(last.receivedAt));

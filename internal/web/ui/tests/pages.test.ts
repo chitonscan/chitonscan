@@ -223,6 +223,22 @@ describe('Scans', () => {
     await waitFor(() => expect(calls.at(-1)?.url).toContain('q=Example%2FApp+100%25_x'));
   });
 
+  it('reads again what was asked for when Show was pressed, not what was typed since', async () => {
+    const calls = serve({ 'GET /ui/api/scans': { body: { items: rows.slice(0, 1), next: 'cur1' } } });
+    render(Scans);
+    await screen.findByRole('link', { name: 'one.zip' });
+    await fireEvent.input(screen.getByLabelText('Search'), { target: { value: 'layer' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    await waitFor(() => expect(calls.at(-1)?.url).toContain('q=layer'));
+    await fireEvent.input(screen.getByLabelText('Search'), { target: { value: 'typed later' } });
+    await fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'infected' } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Older scans' }));
+    await waitFor(() => expect(calls.at(-1)?.url).toContain('before=cur1'));
+    expect(calls.at(-1)?.url).toContain('q=layer');
+    expect(calls.at(-1)?.url).not.toContain('typed');
+    expect(calls.at(-1)?.url).not.toContain('outcome=');
+  });
+
   it('reads the list again when an event comes, and when the stream reconnects', async () => {
     const sources: { onopen: (() => void) | null; onmessage: ((m: MessageEvent<string>) => void) | null }[] = [];
     vi.stubGlobal(

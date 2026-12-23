@@ -124,6 +124,18 @@ const columns = `id, group_id, via, state, user_id,
 	placement_reason, placed_to, held_until, placement_at, caution, caution_reasons, detected_type, coverage, received_at,
 	completed_at, metadata`
 
+// listMetadata is the metadata a list carries: the four keys the dashboard shows, or NULL when the scan has none of
+// them, so that a page of rows does not carry what the detail of each holds.
+const listMetadata = `nullif(jsonb_strip_nulls(jsonb_build_object('repository', metadata->'repository',
+	'component', metadata->'component', 'version', metadata->'version', 'digest', metadata->'digest')), '{}')`
+
+// listColumns is columns with the metadata of a list, and noMetadata is columns with none, for a caller that has no use
+// for it.
+var (
+	listColumns = strings.Replace(columns, ", metadata", ", "+listMetadata+" AS metadata", 1)
+	noMetadata  = strings.Replace(columns, ", metadata", ", NULL::jsonb AS metadata", 1)
+)
+
 // Event is one row of scan_events.
 type Event struct {
 	At     time.Time
@@ -223,7 +235,8 @@ func (s *Store) LatestSignatureVersion(ctx context.Context) (string, error) {
 }
 
 // List is one page of the scans the caller may see: its own and those of the groups it may view, newest first, from
-// after q.Before. A Group that is not one of q.GroupIDs gives nothing.
+// after q.Before. A Group that is not one of q.GroupIDs gives nothing. Each row carries only the metadata the list
+// shows (repository, component, version and digest); Get has all of it.
 func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 	if q.Limit < 1 {
 		return nil, errors.New("records: list: Limit is not set")
@@ -258,7 +271,7 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 	rows, err := s.pool.Query(
 		ctx,
 		fmt.Sprintf("SELECT %s FROM scans WHERE %s ORDER BY received_at DESC, id DESC LIMIT $%d",
-			columns, strings.Join(where, " AND "), len(args)),
+			listColumns, strings.Join(where, " AND "), len(args)),
 		args...)
 	if err != nil {
 		return nil, fmt.Errorf("records: list: %w", err)
@@ -271,9 +284,10 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 }
 
 // PendingCallbacks is the completed scans whose callback is still pending and that were completed before olderThan,
-// oldest first, without findings. It reads the partial index scans_callback_pending.
+// oldest first, without findings and without metadata, which the check of lost callbacks has no use for. It reads the
+// partial index scans_callback_pending.
 func (s *Store) PendingCallbacks(ctx context.Context, olderThan time.Time) ([]Scan, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+columns+` FROM scans WHERE callback_state = 'pending'
+	rows, err := s.pool.Query(ctx, "SELECT "+noMetadata+` FROM scans WHERE callback_state = 'pending'
 		AND state = 'completed' AND completed_at < $1 ORDER BY completed_at`, olderThan)
 	if err != nil {
 		return nil, fmt.Errorf("records: pending callbacks: %w", err)
