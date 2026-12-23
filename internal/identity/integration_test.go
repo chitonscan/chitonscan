@@ -612,13 +612,13 @@ func TestSignInLocal(t *testing.T) {
 		t.Errorf("a wrong password takes %v, an unknown name %v", known, unknown)
 	}
 
-	// Local accounts off: only the default administrator may sign in.
+	// Local accounts off: only the default administrator may sign in, and with require_mfa off it needs no second factor.
 	root := e.user(t, "admin")
 	e.snap.Settings.AuthLocalAccounts = false
 	if _, err := e.web.SignInLocal(ctx, name, goodPassword, uniq("src")); !errors.Is(err, ErrInvalidCredentials) {
 		t.Errorf("local accounts off, ordinary user: %v", err)
 	}
-	if s, err := e.web.SignInLocal(ctx, "admin", goodPassword, uniq("src")); err != nil || !s.MFAPending || !s.Enrol {
+	if s, err := e.web.SignInLocal(ctx, "admin", goodPassword, uniq("src")); err != nil || s.MFAPending || s.Enrol {
 		t.Errorf("local accounts off, default administrator: %+v, %v", s, err)
 	}
 	e.snap.Settings.AuthLocalAccounts = true
@@ -944,11 +944,11 @@ func TestDefaultAdministratorAndSecondFactor(t *testing.T) {
 	must(t, e.web.Bootstrap(ctx, pwFile))
 
 	s, err := e.web.SignInLocal(ctx, "admin", "initial-admin-password", uniq("src"))
-	if err != nil || !s.MFAPending || !s.Enrol || !s.PasswordChange {
+	if err != nil || s.MFAPending || s.Enrol || !s.PasswordChange {
 		t.Fatalf("first sign-in: %+v, %v", s, err)
 	}
 	p, err := e.web.Authenticate(cookie(s.Cookie))
-	if err != nil || !p.IsAdmin || !p.IsAccountAdmin || !p.MFAPending || !p.PasswordChange {
+	if err != nil || !p.IsAdmin || !p.IsAccountAdmin || p.MFAPending || !p.PasswordChange {
 		t.Fatalf("first session: %+v, %v", p, err)
 	}
 
@@ -967,7 +967,7 @@ func TestDefaultAdministratorAndSecondFactor(t *testing.T) {
 		t.Errorf("the old password after the change: %v", err)
 	}
 
-	// Then the second factor. The seed waits in Valkey; PostgreSQL has none until a right code is shown.
+	// Then, as the administrator's own choice, a second factor. The seed waits in Valkey; PostgreSQL has none until a right code is shown.
 	secret, uri, err := e.web.EnrolTOTP(ctx, p.UserID)
 	if err != nil || !strings.HasPrefix(uri, "otpauth://totp/ChitonScan:admin?") || !strings.Contains(uri, "secret="+secret) {
 		t.Fatalf("enrol: %q %q %v", secret, uri, err)
@@ -1255,9 +1255,9 @@ func TestAdminReset(t *testing.T) {
 	if _, err := e.web.Authenticate(cookie(bystanderSession.Cookie)); err != nil {
 		t.Errorf("another user's session: %v", err)
 	}
-	// The printed password works, and the account must change it, then enrol.
+	// The printed password works, and the account must change it; a second factor is not required.
 	s, err := e.web.SignInLocal(ctx, "admin", password, uniq("src"))
-	if err != nil || !s.PasswordChange || !s.Enrol {
+	if err != nil || !s.PasswordChange || s.Enrol {
 		t.Errorf("sign-in with the new password: %+v, %v", s, err)
 	}
 	if _, err := e.web.SignInLocal(ctx, "admin", goodPassword, uniq("src")); !errors.Is(err, ErrInvalidCredentials) {

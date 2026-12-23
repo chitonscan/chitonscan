@@ -85,9 +85,9 @@ func (s *Service) SignInLocal(ctx context.Context, username, password, source st
 		return Session{}, err
 	}
 
-	// A second factor is checked when there is one, and must be set up when the installation requires it or the user
-	// is the default administrator.
-	enrol := !u.hasTOTP && (s.settings().AuthRequireMFA || isDefaultAdmin(username, u.issuer))
+	// A second factor is checked when there is one, and must be set up when the installation requires it. The default
+	// administrator is no exception: it may enrol one, and may remove it, unless auth.require_mfa is on.
+	enrol := !u.hasTOTP && s.settings().AuthRequireMFA
 	pending := u.hasTOTP || enrol
 	cookie, expires, err := s.newSession(ctx, s.pool, u.id, !pending)
 	if err != nil {
