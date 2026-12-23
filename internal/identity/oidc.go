@@ -388,6 +388,9 @@ func (s *Service) oidcUserOnce(ctx context.Context, p profile, enc []byte) (_ Se
 	if _, err := s.applyGroups(ctx, tx, id, p.Groups, p.HasGroups); err != nil {
 		return Session{}, err
 	}
+	if err := s.applyAdminFlags(ctx, tx, id, p.Groups, p.HasGroups); err != nil {
+		return Session{}, err
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO oidc_grants (user_id, refresh, due_at) VALUES ($1, $2, $3)
 		ON CONFLICT (user_id) DO UPDATE SET refresh = EXCLUDED.refresh, due_at = EXCLUDED.due_at`,
 		id, enc, s.now().Add(config.OIDCRefresh)); err != nil {
@@ -518,8 +521,8 @@ func readRanks(ctx context.Context, tx pgx.Tx) (map[string]int, error) {
 	return out, unavailable(rows.Err())
 }
 
-func idsOf(ctx context.Context, tx pgx.Tx, query string, arg any) ([]string, error) {
-	rows, err := tx.Query(ctx, query, arg)
+func idsOf(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, unavailable(err)
 	}

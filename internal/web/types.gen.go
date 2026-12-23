@@ -583,10 +583,16 @@ type User struct {
 	Email          *string   `json:"email"`
 	Id             string    `json:"id"`
 	IsAccountAdmin bool      `json:"isAccountAdmin"`
-	IsAdmin        bool      `json:"isAdmin"`
-	Issuer         *string   `json:"issuer"`
-	MfaEnrolled    bool      `json:"mfaEnrolled"`
-	Username       string    `json:"username"`
+
+	// IsAccountAdminFromProvider The OIDC provider gave isAccountAdmin; it cannot be changed here
+	IsAccountAdminFromProvider bool `json:"isAccountAdminFromProvider"`
+	IsAdmin                    bool `json:"isAdmin"`
+
+	// IsAdminFromProvider The OIDC provider gave isAdmin; it cannot be changed here
+	IsAdminFromProvider bool    `json:"isAdminFromProvider"`
+	Issuer              *string `json:"issuer"`
+	MfaEnrolled         bool    `json:"mfaEnrolled"`
+	Username            string  `json:"username"`
 }
 
 // UserCreate defines model for UserCreate.

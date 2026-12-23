@@ -19,10 +19,12 @@ type UserRow struct {
 	ID, Username, DisplayName string
 	Email, Issuer             *string
 	IsAdmin, IsAccountAdmin   bool
-	Disabled                  bool
-	DefaultGroupID            *string
-	MFAEnrolled               bool
-	CreatedAt                 time.Time
+	// Whether the provider gave the flag; then it cannot be changed by hand.
+	AdminOIDC, AccountAdminOIDC bool
+	Disabled                    bool
+	DefaultGroupID              *string
+	MFAEnrolled                 bool
+	CreatedAt                   time.Time
 }
 
 // GroupRow is a live group with its member count.
@@ -101,7 +103,8 @@ func (s *Service) ListUsers(ctx context.Context, p Principal, prefix, after stri
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id, username, display_name, email, oidc_issuer, is_admin, is_account_admin,
-			disabled_at IS NOT NULL, default_group_id, totp_secret IS NOT NULL, created_at
+			is_admin_oidc, is_account_admin_oidc, disabled_at IS NOT NULL, default_group_id, totp_secret IS NOT NULL,
+			created_at
 		FROM users WHERE username LIKE $1 AND username > $2 ORDER BY username LIMIT $3`,
 		likePrefix(prefix), after, page(limit))
 	if err != nil {
@@ -120,7 +123,8 @@ func (s *Service) GetUser(ctx context.Context, p Principal, id string) (UserRow,
 		return UserRow{}, err
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id, username, display_name, email, oidc_issuer, is_admin, is_account_admin,
-			disabled_at IS NOT NULL, default_group_id, totp_secret IS NOT NULL, created_at
+			is_admin_oidc, is_account_admin_oidc, disabled_at IS NOT NULL, default_group_id, totp_secret IS NOT NULL,
+			created_at
 		FROM users WHERE id::text = $1`, id)
 	if err != nil {
 		return UserRow{}, unavailable(err)

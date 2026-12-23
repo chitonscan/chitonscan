@@ -6,6 +6,7 @@ import Qr from '../src/components/Qr.svelte';
 import ScanProgress from '../src/components/ScanProgress.svelte';
 import StateBadge from '../src/components/StateBadge.svelte';
 import UploadForm from '../src/components/UploadForm.svelte';
+import Users from '../src/components/admin/Users.svelte';
 import { setHooks } from '../src/lib/http';
 import { problem, scan, serve } from './helpers';
 
@@ -169,5 +170,21 @@ describe('PasswordForm', () => {
     await waitFor(() => expect(done).toHaveBeenCalled());
     expect(calls[0]?.body).toEqual({ current: 'old old old old', new: 'new new new new' });
     expect(cur.value).toBe('');
+  });
+});
+
+describe('Users', () => {
+  it('makes a role the provider gave read-only, and leaves one set by hand editable', async () => {
+    const user = {
+      id: 'u1', username: 'ann@idp', displayName: 'Ann', email: null, issuer: 'https://idp', isAdmin: true, isAccountAdmin: true,
+      isAdminFromProvider: true, isAccountAdminFromProvider: false, disabled: false, defaultGroupId: null, mfaEnrolled: false,
+      createdAt: '2026-12-01T10:00:00Z',
+    };
+    serve({ 'GET /ui/api/admin/users': { body: [user] }, 'GET /ui/api/admin/groups': { body: [] } });
+    render(Users);
+    const given = await screen.findByRole('checkbox', { name: 'Administrator (provider)' });
+    expect(given).toBeChecked();
+    expect(given).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Account administrator' })).toBeEnabled();
   });
 });

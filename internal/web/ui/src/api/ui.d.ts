@@ -1013,6 +1013,10 @@ export interface components {
             issuer?: string | null;
             isAdmin: boolean;
             isAccountAdmin: boolean;
+            /** @description The OIDC provider gave isAdmin; it cannot be changed here */
+            isAdminFromProvider: boolean;
+            /** @description The OIDC provider gave isAccountAdmin; it cannot be changed here */
+            isAccountAdminFromProvider: boolean;
             disabled: boolean;
             defaultGroupId?: string | null;
             mfaEnrolled: boolean;

@@ -163,20 +163,24 @@ func (s *Service) DeleteUser(ctx context.Context, by Actor, userID string) error
 }
 
 // SetFlags sets the user's two administrator flags. is_account_admin is set by an account administrator, and is_admin
-// only by one who holds both flags. Each flag that changes is a user.role row. Nothing guards the last account
-// administrator: chitond admin reset is the way back.
+// only by one who holds both flags. A flag the provider gave is the provider's to take back, so changing it is refused
+// (ErrProviderOwned). Each flag that changes is a user.role row. Nothing guards the last account administrator: chitond
+// admin reset is the way back.
 func (s *Service) SetFlags(ctx context.Context, by Actor, userID string, isAdmin, isAccountAdmin bool) error {
 	return s.do(ctx, by, needAccountAdmin, func(tx pgx.Tx, w who) error {
 		if _, _, err := lockUser(ctx, tx, userID); err != nil {
 			return err
 		}
-		var curAdmin, curAccount bool
-		if err := tx.QueryRow(ctx, `SELECT is_admin, is_account_admin FROM users WHERE id = $1`, userID).
-			Scan(&curAdmin, &curAccount); err != nil {
+		var curAdmin, curAccount, adminOIDC, accountOIDC bool
+		if err := tx.QueryRow(ctx, `SELECT is_admin, is_account_admin, is_admin_oidc, is_account_admin_oidc
+			FROM users WHERE id = $1`, userID).Scan(&curAdmin, &curAccount, &adminOIDC, &accountOIDC); err != nil {
 			return err
 		}
 		if isAdmin != curAdmin && (!w.isAdmin || !w.isAccountAdmin) {
 			return ErrForbidden
+		}
+		if (isAdmin != curAdmin && adminOIDC) || (isAccountAdmin != curAccount && accountOIDC) {
+			return ErrProviderOwned
 		}
 		if _, err := tx.Exec(ctx, `UPDATE users SET is_admin = $2, is_account_admin = $3 WHERE id = $1`,
 			userID, isAdmin, isAccountAdmin); err != nil {
