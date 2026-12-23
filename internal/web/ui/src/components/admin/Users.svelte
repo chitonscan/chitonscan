@@ -108,8 +108,8 @@
           </td>
           <td>{u.issuer ? 'provider' : 'local'}{u.mfaEnrolled ? ', second factor' : ''}</td>
           <td>
-            <label class="check"><input type="checkbox" checked={u.isAdmin} disabled={u.isAdminFromProvider} onchange={(e) => flag(u, { isAdmin: e.currentTarget.checked })} /> Administrator{#if u.isAdminFromProvider} <span class="muted">(provider)</span>{/if}</label>
-            <label class="check"><input type="checkbox" checked={u.isAccountAdmin} disabled={u.isAccountAdminFromProvider} onchange={(e) => flag(u, { isAccountAdmin: e.currentTarget.checked })} /> Account administrator{#if u.isAccountAdminFromProvider} <span class="muted">(provider)</span>{/if}</label>
+            <label class="check"><input type="checkbox" checked={u.isAdmin} disabled={u.isAdminFromProvider} onchange={(e) => flag(u, { isAdmin: e.currentTarget.checked })} /> Administrator{#if u.isAdminFromProvider}{' '}<span class="muted">(provider)</span>{/if}</label>
+            <label class="check"><input type="checkbox" checked={u.isAccountAdmin} disabled={u.isAccountAdminFromProvider} onchange={(e) => flag(u, { isAccountAdmin: e.currentTarget.checked })} /> Account administrator{#if u.isAccountAdminFromProvider}{' '}<span class="muted">(provider)</span>{/if}</label>
           </td>
           <td>
             <select aria-label="Default group of {u.username}" value={u.defaultGroupId ?? ''} onchange={(e) => flag(u, { defaultGroupId: e.currentTarget.value || null })}>
