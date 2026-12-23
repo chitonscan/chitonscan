@@ -144,6 +144,7 @@ paths:
       parameters:
       - {name: group, in: query, description: "A group's id, or for an administrator none, for the scans of no group", schema: {type: string}}
       - {name: outcome, in: query, schema: {type: string}}
+      - {name: q, in: query, description: 'Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case', schema: {type: string, maxLength: 100}}
       - {name: before, in: query, description: The cursor of the last row of the previous page, schema: {type: string}}
       - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
       responses:
@@ -684,6 +685,7 @@ components:
         caution: {type: boolean}
         receivedAt: {type: string, format: date-time}
         completedAt: {type: string, format: date-time, nullable: true}
+        metadata: {type: object, nullable: true, additionalProperties: {type: string}, description: 'What the file belongs to, as the submission gave it. In the list it holds only repository, component, version and digest, whichever of them the scan has; in the detail it holds everything.'}
         stage: {type: string, description: 'The stage of a scan that is not completed; absent when it has no job record'}
         part: {$ref: '#/components/schemas/PartProgress'}
     ScanGroup:
@@ -706,7 +708,7 @@ components:
       additionalProperties: false
       required: [items]
       properties:
-        items: {type: array, items: {$ref: '#/components/schemas/Scan'}}
+        items: {type: array, description: 'The scans; the metadata of each holds only repository, component, version and digest', items: {$ref: '#/components/schemas/Scan'}}
         next: {type: string, description: The cursor for the next page; absent on the last}
     Finding:
       type: object

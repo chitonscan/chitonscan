@@ -194,6 +194,112 @@ describe('Scans', () => {
     await waitFor(() => expect(calls.at(-1)?.url).toContain('before=cur1'));
   });
 
+  it('shows what a scan belongs to under its file name, as text, with the digest shortened', async () => {
+    const metadata = {
+      repository: 'example/app',
+      component: '<b>web</b>',
+      version: '1.4.2',
+      digest: 'sha256:0123456789abcdef0123456789',
+    };
+    serve({ 'GET /ui/api/scans': { body: { items: [scan({ id: 'm', fileName: 'layer.tar.gz', metadata }), rows[1]] } } });
+    render(Scans);
+    const row = (await screen.findByRole('link', { name: 'layer.tar.gz' })).closest('tr') as HTMLElement;
+    expect(within(row).getByText(/example\/app \/ <b>web<\/b> \/ 1\.4\.2/)).toBeInTheDocument();
+    expect(within(row).getByText('sha256:0123456789ab')).toBeInTheDocument();
+    expect(row.querySelector('b')).toBeNull(); // markup is shown, never read
+    const none = screen.getByRole('link', { name: 'two.zip' }).closest('tr') as HTMLElement;
+    expect(none.querySelector('.belongs')).toBeNull();
+  });
+
+  it('sends the search as it was written, trimmed, and nothing when it is empty', async () => {
+    const calls = serve({ 'GET /ui/api/scans': { body: { items: rows } } });
+    render(Scans);
+    await screen.findByRole('link', { name: 'one.zip' });
+    expect(calls.at(-1)?.url).not.toContain('q=');
+    const box = screen.getByLabelText('Search');
+    expect(box).toHaveAttribute('maxlength', '100');
+    await fireEvent.input(box, { target: { value: '  Example/App 100%_x  ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    await waitFor(() => expect(calls.at(-1)?.url).toContain('q=Example%2FApp+100%25_x'));
+  });
+
+  it('reads again what was asked for when Show was pressed, not what was typed since', async () => {
+    const calls = serve({
+      'GET /ui/api/scans': (c) => ({ body: c.url.includes('before=') ? { items: rows.slice(1, 2) } : { items: rows.slice(0, 1), next: 'cur1' } }),
+    });
+    render(Scans);
+    await screen.findByRole('link', { name: 'one.zip' });
+    await fireEvent.input(screen.getByLabelText('Search'), { target: { value: 'layer' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    await waitFor(() => expect(calls.at(-1)?.url).toContain('q=layer'));
+    await fireEvent.input(screen.getByLabelText('Search'), { target: { value: 'typed later' } });
+    await fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'infected' } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Older scans' }));
+    await waitFor(() => expect(calls.at(-1)?.url).toContain('before=cur1'));
+    expect(calls.at(-1)?.url).toContain('q=layer');
+    expect(calls.at(-1)?.url).not.toContain('typed');
+    expect(calls.at(-1)?.url).not.toContain('outcome=');
+  });
+
+  // fetch that answers each request when the test says so, with the page that the request asks for.
+  function held(pages: (url: string) => unknown) {
+    const open: { url: string; answer: () => void }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (url: string) =>
+          new Promise<Response>((resolve) => {
+            open.push({
+              url,
+              answer: () => resolve(new Response(JSON.stringify(pages(url)), { status: 200, headers: { 'Content-Type': 'application/json' } })),
+            });
+          }),
+      ),
+    );
+    return open;
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it('asks for older scans once, however often the button is pressed while they load', async () => {
+    const asked = held((url) => (url.includes('before=') ? { items: [rows[1]] } : { items: [rows[0]], next: 'cur1' }));
+    render(Scans);
+    await settle();
+    asked[0]?.answer();
+    const more = await screen.findByRole('button', { name: 'Older scans' });
+    await fireEvent.click(more);
+    await fireEvent.click(more);
+    await fireEvent.click(more);
+    expect(more).toBeDisabled();
+    expect(asked.filter((a) => a.url.includes('before='))).toHaveLength(1);
+    asked[1]?.answer();
+    expect(await screen.findByRole('link', { name: 'two.zip' })).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'one.zip' })).toHaveLength(1);
+    expect(screen.queryByText(/each_key_duplicate/)).toBeNull();
+    await settle();
+    expect(screen.queryByRole('button', { name: 'Older scans' })).toBeNull(); // no next page
+  });
+
+  it('drops older scans that arrive after Show was pressed again', async () => {
+    const asked = held((url) => {
+      if (url.includes('before=')) return { items: [rows[1]] };
+      return url.includes('q=three') ? { items: [rows[2]] } : { items: [rows[0]], next: 'cur1' };
+    });
+    render(Scans);
+    await settle();
+    asked[0]?.answer();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Older scans' }));
+    await fireEvent.input(screen.getByLabelText('Search'), { target: { value: 'three' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    const shownNow = asked.find((a) => a.url.includes('q=three'));
+    shownNow?.answer();
+    expect(await screen.findByRole('link', { name: 'three.zip' })).toBeInTheDocument();
+    asked.find((a) => a.url.includes('before='))?.answer(); // the old request answers last
+    await settle();
+    expect(screen.queryByRole('link', { name: 'two.zip' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'one.zip' })).toBeNull();
+    expect(screen.getAllByRole('link', { name: 'three.zip' })).toHaveLength(1);
+  });
+
   it('reads the list again when an event comes, and when the stream reconnects', async () => {
     const sources: { onopen: (() => void) | null; onmessage: ((m: MessageEvent<string>) => void) | null }[] = [];
     vi.stubGlobal(
@@ -261,6 +367,23 @@ describe('ScanDetail', () => {
     findings: [],
     timeline: [{ at: '2026-12-01T10:00:00Z', event: 'received' }],
     ...over,
+  });
+
+  it('lists everything a scan belongs to in Details, the keys in order, as text', async () => {
+    const metadata = { version: '1.4.2', 'a key': '<script>x</script>', repository: 'example/app' };
+    serve({ 'GET /ui/api/scans/s1': { body: detail({}, { state: 'completed', outcome: 'clean', fileName: 'x.zip', metadata }) } });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByText('Belongs to')).toBeInTheDocument();
+    const items = Array.from(document.querySelectorAll('ul.belongs-to li')).map((li) => li.textContent);
+    expect(items).toEqual(['a key: <script>x</script>', 'repository: example/app', 'version: 1.4.2']);
+    expect(document.querySelector('ul.belongs-to script')).toBeNull();
+  });
+
+  it('has no Belongs to when the scan has none', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: detail({}, { state: 'completed', outcome: 'clean', fileName: 'x.zip' }) } });
+    render(ScanDetail, { id: 's1' });
+    await screen.findByText('Received');
+    expect(screen.queryByText('Belongs to')).toBeNull();
   });
 
   it('asks the submitter of a scan that waits for the archive password', async () => {

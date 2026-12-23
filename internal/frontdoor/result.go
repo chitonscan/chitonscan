@@ -11,25 +11,26 @@ import (
 // scanBody is a scan as the API gives it, whether or not it has completed (schemas/scan-result.schema.json). Every
 // field is present; one that is not known is null.
 type scanBody struct {
-	ScanID           string     `json:"scanId"`
-	JobID            *string    `json:"jobId"`
-	Name             *string    `json:"name"`
-	State            string     `json:"state"`
-	Outcome          *string    `json:"outcome"`
-	Reason           *string    `json:"reason"`
-	Detail           *string    `json:"detail"`
-	Findings         []finding  `json:"findings"`
-	SHA256           *string    `json:"sha256"`
-	Size             *int64     `json:"size"`
-	DetectedType     *string    `json:"detectedType"`
-	Mode             *string    `json:"mode"`
-	Coverage         *string    `json:"coverage"`
-	SignatureVersion *string    `json:"signatureVersion"`
-	Caution          bool       `json:"caution"`
-	CautionReasons   []string   `json:"cautionReasons"`
-	Placement        string     `json:"placement"`
-	ReceivedAt       time.Time  `json:"receivedAt"`
-	CompletedAt      *time.Time `json:"completedAt"`
+	ScanID           string            `json:"scanId"`
+	JobID            *string           `json:"jobId"`
+	Name             *string           `json:"name"`
+	State            string            `json:"state"`
+	Outcome          *string           `json:"outcome"`
+	Reason           *string           `json:"reason"`
+	Detail           *string           `json:"detail"`
+	Findings         []finding         `json:"findings"`
+	SHA256           *string           `json:"sha256"`
+	Size             *int64            `json:"size"`
+	DetectedType     *string           `json:"detectedType"`
+	Mode             *string           `json:"mode"`
+	Coverage         *string           `json:"coverage"`
+	SignatureVersion *string           `json:"signatureVersion"`
+	Caution          bool              `json:"caution"`
+	CautionReasons   []string          `json:"cautionReasons"`
+	Placement        string            `json:"placement"`
+	ReceivedAt       time.Time         `json:"receivedAt"`
+	CompletedAt      *time.Time        `json:"completedAt"`
+	Metadata         map[string]string `json:"metadata"`
 }
 
 type finding struct {
@@ -48,7 +49,7 @@ func bodyOf(s *records.Scan) scanBody {
 		Detail: s.Detail, Findings: make([]finding, 0, len(s.Findings)), SHA256: s.SHA256, Size: s.Size,
 		DetectedType: s.DetectedType, Mode: s.Mode, Coverage: s.Coverage, SignatureVersion: s.SignatureVersion,
 		Caution: s.Caution, CautionReasons: append([]string{}, s.CautionReasons...), Placement: s.Placement,
-		ReceivedAt: s.ReceivedAt.UTC(),
+		ReceivedAt: s.ReceivedAt.UTC(), Metadata: s.Metadata,
 	}
 	if b.Placement == "" {
 		b.Placement = placementNone

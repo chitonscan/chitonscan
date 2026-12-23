@@ -18,8 +18,15 @@ import (
 type mdIngress struct{ *frontdoor.Server }
 
 func (m mdIngress) Submit(ctx context.Context, p identity.Principal, s mdcompat.Submission) (string, error) {
+	// Metadata that breaks a rule does not refuse a MetaDefender upload: it is dropped, and the file is scanned.
+	var metadata map[string]string
+	if s.Again {
+		metadata, _ = frontdoor.ParseMetadata(s.Metadata) // dropped, logged and counted by the first call
+	} else {
+		metadata = m.DropBadMetadata(ctx, s.Metadata)
+	}
 	sub := frontdoor.Submission{
-		Via: frontdoor.ViaMetadefender, Name: s.Name, Group: s.Group, Body: s.Body, Length: s.Length,
+		Metadata: metadata, Via: frontdoor.ViaMetadefender, Name: s.Name, Group: s.Group, Body: s.Body, Length: s.Length,
 		SetReadDeadline: s.SetReadDeadline, Passwords: s.Passwords, Resume: s.CallbackURL,
 	}
 	if s.DownloadFrom != "" {

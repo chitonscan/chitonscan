@@ -41,6 +41,11 @@ type Submission struct {
 	Passwords []string
 	// CallbackURL is where the result is sent, or "".
 	CallbackURL string
+	// Metadata is the metadata header as it came, for cmd/chitond to have checked and kept, or "".
+	Metadata string
+	// Again is set on the second call for one upload (after a group that was hinted is refused): its metadata was
+	// checked by the first, which has told of any drop.
+	Again bool
 	// DownloadFrom is the artefact's address, to be fetched by the end of ExpiresAt, or "".
 	DownloadFrom string
 	ExpiresAt    time.Time

@@ -12,7 +12,7 @@ import (
 
 // magicVersion goes into the scan profile. The number after the library's version changes with the detectors added
 // here.
-const magicVersion = "mimetype 1.4.17, detectors 2"
+const magicVersion = "mimetype 1.4.17, detectors 3"
 
 // diskMIME starts the MIME type of each disk mark's detector.
 const diskMIME = "application/x-chitonscan-"
@@ -21,6 +21,13 @@ const diskMIME = "application/x-chitonscan-"
 // and is looked for by the caller.
 var disks = []string{DiskISO, DiskUDF, DiskVMDK, DiskVHD, DiskVHDX, DiskGPT, DiskMBR, DiskFAT, DiskExt, DiskNTFS,
 	DiskHFS, DiskAPFS, DiskXFS, DiskLUKS, DiskBitLocker, DiskLVM, DiskVMDKZ}
+
+// The dynamic linker's cache, which Debian and its like write when a package installs a shared library. No method
+// knows it otherwise, and it would be a type_unknown caution wherever it is walked.
+const (
+	ldSoCacheMIME  = "application/x-chitonscan-ldsocache"
+	ldSoCacheMagic = "glibc-ld.so.cache1.1"
+)
 
 const (
 	sectorSize = 2048
@@ -38,6 +45,8 @@ var registerDetectors = sync.OnceFunc(func() {
 	for _, kind := range disks {
 		mimetype.Extend(func(raw []byte, _ uint32) bool { return Disk(raw) == kind }, diskMIME+kind, "."+kind)
 	}
+	mimetype.Extend(func(raw []byte, _ uint32) bool { return bytes.HasPrefix(raw, []byte(ldSoCacheMagic)) },
+		ldSoCacheMIME, ".cache")
 })
 
 // detectMagic returns the MIME type of an artefact and the types it is built on, nearest first.

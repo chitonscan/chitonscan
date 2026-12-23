@@ -23,12 +23,17 @@ func (s *Store) Insert(ctx context.Context, sc *Scan) error {
 	if sc.ReceivedAt.IsZero() {
 		return errors.New("records: insert: ReceivedAt is not set")
 	}
+	// An empty object is NULL: a nil map would be written as the JSON null, which the column refuses.
+	var metadata any
+	if len(sc.Metadata) > 0 {
+		metadata = sc.Metadata
+	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO scans (id, group_id, via, state, user_id, token_id, submitter,
-			caller_job_id, file_name, storage, target, by_reference, received_at)
-		VALUES ($1, $2, $3, 'received', $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			caller_job_id, file_name, storage, target, by_reference, received_at, metadata)
+		VALUES ($1, $2, $3, 'received', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT DO NOTHING`,
 		sc.ID, sc.GroupID, sc.Via, sc.UserID, sc.TokenID, sc.Submitter, sc.CallerJobID, sc.FileName, sc.Storage,
-		sc.Target, sc.ByReference, sc.ReceivedAt)
+		sc.Target, sc.ByReference, sc.ReceivedAt, metadata)
 	if err != nil {
 		return fmt.Errorf("records: insert %s: %w", sc.ID, err)
 	}

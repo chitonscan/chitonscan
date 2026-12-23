@@ -294,3 +294,45 @@ func TestEventStreamOfAnAdministrator(t *testing.T) {
 		t.Errorf("after the flag went: %+v %v", e, ok)
 	}
 }
+
+// An administrator's search covers every scan and combines with group=none; anyone else's finds only what they may see.
+func TestAdministratorSearches(t *testing.T) {
+	h := newHarness(t)
+	boss, viewer, other := h.admin(), h.as(), h.user()
+	seen, unseen := h.group(), h.group()
+	h.member(viewer.id, seen, "view")
+	named := func(user, group, name, metadata string) string {
+		id := h.scan(user, group, "ui", "completed")
+		h.sql(fmt.Sprintf("UPDATE scans SET file_name = '%s', metadata = %s WHERE id = '%s'", name, metadata, id))
+		return id
+	}
+	mine := named(viewer.id, "", "needle-mine.bin", "NULL")
+	inSeen := named(other, seen, "a.bin", `'{"repository":"needle-repo"}'`)
+	inUnseen := named(other, unseen, "b.bin", `'{"component":"the-NEEDLE"}'`)
+	ungrouped := named(other, "", "c.bin", `'{"version":"needle.1"}'`)
+	named(other, "", "d.bin", `'{"digest":"needle"}'`) // not a field the search reads
+	named(viewer.id, "", "hay.bin", "NULL")
+
+	for _, c := range []struct {
+		name  string
+		as    who
+		query string
+		want  []string
+	}{
+		{"an administrator", boss, "?q=needle", []string{mine, inSeen, inUnseen, ungrouped}},
+		{"an administrator, no group", boss, "?q=needle&group=none", []string{mine, ungrouped}},
+		{"an administrator, another group", boss, "?q=needle&group=" + unseen, []string{inUnseen}},
+		{"a viewer", viewer, "?q=needle", []string{mine, inSeen}},
+		{"a viewer, no group", viewer, "?q=needle&group=none", nil},
+		{"a viewer, a group they may not view", viewer, "?q=needle&group=" + unseen, nil},
+	} {
+		var l ScanList
+		h.do(&c.as, "GET", "/ui/api/scans"+c.query, nil).into(t, &l)
+		got := ids(l)
+		slices.Sort(got)
+		slices.Sort(c.want)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}

@@ -65,7 +65,9 @@ func TestUIEndToEnd(t *testing.T) {
 	clean := scan("clean.zip", "completed")
 	h.sql(fmt.Sprintf("UPDATE scans SET outcome = 'clean', completed_at = now() WHERE id = '%s'", clean))
 	evil := scan("evil.zip", "completed")
-	h.sql(fmt.Sprintf("UPDATE scans SET outcome = 'infected', completed_at = now() WHERE id = '%s'", evil),
+	h.sql(fmt.Sprintf(`UPDATE scans SET outcome = 'infected', completed_at = now(),
+			metadata = '{"repository":"example/app","component":"web","version":"1.4.2","digest":"sha256:0123456789abcdef0123"}'
+			WHERE id = '%s'`, evil),
 		fmt.Sprintf(`INSERT INTO scan_findings (scan_id, n, signature, kind, severity, location)
 			VALUES ('%s', 1, 'Eicar-Signature', 'malware', 'critical', '{evil.zip,inner.txt}')`, evil))
 	parts := scan("parts.zip", "running")

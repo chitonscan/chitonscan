@@ -16,12 +16,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -318,12 +320,34 @@ type mdResult struct {
 	ProcessInfo struct {
 		Result string `json:"result"`
 	} `json:"process_info"`
+	Metadata       map[string]string `json:"metadata"`
 	ExtractedFiles struct {
 		Files []struct {
 			Name string `json:"display_name"`
 			I    int    `json:"scan_all_result_i"`
 		} `json:"files_in_archive"`
 	} `json:"extracted_files"`
+}
+
+// manyKeys is metadata of n keys.
+func manyKeys(n int) string {
+	pairs := make([]string, n)
+	for i := range pairs {
+		pairs[i] = `"k` + strconv.Itoa(i) + `":"v"`
+	}
+	return "{" + strings.Join(pairs, ",") + "}"
+}
+
+// raw is the result as the keys it has.
+func (s *mdStack) raw(t *testing.T, dataID string) map[string]json.RawMessage {
+	t.Helper()
+	s.polled(t, dataID)
+	_, b := s.call(t, "GET", "/metadefender/file/"+dataID, "", "apikey", s.token)
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("%s: %v", b, err)
+	}
+	return m
 }
 
 func (s *mdStack) polled(t *testing.T, dataID string) mdResult {
@@ -524,6 +548,51 @@ func TestMetadefenderSamePipeline(t *testing.T) {
 		}
 		if bytes.Contains(p.Body, []byte(`"scanId"`)) {
 			t.Errorf("the callback is in the native shape: %s", p.Body)
+		}
+	})
+
+	// What the file belongs to goes in as a header, JSON or URL-encoded, is kept with the scan, comes back in the result
+	// and in the callback, and is not seen by anything else. Metadata that breaks a rule is dropped, and the file is
+	// scanned all the same.
+	t.Run("metadata", func(t *testing.T) {
+		given := map[string]string{"repository": "example/app", "component": "web", "version": "1.4.2"}
+		const asJSON = `{"repository":"example/app","component":"web","version":"1.4.2"}`
+		for name, header := range map[string]string{"as JSON": asJSON, "URL-encoded": url.PathEscape(asJSON)} {
+			dataID := s.metadefender(t, "an ordinary file\n", "filename", "m.txt", "metadata", header, "callbackurl", "https://receiver.test/m")
+			id := mdScanID(dataID)
+			row := s.done(t, id)
+			if !maps.Equal(row.Metadata, given) {
+				t.Errorf("%s: the row has %v", name, row.Metadata)
+			}
+			if r := s.polled(t, dataID); !maps.Equal(r.Metadata, given) {
+				t.Errorf("%s: the result has %v", name, r.Metadata)
+			}
+			var p notify.Payload
+			for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+				var ok bool
+				if p, ok = s.notifier.payload(id); ok {
+					break
+				}
+			}
+			var body mdResult
+			if json.Unmarshal(p.Body, &body) != nil || !maps.Equal(body.Metadata, given) {
+				t.Errorf("%s: the callback body %s", name, p.Body)
+			}
+		}
+		for name, header := range map[string]string{
+			"a number":        `{"k":1}`,
+			"a bidi override": "{\"k\":\"a\\u202eb\"}",
+			"not JSON":        "not json",
+			"too many keys":   manyKeys(257),
+		} {
+			dataID := s.metadefender(t, "an ordinary file\n", "filename", "d.txt", "metadata", header)
+			row := s.done(t, mdScanID(dataID))
+			if row.Outcome == nil || *row.Outcome != "clean" || row.Metadata != nil {
+				t.Errorf("%s: scanned as %v with metadata %v", name, deref(row.Outcome), row.Metadata)
+			}
+			if _, has := s.raw(t, dataID)["metadata"]; has {
+				t.Errorf("%s: the result has a metadata key", name)
+			}
 		}
 	})
 

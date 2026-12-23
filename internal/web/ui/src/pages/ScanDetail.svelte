@@ -7,7 +7,7 @@
   import ScanProgress from '../components/ScanProgress.svelte';
   import StateBadge from '../components/StateBadge.svelte';
   import { watch } from '../lib/events';
-  import { bytes, clock, when, whenExact, words } from '../lib/format';
+  import { bytes, clock, metadataRows, when, whenExact, words } from '../lib/format';
   import { get, post, ProblemError } from '../lib/http';
   import { every } from '../lib/poll';
   import { session } from '../lib/session.svelte';
@@ -127,6 +127,14 @@
     <section class="panel side">
       <h2>Details</h2>
       <dl class="facts">
+        {#if metadataRows(scan.metadata).length}
+          <dt>Belongs to</dt>
+          <dd>
+            <ul class="belongs-to mono">
+              {#each metadataRows(scan.metadata) as [k, v] (k)}<li>{k}: {v}</li>{/each}
+            </ul>
+          </dd>
+        {/if}
         <dt>Received</dt><dd title={whenExact(scan.receivedAt)}>{when(scan.receivedAt)}</dd>
         {#if scan.completedAt}<dt>Completed</dt><dd title={whenExact(scan.completedAt)}>{when(scan.completedAt)}</dd>{/if}
         <dt>Submitted by</dt><dd>{scan.submitter} through {words(scan.via)}</dd>
