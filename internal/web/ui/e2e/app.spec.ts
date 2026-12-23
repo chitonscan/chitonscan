@@ -81,6 +81,16 @@ test('the scan list shows the results, the parts and the wait for a password, an
   await expect(row('parts.zip').getByText('1 / 3')).toBeVisible();
   await expect(row('locked.zip').getByText('awaiting password')).toBeVisible();
 
+  await expect(row('evil.zip').getByText('example/app / web / 1.4.2')).toBeVisible();
+  await expect(row('evil.zip').getByText('sha256:0123456789ab')).toBeVisible();
+  await expect(row('clean.zip').locator('.belongs')).toHaveCount(0);
+
+  await page.getByLabel('Search').fill('EXAMPLE/app');
+  await page.getByRole('button', { name: 'Show' }).click();
+  await expect(page.getByRole('link', { name: 'evil.zip' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'clean.zip' })).toHaveCount(0);
+  await page.getByLabel('Search').fill('');
+
   await page.getByLabel('Outcome').selectOption('infected');
   await page.getByRole('button', { name: 'Show' }).click();
   await expect(page.getByRole('link', { name: 'evil.zip' })).toBeVisible();
@@ -91,6 +101,8 @@ test('the scan list shows the results, the parts and the wait for a password, an
   await expect(page.getByRole('heading', { name: 'evil.zip' })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Eicar-Signature' })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'evil.zip › inner.txt' })).toBeVisible();
+  await expect(page.getByText('Belongs to')).toBeVisible();
+  await expect(page.getByText('digest: sha256:0123456789abcdef0123')).toBeVisible();
   await page.reload(); // a client route comes back on reload
   await expect(page.getByRole('cell', { name: 'Eicar-Signature' })).toBeVisible();
   await page.goBack();

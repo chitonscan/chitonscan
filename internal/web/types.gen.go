@@ -416,17 +416,20 @@ type RecoveryCodes struct {
 
 // Scan defines model for Scan.
 type Scan struct {
-	Caution     bool          `json:"caution"`
-	CompletedAt *time.Time    `json:"completedAt"`
-	FileName    *string       `json:"fileName"`
-	GroupId     *string       `json:"groupId"`
-	Id          string        `json:"id"`
-	Outcome     *string       `json:"outcome"`
-	Part        *PartProgress `json:"part,omitempty"`
-	Placement   string        `json:"placement"`
-	Reason      *string       `json:"reason"`
-	ReceivedAt  time.Time     `json:"receivedAt"`
-	Size        *int64        `json:"size"`
+	Caution     bool       `json:"caution"`
+	CompletedAt *time.Time `json:"completedAt"`
+	FileName    *string    `json:"fileName"`
+	GroupId     *string    `json:"groupId"`
+	Id          string     `json:"id"`
+
+	// Metadata What the file belongs to, as the submission gave it
+	Metadata   *map[string]string `json:"metadata"`
+	Outcome    *string            `json:"outcome"`
+	Part       *PartProgress      `json:"part,omitempty"`
+	Placement  string             `json:"placement"`
+	Reason     *string            `json:"reason"`
+	ReceivedAt time.Time          `json:"receivedAt"`
+	Size       *int64             `json:"size"`
 
 	// Stage The stage of a scan that is not completed; absent when it has no job record
 	Stage *string `json:"stage,omitempty"`
@@ -671,6 +674,9 @@ type AdminListUsersParams struct {
 type ListScansParams struct {
 	Group   *string `form:"group,omitempty" json:"group,omitempty"`
 	Outcome *string `form:"outcome,omitempty" json:"outcome,omitempty"`
+
+	// Q Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
 
 	// Before The cursor of the last row of the previous page
 	Before *string `form:"before,omitempty" json:"before,omitempty"`

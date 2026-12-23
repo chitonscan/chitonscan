@@ -194,6 +194,35 @@ describe('Scans', () => {
     await waitFor(() => expect(calls.at(-1)?.url).toContain('before=cur1'));
   });
 
+  it('shows what a scan belongs to under its file name, as text, with the digest shortened', async () => {
+    const metadata = {
+      repository: 'example/app',
+      component: '<b>web</b>',
+      version: '1.4.2',
+      digest: 'sha256:0123456789abcdef0123456789',
+    };
+    serve({ 'GET /ui/api/scans': { body: { items: [scan({ id: 'm', fileName: 'layer.tar.gz', metadata }), rows[1]] } } });
+    render(Scans);
+    const row = (await screen.findByRole('link', { name: 'layer.tar.gz' })).closest('tr') as HTMLElement;
+    expect(within(row).getByText(/example\/app \/ <b>web<\/b> \/ 1\.4\.2/)).toBeInTheDocument();
+    expect(within(row).getByText('sha256:0123456789ab')).toBeInTheDocument();
+    expect(row.querySelector('b')).toBeNull(); // markup is shown, never read
+    const none = screen.getByRole('link', { name: 'two.zip' }).closest('tr') as HTMLElement;
+    expect(none.querySelector('.belongs')).toBeNull();
+  });
+
+  it('sends the search as it was written, trimmed, and nothing when it is empty', async () => {
+    const calls = serve({ 'GET /ui/api/scans': { body: { items: rows } } });
+    render(Scans);
+    await screen.findByRole('link', { name: 'one.zip' });
+    expect(calls.at(-1)?.url).not.toContain('q=');
+    const box = screen.getByLabelText('Search');
+    expect(box).toHaveAttribute('maxlength', '100');
+    await fireEvent.input(box, { target: { value: '  Example/App 100%_x  ' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    await waitFor(() => expect(calls.at(-1)?.url).toContain('q=Example%2FApp+100%25_x'));
+  });
+
   it('reads the list again when an event comes, and when the stream reconnects', async () => {
     const sources: { onopen: (() => void) | null; onmessage: ((m: MessageEvent<string>) => void) | null }[] = [];
     vi.stubGlobal(
@@ -234,6 +263,23 @@ describe('ScanDetail', () => {
     findings: [],
     timeline: [{ at: '2026-12-01T10:00:00Z', event: 'received' }],
     ...over,
+  });
+
+  it('lists everything a scan belongs to in Details, the keys in order, as text', async () => {
+    const metadata = { version: '1.4.2', 'a key': '<script>x</script>', repository: 'example/app' };
+    serve({ 'GET /ui/api/scans/s1': { body: detail({}, { state: 'completed', outcome: 'clean', fileName: 'x.zip', metadata }) } });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByText('Belongs to')).toBeInTheDocument();
+    const items = Array.from(document.querySelectorAll('ul.belongs-to li')).map((li) => li.textContent);
+    expect(items).toEqual(['a key: <script>x</script>', 'repository: example/app', 'version: 1.4.2']);
+    expect(document.querySelector('ul.belongs-to script')).toBeNull();
+  });
+
+  it('has no Belongs to when the scan has none', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: detail({}, { state: 'completed', outcome: 'clean', fileName: 'x.zip' }) } });
+    render(ScanDetail, { id: 's1' });
+    await screen.findByText('Received');
+    expect(screen.queryByText('Belongs to')).toBeNull();
   });
 
   it('asks the submitter of a scan that waits for the archive password', async () => {

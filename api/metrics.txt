@@ -8,6 +8,7 @@ chitond_caution_flags_total counter reason Caution flags set on results, by reas
 chitond_dependency_up gauge dependency 1 when this pod's latest call to the dependency reached it, 0 when it did not.
 chitond_hash_matches_total counter source Hash matches, by source.
 chitond_held_uploads gauge - Scans whose upload is held.
+chitond_metadata_dropped_total counter reason Metadata of a MetaDefender-dialect upload dropped because it broke a rule, by reason.
 chitond_placements_total counter kind,result,reason Deliveries to storage locations, by kind, result and reason.
 chitond_pod_deletion_cost_writes_total counter result Writes of this worker's pod-deletion cost to its Pod, by result.
 chitond_queue_depth gauge queue Tasks waiting in each queue.

@@ -411,20 +411,26 @@ type ProblemCode string
 type ScanRequest struct {
 	ArchivePassword *string `json:"archivePassword"`
 	Group           *string `json:"group"`
-	Path            string  `json:"path"`
-	Storage         string  `json:"storage"`
+
+	// Metadata What the file belongs to; see the metadata header.
+	Metadata *map[string]string `json:"metadata"`
+	Path     string             `json:"path"`
+	Storage  string             `json:"storage"`
 }
 
 // ScanResult defines model for ScanResult.
 type ScanResult struct {
-	Caution          bool                `json:"caution"`
-	CautionReasons   []string            `json:"cautionReasons"`
-	CompletedAt      *time.Time          `json:"completedAt"`
-	Coverage         *ScanResultCoverage `json:"coverage"`
-	Detail           *string             `json:"detail"`
-	DetectedType     *string             `json:"detectedType"`
-	Findings         []Finding           `json:"findings"`
-	JobId            *string             `json:"jobId"`
+	Caution        bool                `json:"caution"`
+	CautionReasons []string            `json:"cautionReasons"`
+	CompletedAt    *time.Time          `json:"completedAt"`
+	Coverage       *ScanResultCoverage `json:"coverage"`
+	Detail         *string             `json:"detail"`
+	DetectedType   *string             `json:"detectedType"`
+	Findings       []Finding           `json:"findings"`
+	JobId          *string             `json:"jobId"`
+
+	// Metadata What the file belongs to, as the submission gave it; null when it gave none.
+	Metadata         *map[string]string  `json:"metadata"`
 	Mode             *string             `json:"mode"`
 	Name             *string             `json:"name"`
 	Outcome          *ScanResultOutcome  `json:"outcome"`
@@ -523,6 +529,9 @@ type CreateScanParams struct {
 
 	// Storage The storage location a session's upload is delivered to, one that is offered to the user and accepts deliveries. A token's upload that names one is refused.
 	Storage *string `form:"storage,omitempty" json:"storage,omitempty"`
+
+	// Metadata What the file belongs to, for an upload or a stream (a scan by reference gives it in its body). One JSON object of strings, at most 256 keys (1 to 256 printable characters), each value at most 8,192 characters with no control or format character, at most 64 KiB of JSON. A gateway's header limit, often about 8 KiB, may refuse a larger one first. A value that starts with a brace is the JSON as it is; any other is URL-decoded first.
+	Metadata *string `json:"metadata,omitempty"`
 }
 
 // CreateScanJSONRequestBody defines body for CreateScan for application/json ContentType.

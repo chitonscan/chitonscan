@@ -120,6 +120,26 @@ func TestRenderPUA(t *testing.T) {
 	}
 }
 
+// A scan submitted with metadata gives it back as a top-level metadata, running or completed, and one without has no
+// such key.
+func TestRenderMetadata(t *testing.T) {
+	given := map[string]string{"repository": "example/app", "component": "web", "version": "1.4.2"}
+	s := completed("clean")
+	s.Metadata = given
+	got, ok := at(rendered(t, s, queue.Progress{}, Options{}), "metadata").(map[string]any)
+	if !ok || len(got) != 3 || got["repository"] != "example/app" || got["version"] != "1.4.2" {
+		t.Errorf("completed: %v", got)
+	}
+	running := completed("clean")
+	running.State, running.Outcome, running.CompletedAt, running.Metadata = "running", nil, nil, given
+	if got, _ := at(rendered(t, running, queue.Progress{}, Options{}), "metadata").(map[string]any); len(got) != 3 {
+		t.Errorf("running: %v", got)
+	}
+	if v := at(rendered(t, completed("clean"), queue.Progress{}, Options{}), "metadata"); v != nil {
+		t.Errorf("a scan with none has %v", v)
+	}
+}
+
 func TestRenderNoGroup(t *testing.T) {
 	s := completed("clean")
 	s.GroupID = nil

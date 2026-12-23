@@ -54,6 +54,8 @@ type Scan struct {
 	Coverage         *string    `db:"coverage"`
 	ReceivedAt       time.Time  `db:"received_at"`
 	CompletedAt      *time.Time `db:"completed_at"`
+	// Metadata is what the submission said the file belongs to; nil is NULL, and an empty object is never stored.
+	Metadata map[string]string `db:"metadata"`
 
 	Findings []Finding `db:"-"` // only from Get, and only for a completed scan
 }
@@ -93,9 +95,15 @@ type ListQuery struct {
 	GroupIDs []string // the groups the caller may view
 	Group    string   // optional, narrows to this group; a group not in GroupIDs gives nothing
 	Outcome  string   // optional
-	Before   *Cursor  // the last row of the previous page; nil starts at the newest
-	Limit    int
+	// Search keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any
+	// case. It is text, not a pattern.
+	Search string
+	Before *Cursor // the last row of the previous page; nil starts at the newest
+	Limit  int
 }
+
+// likeEscaper makes text match itself in a LIKE pattern, whose escape character is the backslash.
+var likeEscaper = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
 
 // Cursor is a place in the list: the last row of a page.
 type Cursor struct {
@@ -114,7 +122,7 @@ const columns = `id, group_id, via, state, user_id,
 	token_id, submitter, resume, caller_job_id, file_name, size, sha256, outcome, reason, detail,
 	mode, signature_version, callback_state, callback_until, storage, target, by_reference, placement,
 	placement_reason, placed_to, held_until, placement_at, caution, caution_reasons, detected_type, coverage, received_at,
-	completed_at`
+	completed_at, metadata`
 
 // Event is one row of scan_events.
 type Event struct {
@@ -238,6 +246,10 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 	}
 	if q.Outcome != "" {
 		add("outcome = $%[1]d", q.Outcome)
+	}
+	if q.Search != "" {
+		add(`(file_name ILIKE $%[1]d OR metadata->>'repository' ILIKE $%[1]d OR metadata->>'component' ILIKE $%[1]d
+			OR metadata->>'version' ILIKE $%[1]d)`, "%"+likeEscaper.Replace(q.Search)+"%")
 	}
 	if q.Before != nil {
 		add("(received_at, id) < ($%[1]d, $%[2]d)", q.Before.ReceivedAt, q.Before.ID)

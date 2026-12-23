@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/chitonscan/chitonscan/internal/problem"
@@ -103,6 +104,76 @@ func TestScanList(t *testing.T) {
 	h.do(&me, "GET", "/ui/api/scans", nil).into(t, &list)
 	if slices.Contains(ids(list), inViewing) {
 		t.Error("a scan of a group the user left is listed")
+	}
+}
+
+// What a scan belongs to is in the list and the detail, as text; the search finds a scan by it, takes %, _ and \\ as
+// text, is refused beyond 100 characters, and shows nobody another's scans.
+func TestScanMetadata(t *testing.T) {
+	h := newHarness(t)
+	me, other := h.as(), h.as()
+	with := h.scan(me.id, "", "api", "completed")
+	without := h.scan(me.id, "", "api", "completed")
+	percent := h.scan(me.id, "", "api", "completed")
+	theirs := h.scan(other.id, "", "api", "completed")
+	h.sql(
+		fmt.Sprintf(`UPDATE scans SET file_name = 'layer.tar.gz', metadata = '{"repository":"Example/App","component":"web","version":"1.4.2",
+			"digest":"sha256:0123456789abcdef0123","note":"<script>alert(1)</script>"}' WHERE id = '%s'`, with),
+		fmt.Sprintf(`UPDATE scans SET file_name = 'plain.bin' WHERE id = '%s'`, without),
+		fmt.Sprintf(`UPDATE scans SET file_name = 'a.bin', metadata = '{"version":"100%%_x\\y"}' WHERE id = '%s'`, percent),
+		fmt.Sprintf(`UPDATE scans SET file_name = 'layer.tar.gz', metadata = '{"repository":"example/app"}' WHERE id = '%s'`, theirs))
+
+	var list ScanList
+	h.do(&me, "GET", "/ui/api/scans", nil).into(t, &list)
+	for _, s := range list.Items {
+		switch s.Id {
+		case with:
+			if s.Metadata == nil || (*s.Metadata)["repository"] != "Example/App" || (*s.Metadata)["note"] != "<script>alert(1)</script>" || len(*s.Metadata) != 5 {
+				t.Errorf("the list has %v", s.Metadata)
+			}
+		case without, percent:
+			if s.Id == without && s.Metadata != nil {
+				t.Errorf("a scan with none has %v", s.Metadata)
+			}
+		}
+	}
+	var d ScanDetail
+	h.do(&me, "GET", "/ui/api/scans/"+with, nil).into(t, &d)
+	if d.Scan.Metadata == nil || (*d.Scan.Metadata)["digest"] != "sha256:0123456789abcdef0123" {
+		t.Errorf("the detail has %v", d.Scan.Metadata)
+	}
+
+	found := func(q string, want ...string) {
+		t.Helper()
+		a := h.do(&me, "GET", "/ui/api/scans?q="+url.QueryEscape(q), nil)
+		if a.status != http.StatusOK {
+			t.Fatalf("q=%q: %d %s", q, a.status, a.body)
+		}
+		var l ScanList
+		a.into(t, &l)
+		got := ids(l)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("q=%q: %v, want %v", q, got, want)
+		}
+	}
+	found("layer", with)       // the file name; the other user's scan of that name is not shown
+	found("EXAMPLE/app", with) // the repository, in any case
+	found("WEB", with)         // the component
+	found("1.4", with)         // the version
+	found("0123456789abcdef")  // the digest is not searched
+	found("script")            // nor any other key
+	found("%", percent)        // % is text
+	found("_x", percent)       // _ is text
+	found("\\", percent)       // \ is text
+	found("", with, without, percent)
+	found(strings.Repeat("q", 100)) // at the limit
+	_ = theirs
+	for _, bad := range []string{strings.Repeat("q", 101), strings.Repeat("é", 101)} {
+		if a := h.do(&me, "GET", "/ui/api/scans?q="+url.QueryEscape(bad), nil); a.status != http.StatusBadRequest || a.problem(t) != problem.Schema {
+			t.Errorf("q of %d characters: %d %s", len([]rune(bad)), a.status, a.body)
+		}
 	}
 }
 

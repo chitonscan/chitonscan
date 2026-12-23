@@ -144,6 +144,7 @@ paths:
       parameters:
       - {name: group, in: query, schema: {type: string}}
       - {name: outcome, in: query, schema: {type: string}}
+      - {name: q, in: query, description: 'Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case', schema: {type: string, maxLength: 100}}
       - {name: before, in: query, description: The cursor of the last row of the previous page, schema: {type: string}}
       - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
       responses:
@@ -677,6 +678,7 @@ components:
         caution: {type: boolean}
         receivedAt: {type: string, format: date-time}
         completedAt: {type: string, format: date-time, nullable: true}
+        metadata: {type: object, nullable: true, additionalProperties: {type: string}, description: 'What the file belongs to, as the submission gave it'}
         stage: {type: string, description: 'The stage of a scan that is not completed; absent when it has no job record'}
         part: {$ref: '#/components/schemas/PartProgress'}
     PartProgress:

@@ -30,6 +30,11 @@ paths:
         description: "An archive password, URL-encoded. archivepwd1 to archivepwd10 follow it, in that order."
         schema:
           type: string
+      - name: metadata
+        in: header
+        description: "What the file belongs to: one JSON object of strings (at most 256 keys of 1 to 256 printable characters, each value at most 8,192 characters, at most 64 KiB of JSON), as it is or URL-encoded. It comes back in the result. Metadata that breaks a rule is dropped, and the file is scanned without it."
+        schema:
+          type: string
       - name: callbackurl
         in: header
         description: "Where the result is sent, in the body of GET /file/{data_id}."
@@ -273,6 +278,10 @@ components:
                     scan_result_i: {$ref: '#/components/schemas/ResultCode'}
                     threat_found: {type: string}
                     scan_time: {type: integer, minimum: 0}
+        metadata:
+          type: object
+          additionalProperties: {type: string}
+          description: What the file belongs to, as the upload gave it; absent when it gave none.
         process_info:
           type: object
           required: [progress_percentage, result, profile]

@@ -32,6 +32,15 @@ paths:
         schema:
           type: string
           maxLength: 255
+      - name: metadata
+        in: header
+        description: What the file belongs to, for an upload or a stream (a scan by reference gives it in its body). One JSON
+          object of strings, at most 256 keys (1 to 256 printable characters), each value at most 8,192 characters
+          with no control or format character, at most 64 KiB of JSON. A gateway's header limit, often about 8 KiB, may
+          refuse a larger one first. A value that starts with a brace is the JSON as it
+          is; any other is URL-decoded first.
+        schema:
+          type: string
       - name: storage
         in: query
         description: The storage location a session's upload is delivered to, one that is offered to the user and
@@ -292,7 +301,16 @@ components:
       - placement
       - receivedAt
       - completedAt
+      - metadata
       properties:
+        metadata:
+          description: What the file belongs to, as the submission gave it; null when it gave none.
+          type: object
+          nullable: true
+          maxProperties: 256
+          additionalProperties:
+            type: string
+            maxLength: 8192
         scanId:
           type: string
           format: uuid
@@ -458,6 +476,14 @@ components:
           type: string
           nullable: true
           maxLength: 1024
+        metadata:
+          description: What the file belongs to; see the metadata header.
+          type: object
+          nullable: true
+          maxProperties: 256
+          additionalProperties:
+            type: string
+            maxLength: 8192
     Finding:
       type: object
       additionalProperties: false

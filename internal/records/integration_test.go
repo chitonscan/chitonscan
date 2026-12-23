@@ -449,6 +449,75 @@ func TestList(t *testing.T) {
 	sees(ListQuery{UserID: newID(), GroupIDs: []string{newID()}})
 }
 
+// TestMetadata: the metadata of a scan is written with the row, read back as it was, and an empty one is NULL. A search
+// matches the file name and the repository, component and version in any case, takes %, _ and \\ as text, looks at
+// nothing but the caller's own scans, and does not look at the other keys.
+func TestMetadata(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	a, b := e.user(t, "alice"), e.user(t, "bob")
+	base := now().Add(-time.Hour)
+	mk := func(i int, user *string, name string, md map[string]string) *Scan {
+		sc := admitted(user, nil, base.Add(time.Duration(i)*time.Second))
+		sc.FileName, sc.Metadata = ptr(name), md
+		must(t, e.ingress.Insert(ctx, sc))
+		return sc
+	}
+	layer := mk(1, &a, "layer-0123456789ab.tar.gz", map[string]string{"repository": "Example/App", "component": "web", "version": "1.4.2",
+		"digest": "sha256:feedbeef"})
+	plain := mk(2, &a, "report.pdf", nil)
+	empty := mk(3, &a, "empty.bin", map[string]string{})
+	percent := mk(4, &a, "100%_done\\final.txt", map[string]string{"version": "100%"})
+	theirs := mk(5, &b, "layer-ffffffffffff.tar.gz", map[string]string{"repository": "example/app"})
+
+	got, err := e.web.Get(ctx, layer.ID)
+	must(t, err)
+	if len(got.Metadata) != 4 || got.Metadata["repository"] != "Example/App" || got.Metadata["digest"] != "sha256:feedbeef" {
+		t.Errorf("read back %v", got.Metadata)
+	}
+	for _, sc := range []*Scan{plain, empty} {
+		got, err := e.web.Get(ctx, sc.ID)
+		must(t, err)
+		if got.Metadata != nil {
+			t.Errorf("%s has %v, want none", sc.ID, got.Metadata)
+		}
+	}
+	if n := e.count(t, "SELECT count(*) FROM scans WHERE metadata IS NULL AND id IN ('"+plain.ID+"', '"+empty.ID+"')"); n != 2 {
+		t.Errorf("scans with NULL metadata: %d, want 2: an empty object is stored as NULL", n)
+	}
+
+	found := func(search string, want ...*Scan) {
+		t.Helper()
+		rows, err := e.web.List(ctx, ListQuery{UserID: a, Limit: 100, Search: search})
+		must(t, err)
+		var w, g []string
+		for _, s := range want {
+			w = append(w, s.ID)
+		}
+		for _, s := range rows {
+			g = append(g, s.ID)
+		}
+		if !slices.Equal(g, w) {
+			t.Errorf("search %q: %v, want %v", search, g, w)
+		}
+	}
+	found("layer-0123", layer)              // the file name
+	found("LAYER-0123", layer)              // in any case
+	found("example/app", layer)             // the repository, in any case
+	found("WEB", layer)                     // the component
+	found("1.4", layer)                     // the version
+	found("feedbeef")                       // the digest is not searched
+	found("sha256")                         // nor a key
+	found("100%", percent)                  // % is text
+	found("%", percent)                     // as a pattern it would match every scan
+	found("_", percent)                     // likewise
+	found("0%_d", percent)                  // a % followed by _ is that text
+	found("\\", percent)                    // a backslash is text
+	found("nothing like this")              // nothing
+	found("", percent, empty, plain, layer) // no search is no filter
+	_ = theirs                              // another user's scan is never listed to alice
+}
+
 // TestListPages: paging by cursor is stable while newer rows are added, and ties in received_at are kept apart by id.
 func TestListPages(t *testing.T) {
 	e := newEnv(t)

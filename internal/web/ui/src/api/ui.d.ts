@@ -875,6 +875,10 @@ export interface components {
             receivedAt: string;
             /** Format: date-time */
             completedAt?: string | null;
+            /** @description What the file belongs to, as the submission gave it */
+            metadata?: {
+                [key: string]: string;
+            } | null;
             /** @description The stage of a scan that is not completed; absent when it has no job record */
             stage?: string;
             part?: components["schemas"]["PartProgress"];
@@ -1498,6 +1502,8 @@ export interface operations {
             query?: {
                 group?: string;
                 outcome?: string;
+                /** @description Keeps the scans whose file name */
+                q?: string;
                 /** @description The cursor of the last row of the previous page */
                 before?: string;
                 limit?: number;

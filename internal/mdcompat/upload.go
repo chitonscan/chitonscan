@@ -38,6 +38,8 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, p identity.Prin
 	if err != nil {
 		return err
 	}
+	// Header values given more than once are one list, as HTTP reads them, which is not a JSON object: it is dropped.
+	metadata := strings.Join(r.Header.Values("metadata"), ", ")
 	callback := r.Header.Get("callbackurl")
 	download := r.Header.Get("downloadfrom")
 	if len(callback) > maxHeader || len(download) > maxHeader {
@@ -46,7 +48,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, p identity.Prin
 	settings := h.settings()
 
 	sub := Submission{
-		Name: name, Passwords: passwords, CallbackURL: callback,
+		Name: name, Passwords: passwords, CallbackURL: callback, Metadata: metadata,
 		SetReadDeadline: http.NewResponseController(w).SetReadDeadline,
 	}
 	if download != "" {

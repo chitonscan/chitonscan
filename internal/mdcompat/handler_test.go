@@ -186,6 +186,16 @@ func TestUploadTranslation(t *testing.T) {
 				t.Errorf("passwords %q", got)
 			}
 		}},
+		{"the metadata header as it came, to be checked and kept", []string{"metadata", `{"repository":"example/app"}`}, func(t *testing.T, s Submission) {
+			if s.Metadata != `{"repository":"example/app"}` {
+				t.Errorf("metadata %q", s.Metadata)
+			}
+		}},
+		{"no metadata header is no metadata", []string{}, func(t *testing.T, s Submission) {
+			if s.Metadata != "" {
+				t.Errorf("metadata %q", s.Metadata)
+			}
+		}},
 		{"the callback address", []string{"callbackurl", "https://hook.example/x"}, func(t *testing.T, s Submission) {
 			if s.CallbackURL != "https://hook.example/x" || s.DownloadFrom != "" {
 				t.Errorf("%+v", s)
@@ -234,6 +244,16 @@ func TestUploadPasswordsAreInAStableOrder(t *testing.T) {
 		if got := strings.Join(f.subs[0].Passwords, ""); got != "zab" {
 			t.Fatalf("passwords %q", got)
 		}
+	}
+}
+
+// A metadata header given twice is passed on as the list HTTP reads it as, which is not a JSON object, so that it is
+// dropped like any other metadata that breaks a rule: the upload is not refused.
+func TestUploadMetadataGivenTwice(t *testing.T) {
+	f := &fake{}
+	a := serve(f, "POST", "/file", "x", append(key, "metadata", "{}", "metadata", "{}")...)
+	if a.status != 200 || len(f.subs) != 1 || f.subs[0].Metadata != "{}, {}" {
+		t.Errorf("%d %s, %+v", a.status, a.body, f.subs)
 	}
 }
 

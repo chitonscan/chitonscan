@@ -16,11 +16,12 @@ const timeFormat = "2006-01-02T15:04:05.000Z"
 
 // The body of GET /file/{data_id}, with the fields an integration relies on.
 type fileResult struct {
-	DataID         string         `json:"data_id"`
-	FileInfo       fileInfo       `json:"file_info"`
-	ScanResults    scanResults    `json:"scan_results"`
-	ProcessInfo    processInfo    `json:"process_info"`
-	ExtractedFiles *extractedList `json:"extracted_files,omitempty"`
+	DataID         string            `json:"data_id"`
+	FileInfo       fileInfo          `json:"file_info"`
+	ScanResults    scanResults       `json:"scan_results"`
+	ProcessInfo    processInfo       `json:"process_info"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
+	ExtractedFiles *extractedList    `json:"extracted_files,omitempty"`
 }
 
 type fileInfo struct {
@@ -84,6 +85,7 @@ func render(scan *records.Scan, progress queue.Progress, o Options) fileResult {
 		},
 		ScanResults: scanResults{StartTime: scan.ReceivedAt.UTC().Format(timeFormat), TotalAVs: 1},
 		ProcessInfo: processInfo{Profile: deref(scan.GroupID)},
+		Metadata:    scan.Metadata,
 	}
 	if scan.State != "completed" || scan.Outcome == nil || scan.CompletedAt == nil {
 		pct := 0

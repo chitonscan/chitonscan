@@ -5,7 +5,7 @@
   import ScanProgress from '../components/ScanProgress.svelte';
   import StateBadge from '../components/StateBadge.svelte';
   import { watch } from '../lib/events';
-  import { bytes, when, whenExact, words } from '../lib/format';
+  import { belongsTo, bytes, when, whenExact, words } from '../lib/format';
   import { get } from '../lib/http';
   import { every } from '../lib/poll';
   import { session } from '../lib/session.svelte';
@@ -17,6 +17,7 @@
   let next = $state<string | undefined>();
   let group = $state('');
   let outcome = $state('');
+  let search = $state('');
   let error = $state<unknown>(null);
   let loaded = $state(false);
   const groups = $derived(session.me?.groups ?? []);
@@ -25,7 +26,7 @@
 
   async function load(more = false) {
     try {
-      const page = await get<ScanList>('/ui/api/scans', { group, outcome, limit: pageSize, before: more ? next : undefined });
+      const page = await get<ScanList>('/ui/api/scans', { group, outcome, q: search.trim(), limit: pageSize, before: more ? next : undefined });
       items = more ? [...items, ...page.items] : page.items;
       next = page.next;
       error = null;
@@ -40,7 +41,7 @@
   // older rows after them.
   async function reread() {
     try {
-      const page = await get<ScanList>('/ui/api/scans', { group, outcome, limit: Math.min(Math.max(items.length, pageSize), 200) });
+      const page = await get<ScanList>('/ui/api/scans', { group, outcome, q: search.trim(), limit: Math.min(Math.max(items.length, pageSize), 200) });
       const fresh = new Set(page.items.map((s) => s.id));
       const last = page.items.at(-1);
       const older = page.next === undefined || !last ? [] : items.filter((s) => !fresh.has(s.id) && Date.parse(s.receivedAt) < Date.parse(last.receivedAt));
@@ -101,6 +102,10 @@
       {#each ['clean', 'infected', 'pua', 'rejected', 'failed'] as o (o)}<option value={o}>{o}</option>{/each}
     </select>
   </label>
+  <label>
+    Search
+    <input type="search" name="q" maxlength="100" autocomplete="off" bind:value={search} />
+  </label>
   <button>Show</button>
 </form>
 
@@ -116,8 +121,14 @@
       </thead>
       <tbody>
         {#each items as s (s.id)}
+          {@const b = belongsTo(s.metadata)}
           <tr>
-            <td><a href="/scans/{s.id}" class="file">{s.fileName || s.id}</a></td>
+            <td>
+              <a href="/scans/{s.id}" class="file">{s.fileName || s.id}</a>
+              {#if b.names || b.digest}
+                <div class="belongs muted">{b.names}{#if b.names && b.digest}{' '}{/if}<span class="mono">{b.digest}</span></div>
+              {/if}
+            </td>
             <td>
               <StateBadge scan={s} />
               {#if s.reason}<div class="muted">{words(s.reason)}</div>{/if}

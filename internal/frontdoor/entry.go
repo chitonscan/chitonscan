@@ -51,6 +51,8 @@ type Submission struct {
 	Passwords []string
 	// Resume is the address of the callback, for a scan that has none in its Webhook.
 	Resume string
+	// Metadata is what the submission says the file belongs to, already checked by ParseMetadata, or nil.
+	Metadata map[string]string
 
 	// Waiter, if set, is given the scan's end when Submit has subscribed to it: before the scan is queued, if the scan
 	// is no larger than api.sync_max. The caller closes it.
@@ -90,6 +92,9 @@ func (s *Server) admit(ctx context.Context, p identity.Principal, sub Submission
 		return nil, errors.New("frontdoor: a submission with nothing to scan")
 	case !validName(sub.Name):
 		return nil, problem.With(problem.Schema, "name is at most 255 characters, none of them a control character")
+	}
+	if _, err := checkMetadata(sub.Metadata); err != nil {
+		return nil, err
 	}
 	if !validPasswords(sub.Passwords) {
 		return nil, problem.With(problem.Schema, "there are at most 10 archive passwords, each of 1 to 1024 bytes")

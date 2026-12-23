@@ -24,7 +24,8 @@
     "cautionReasons",
     "placement",
     "receivedAt",
-    "completedAt"
+    "completedAt",
+    "metadata"
   ],
   "properties": {
     "scanId": {
@@ -180,6 +181,22 @@
         "null"
       ],
       "format": "date-time"
+    },
+    "metadata": {
+      "description": "What the file belongs to, as the submission gave it; null when it gave none.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "maxProperties": 256,
+      "propertyNames": {
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 8192
+      }
     }
   }
 }
