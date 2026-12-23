@@ -230,6 +230,18 @@ func TestAdminConsole(t *testing.T) {
 	if n := h.count(fmt.Sprintf("SELECT count(*) FROM users WHERE id = '%s' AND default_group_id = '%s'", made.Id, g)); n != 1 {
 		t.Error("a change that did not mention the default group cleared it")
 	}
+	// A flag the provider gave is marked in the list, and refused as provider_owned when it is changed.
+	h.sql(fmt.Sprintf("UPDATE users SET is_admin = true, is_admin_oidc = true WHERE id = '%s'", made.Id))
+	users = nil
+	h.do(&boss, "GET", "/ui/api/admin/users?prefix="+name[:8], nil).into(t, &users)
+	if !slices.ContainsFunc(users, func(u User) bool {
+		return u.Id == made.Id && u.IsAdminFromProvider && !u.IsAccountAdminFromProvider
+	}) {
+		t.Errorf("the provider's flag is not marked: %+v", users)
+	}
+	if a := h.do(&boss, "PATCH", "/ui/api/admin/users/"+made.Id, map[string]any{"isAdmin": false}); a.status != http.StatusConflict {
+		t.Errorf("clearing the provider's flag: %d %s", a.status, a.body)
+	}
 	for name, body := range map[string]map[string]any{"unknown field": {"colour": 1}, "wrong type": {"disabled": "yes"}} {
 		if a := h.do(&boss, "PATCH", "/ui/api/admin/users/"+made.Id, body); a.status != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", name, a.status, a.body)

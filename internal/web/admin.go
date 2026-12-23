@@ -32,7 +32,8 @@ func (s *Server) adminRoutes(handle routeFunc) {
 
 func userOf(u identity.UserRow) User {
 	return User{Id: u.ID, Username: u.Username, DisplayName: u.DisplayName, Email: u.Email, Issuer: u.Issuer,
-		IsAdmin: u.IsAdmin, IsAccountAdmin: u.IsAccountAdmin, Disabled: u.Disabled, DefaultGroupId: u.DefaultGroupID,
+		IsAdmin: u.IsAdmin, IsAccountAdmin: u.IsAccountAdmin, IsAdminFromProvider: u.AdminOIDC,
+		IsAccountAdminFromProvider: u.AccountAdminOIDC, Disabled: u.Disabled, DefaultGroupId: u.DefaultGroupID,
 		MfaEnrolled: u.MFAEnrolled, CreatedAt: u.CreatedAt}
 }
 

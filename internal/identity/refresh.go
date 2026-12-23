@@ -17,8 +17,12 @@ import (
 // RefreshGrants asks the provider about every grant that is due (web, every oidc_refresh). Each grant is taken with
 // FOR UPDATE SKIP LOCKED in a transaction of its own, so pods share the work and each grant is refreshed once per
 // interval however many pods run. A grant the provider cannot answer for now is left as it is, to be tried at the next
-// interval: only an answer from the provider changes anyone's access.
+// interval: only an answer from the provider changes anyone's access. Before that, an administrator flag the provider
+// gave that is no longer configured is taken back, even with OIDC off.
 func (s *Service) RefreshGrants(ctx context.Context) error {
+	if err := s.takeUnconfigured(ctx); err != nil {
+		return err
+	}
 	if !s.oidcOn() {
 		return nil
 	}
@@ -121,6 +125,9 @@ func (s *Service) refreshGrant(ctx context.Context, tx pgx.Tx, userID, subject s
 	if narrowed, err = s.applyGroups(ctx, tx, userID, p.Groups, p.HasGroups); err != nil {
 		return false, err
 	}
+	if err := s.applyAdminFlags(ctx, tx, userID, p.Groups, p.HasGroups); err != nil {
+		return false, err
+	}
 	if tok.RefreshToken != "" && tok.RefreshToken != string(refresh) {
 		if enc, err = s.crypt.Encrypt([]byte(tok.RefreshToken)); err != nil {
 			return false, fmt.Errorf("identity: encrypting the refresh token: %w", err)
@@ -146,8 +153,8 @@ func (s *Service) needsGrant(ctx context.Context, tx pgx.Tx, userID string, now 
 }
 
 // revokeGrant is the provider's answer that the grant is no longer valid: the user's sessions end, and the grant and
-// the memberships the provider gave are deleted. Their personal tokens are refused from now on, since an OIDC user's
-// token needs a grant. The user is not disabled, since the provider may reinstate them.
+// the memberships and administrator flags the provider gave are deleted. Their personal tokens are refused from now
+// on, since an OIDC user's token needs a grant. The user is not disabled, since the provider may reinstate them.
 func (s *Service) revokeGrant(ctx context.Context, tx pgx.Tx, userID string) error {
 	target := "user:" + userID
 	tag, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`,
@@ -178,6 +185,11 @@ func (s *Service) revokeGrant(ctx context.Context, tx pgx.Tx, userID string) err
 		if err := audit.Write(ctx, tx, audit.Entry{ActorName: "oidc", Action: audit.MembershipRemove, Target: target,
 			Detail: map[string]any{"group": g.Group, "permission": g.Permission}}); err != nil {
 			return unavailable(err)
+		}
+	}
+	for _, f := range s.adminFlags() {
+		if err := takeFlag(ctx, tx, userID, f, "invalid_grant"); err != nil {
+			return err
 		}
 	}
 	return nil

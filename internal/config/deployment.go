@@ -71,6 +71,10 @@ type Deployment struct {
 		ClientID         string `json:"client_id"`
 		ClientSecretFile string `json:"client_secret_file"`
 		GroupsClaim      string `json:"groups_claim"`
+		// Values of the groups claim that make a user an administrator (is_admin) or an account administrator
+		// (is_account_admin). Both empty: no claim can.
+		AdminGroups        []string `json:"admin_groups"`
+		AccountAdminGroups []string `json:"account_admin_groups"`
 	} `json:"oidc"`
 	Admin struct {
 		PasswordFile string `json:"password_file"`
@@ -190,6 +194,17 @@ func parseDeployment(b []byte, role Role) (*Deployment, error) {
 		"ingress.uploads_max": d.Ingress.UploadsMax} {
 		if n < 1 {
 			errs = append(errs, fmt.Errorf("%s must be at least 1", key))
+		}
+	}
+	for _, g := range []struct {
+		key    string
+		values []string
+	}{{"oidc.admin_groups", d.OIDC.AdminGroups}, {"oidc.account_admin_groups", d.OIDC.AccountAdminGroups}} {
+		if len(g.values) > 0 && d.OIDC.GroupsClaim == "" {
+			errs = append(errs, fmt.Errorf("%s needs oidc.groups_claim", g.key))
+		}
+		if slices.ContainsFunc(g.values, func(v string) bool { return strings.TrimSpace(v) == "" }) {
+			errs = append(errs, fmt.Errorf("%s holds an empty value", g.key))
 		}
 	}
 	for _, p := range d.Net.EgressPorts {

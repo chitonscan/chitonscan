@@ -830,7 +830,7 @@ components:
     User:
       type: object
       additionalProperties: false
-      required: [id, username, displayName, isAdmin, isAccountAdmin, disabled, mfaEnrolled, createdAt]
+      required: [id, username, displayName, isAdmin, isAccountAdmin, isAdminFromProvider, isAccountAdminFromProvider, disabled, mfaEnrolled, createdAt]
       properties:
         id: {type: string}
         username: {type: string}
@@ -839,6 +839,8 @@ components:
         issuer: {type: string, nullable: true}
         isAdmin: {type: boolean}
         isAccountAdmin: {type: boolean}
+        isAdminFromProvider: {type: boolean, description: The OIDC provider gave isAdmin; it cannot be changed here}
+        isAccountAdminFromProvider: {type: boolean, description: The OIDC provider gave isAccountAdmin; it cannot be changed here}
         disabled: {type: boolean}
         defaultGroupId: {type: string, nullable: true}
         mfaEnrolled: {type: boolean}

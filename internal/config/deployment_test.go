@@ -28,7 +28,7 @@ net:
   allow_http: true
   allow_ip_literals: true
   ca: /s/net-ca
-oidc: {issuer: "https://idp.example", client_id: chitonscan, client_secret_file: /s/oidc, groups_claim: groups}
+oidc: {issuer: "https://idp.example", client_id: chitonscan, client_secret_file: /s/oidc, groups_claim: groups, admin_groups: [ops, sec], account_admin_groups: [iam]}
 admin: {password_file: /s/admin}
 archive: {rar_command: /opt/unrar}
 worker: {slots: 4, walk_checks: 8}
@@ -53,36 +53,38 @@ func TestDeploymentDecoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	checks := map[string][2]any{
-		"database.url_file":       {d.Database.URLFile, "/s/db"},
-		"encryption.key_file":     {d.Encryption.KeyFile, "/s/key"},
-		"valkey.address":          {d.Valkey.Address, "valkey:6379"},
-		"valkey.tls":              {*d.Valkey.TLS, false},
-		"valkey.ca":               {d.Valkey.CA, "/s/valkey-ca"},
-		"valkey.password_file":    {d.Valkey.PasswordFile, "/s/valkey"},
-		"s3.credentials_file":     {d.S3.CredentialsFile, "/s/s3"},
-		"tls.cert_file":           {d.TLS.CertFile, "/s/tls.crt"},
-		"tls.key_file":            {d.TLS.KeyFile, "/s/tls.key"},
-		"web.public_url":          {d.Web.PublicURL, "https://scan.example"},
-		"net.allowed_hosts":       {d.Net.AllowedHosts, []string{"*.example"}},
-		"net.egress_ports":        {d.Net.EgressPorts, []int{443}},
-		"net.allow_http":          {d.Net.AllowHTTP, true},
-		"net.allow_ip_literals":   {d.Net.AllowIPLiterals, true},
-		"net.ca":                  {d.Net.CA, "/s/net-ca"},
-		"oidc.issuer":             {d.OIDC.Issuer, "https://idp.example"},
-		"oidc.client_id":          {d.OIDC.ClientID, "chitonscan"},
-		"oidc.client_secret_file": {d.OIDC.ClientSecretFile, "/s/oidc"},
-		"oidc.groups_claim":       {d.OIDC.GroupsClaim, "groups"},
-		"admin.password_file":     {d.Admin.PasswordFile, "/s/admin"},
-		"archive.rar_command":     {d.Archive.RARCommand, "/opt/unrar"},
-		"worker.slots":            {d.Worker.Slots, 4},
-		"worker.walk_checks":      {d.Worker.WalkChecks, 8},
-		"ingress.uploads_max":     {d.Ingress.UploadsMax, 8},
-		"log.level":               {d.Log.Level, "debug"},
-		"s3.url":                  {d.S3Target, S3URL{TLS: true, Host: "s3.example", Port: 9000, Bucket: "work", Prefix: "scans", Region: "eu-west-2", Addressing: "virtual", CA: "/s/s3-ca"}},
-		"net.cluster_ranges":      {d.ClusterNets, prefixes("10.42.0.0/16", "10.43.0.0/16")},
-		"net.deny":                {d.DenyNets, prefixes("192.168.0.0/16", "203.0.113.7/32")},
-		"net.allow (ranges)":      {d.AllowNets, prefixes("192.168.99.0/24")},
-		"net.allow (names)":       {d.AllowHosts, []string{"repo.internal"}},
+		"database.url_file":         {d.Database.URLFile, "/s/db"},
+		"encryption.key_file":       {d.Encryption.KeyFile, "/s/key"},
+		"valkey.address":            {d.Valkey.Address, "valkey:6379"},
+		"valkey.tls":                {*d.Valkey.TLS, false},
+		"valkey.ca":                 {d.Valkey.CA, "/s/valkey-ca"},
+		"valkey.password_file":      {d.Valkey.PasswordFile, "/s/valkey"},
+		"s3.credentials_file":       {d.S3.CredentialsFile, "/s/s3"},
+		"tls.cert_file":             {d.TLS.CertFile, "/s/tls.crt"},
+		"tls.key_file":              {d.TLS.KeyFile, "/s/tls.key"},
+		"web.public_url":            {d.Web.PublicURL, "https://scan.example"},
+		"net.allowed_hosts":         {d.Net.AllowedHosts, []string{"*.example"}},
+		"net.egress_ports":          {d.Net.EgressPorts, []int{443}},
+		"net.allow_http":            {d.Net.AllowHTTP, true},
+		"net.allow_ip_literals":     {d.Net.AllowIPLiterals, true},
+		"net.ca":                    {d.Net.CA, "/s/net-ca"},
+		"oidc.issuer":               {d.OIDC.Issuer, "https://idp.example"},
+		"oidc.client_id":            {d.OIDC.ClientID, "chitonscan"},
+		"oidc.client_secret_file":   {d.OIDC.ClientSecretFile, "/s/oidc"},
+		"oidc.groups_claim":         {d.OIDC.GroupsClaim, "groups"},
+		"oidc.admin_groups":         {d.OIDC.AdminGroups, []string{"ops", "sec"}},
+		"oidc.account_admin_groups": {d.OIDC.AccountAdminGroups, []string{"iam"}},
+		"admin.password_file":       {d.Admin.PasswordFile, "/s/admin"},
+		"archive.rar_command":       {d.Archive.RARCommand, "/opt/unrar"},
+		"worker.slots":              {d.Worker.Slots, 4},
+		"worker.walk_checks":        {d.Worker.WalkChecks, 8},
+		"ingress.uploads_max":       {d.Ingress.UploadsMax, 8},
+		"log.level":                 {d.Log.Level, "debug"},
+		"s3.url":                    {d.S3Target, S3URL{TLS: true, Host: "s3.example", Port: 9000, Bucket: "work", Prefix: "scans", Region: "eu-west-2", Addressing: "virtual", CA: "/s/s3-ca"}},
+		"net.cluster_ranges":        {d.ClusterNets, prefixes("10.42.0.0/16", "10.43.0.0/16")},
+		"net.deny":                  {d.DenyNets, prefixes("192.168.0.0/16", "203.0.113.7/32")},
+		"net.allow (ranges)":        {d.AllowNets, prefixes("192.168.99.0/24")},
+		"net.allow (names)":         {d.AllowHosts, []string{"repo.internal"}},
 	}
 	for key, c := range checks {
 		if !reflect.DeepEqual(c[0], c[1]) {
@@ -363,6 +365,25 @@ func TestMigrateRole(t *testing.T) {
 	for _, k := range []string{"url_file", "key_file"} {
 		if err := load(strings.Replace(ok, file(k), file(k)+".missing", 1)); err == nil || !strings.Contains(err.Error(), "files_readable") {
 			t.Errorf("missing %s: error %v", k, err)
+		}
+	}
+}
+
+// The administrator groups are off unless set, and refused where they could do nothing or match a claim by accident.
+func TestDeploymentAdminGroups(t *testing.T) {
+	d, err := parseDeployment([]byte(minimal+"admin: {password_file: x}\n"), RoleWeb)
+	if err != nil || len(d.OIDC.AdminGroups) != 0 || len(d.OIDC.AccountAdminGroups) != 0 {
+		t.Errorf("by default: %v, want both empty", err)
+	}
+	for oidc, want := range map[string]string{
+		`{admin_groups: [ops]}`:                               "oidc.admin_groups needs oidc.groups_claim",
+		`{account_admin_groups: [iam]}`:                       "oidc.account_admin_groups needs oidc.groups_claim",
+		`{groups_claim: groups, admin_groups: [ops, ""]}`:     "oidc.admin_groups holds an empty value",
+		`{groups_claim: groups, account_admin_groups: [" "]}`: "oidc.account_admin_groups holds an empty value",
+	} {
+		_, err := parseDeployment([]byte(minimal+"oidc: "+oidc+"\n"), RoleWorker)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", oidc, err, want)
 		}
 	}
 }

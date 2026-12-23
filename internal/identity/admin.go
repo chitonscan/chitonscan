@@ -23,7 +23,7 @@ var (
 	ErrBadLevel         = errors.New("identity: the permission is not one the creator may give")
 	ErrLocalAccountsOff = errors.New("identity: local accounts are off")
 	ErrNotLocal         = errors.New("identity: an OIDC user has no local password or second factor")
-	ErrProviderOwned    = errors.New("identity: the provider gave this membership")
+	ErrProviderOwned    = errors.New("identity: the provider gave this membership or flag")
 	// ErrMapped is a group that the OIDC group map names. The error is a *MappedError, which has the claim values.
 	ErrMapped = errors.New("identity: the group is in the OIDC group map")
 )
