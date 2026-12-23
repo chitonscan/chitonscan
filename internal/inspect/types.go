@@ -33,6 +33,7 @@ var modelTypes = func() map[string]string {
 // magicTypes maps the magic library's MIME types to canonical types. A type that is not here, and whose parents are not
 // either, counts as no answer. Everything built on text/plain is text.
 var magicTypes = map[string]string{
+	ldSoCacheMIME:     "ldsocache",
 	"application/zip": "zip",
 	"application/vnd.openxmlformats-officedocument.wordprocessingml.document":   "docx",
 	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         "xlsx",

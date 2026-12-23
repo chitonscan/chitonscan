@@ -61,6 +61,22 @@ func TestDetectMagic(t *testing.T) {
 	}
 }
 
+func TestDetectLdSoCache(t *testing.T) {
+	for _, c := range []struct {
+		name, head, want string
+	}{
+		{"a cache", "glibc-ld.so.cache1.1\x01\x00\x00\x00", "ldsocache"},
+		{"the auxiliary cache", "glibc-ld.so.auxcache-2.0\x00", ""},
+		{"another version", "glibc-ld.so.cache2.0\x00", ""},
+		{"a cut header", "glibc-ld.so.cache1.\x00", ""},
+		{"the header further on", "\x00glibc-ld.so.cache1.1", ""},
+	} {
+		if got := magicType(detectMagic([]byte(c.head), []byte(c.head))); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestMagicProcessAnswersEachSample(t *testing.T) {
 	var in, out bytes.Buffer
 	for _, head := range []string{"%PDF-1.7\n", "text\n"} {
