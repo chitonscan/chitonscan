@@ -416,17 +416,20 @@ type RecoveryCodes struct {
 
 // Scan defines model for Scan.
 type Scan struct {
-	Caution     bool          `json:"caution"`
-	CompletedAt *time.Time    `json:"completedAt"`
-	FileName    *string       `json:"fileName"`
-	GroupId     *string       `json:"groupId"`
-	Id          string        `json:"id"`
-	Outcome     *string       `json:"outcome"`
-	Part        *PartProgress `json:"part,omitempty"`
-	Placement   string        `json:"placement"`
-	Reason      *string       `json:"reason"`
-	ReceivedAt  time.Time     `json:"receivedAt"`
-	Size        *int64        `json:"size"`
+	Caution     bool       `json:"caution"`
+	CompletedAt *time.Time `json:"completedAt"`
+	FileName    *string    `json:"fileName"`
+	GroupId     *string    `json:"groupId"`
+	Id          string     `json:"id"`
+
+	// Metadata What the file belongs to, as the submission gave it. In the list it holds only repository, component, version and digest, whichever of them the scan has; in the detail it holds everything.
+	Metadata   *map[string]string `json:"metadata"`
+	Outcome    *string            `json:"outcome"`
+	Part       *PartProgress      `json:"part,omitempty"`
+	Placement  string             `json:"placement"`
+	Reason     *string            `json:"reason"`
+	ReceivedAt time.Time          `json:"receivedAt"`
+	Size       *int64             `json:"size"`
 
 	// Stage The stage of a scan that is not completed; absent when it has no job record
 	Stage *string `json:"stage,omitempty"`
@@ -465,6 +468,7 @@ type ScanDetail struct {
 
 // ScanList defines model for ScanList.
 type ScanList struct {
+	// Items The scans; the metadata of each holds only repository, component, version and digest
 	Items []Scan `json:"items"`
 
 	// Next The cursor for the next page; absent on the last
@@ -671,6 +675,9 @@ type AdminListUsersParams struct {
 type ListScansParams struct {
 	Group   *string `form:"group,omitempty" json:"group,omitempty"`
 	Outcome *string `form:"outcome,omitempty" json:"outcome,omitempty"`
+
+	// Q Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
 
 	// Before The cursor of the last row of the previous page
 	Before *string `form:"before,omitempty" json:"before,omitempty"`

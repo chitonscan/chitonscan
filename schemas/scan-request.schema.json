@@ -33,6 +33,22 @@
         "null"
       ],
       "maxLength": 1024
+    },
+    "metadata": {
+      "description": "What the file belongs to: one JSON object of strings, at most 256 keys (1 to 256 printable characters), each value at most 8,192 characters with no control or format character, at most 64 KiB of JSON.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "maxProperties": 256,
+      "propertyNames": {
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 8192
+      }
     }
   }
 }

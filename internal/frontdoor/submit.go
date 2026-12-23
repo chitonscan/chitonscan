@@ -47,6 +47,7 @@ type upload struct {
 	// storage is the clean target of an interactive upload; target is the upload's name.
 	storage, target string
 	reference       bool // a scan of an artefact in a storage location: JSON
+	metadata        map[string]string
 }
 
 // parse reads the query parameters and the content type, and refuses what a token may not ask for in a query.
@@ -65,8 +66,21 @@ func parse(r *http.Request, p identity.Principal) (upload, error) {
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && mediaType == "application/json" {
+		// A reference gives its metadata in its body.
+		if len(r.Header.Values("metadata")) > 0 {
+			return u, problem.With(problem.Schema, "a scan by reference gives metadata in its body, not in a header")
+		}
 		u.reference = true
 		return u, nil
+	}
+	switch values := r.Header.Values("metadata"); len(values) {
+	case 0:
+	case 1:
+		if u.metadata, err = ParseMetadata(values[0]); err != nil {
+			return u, err
+		}
+	default:
+		return u, problem.With(problem.Schema, "metadata is given once")
 	}
 	// A session's upload is delivered to a storage location, which admit requires; a token's is not.
 	switch session, loc := p.Kind == identity.KindSession, q.Get("storage"); {
@@ -103,7 +117,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, p identity.Princ
 	}
 	sub := Submission{
 		Name: u.name, Group: r.URL.Query().Get("group"), Storage: u.storage, Target: u.target,
-		Boundary: u.boundary, Body: r.Body, Length: r.ContentLength,
+		Boundary: u.boundary, Body: r.Body, Length: r.ContentLength, Metadata: u.metadata,
 		SetReadDeadline: http.NewResponseController(w).SetReadDeadline,
 	}
 	var waiter queue.Waiter
@@ -211,6 +225,7 @@ func (s *Server) reserve(ctx context.Context, p identity.Principal, owner identi
 		ID: id.String(), GroupID: nonEmpty(owner.Group), Via: via, State: "received", UserID: nonEmpty(owner.ID),
 		TokenID: nonEmpty(p.TokenID), Submitter: p.Name, FileName: nonEmpty(sub.Name), Placement: placementNone,
 		Storage: nonEmpty(sub.Storage), Target: nonEmpty(sub.Target), ByReference: sub.Reference, ReceivedAt: now.UTC(),
+		Metadata: sub.Metadata,
 	}
 	if sub.Webhook != nil {
 		row.CallerJobID = nonEmpty(sub.Webhook.JobID)

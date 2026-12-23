@@ -1,6 +1,7 @@
 package frontdoor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,18 +19,19 @@ import (
 )
 
 // maxReferenceBody is the longest body of a reference, in bytes.
-const maxReferenceBody = 64 << 10
+const maxReferenceBody = 128 << 10
 
 // referenceRequest is the body of a reference (schemas/scan-request.schema.json). A field that is absent and one that
 // is null are the same.
 type referenceRequest struct {
-	Group           *string `json:"group"`
-	Storage         *string `json:"storage"`
-	Path            *string `json:"path"`
-	ArchivePassword *string `json:"archivePassword"`
+	Group           *string         `json:"group"`
+	Storage         *string         `json:"storage"`
+	Path            *string         `json:"path"`
+	ArchivePassword *string         `json:"archivePassword"`
+	Metadata        json.RawMessage `json:"metadata"`
 }
 
-var referenceFields = []string{"group", "storage", "path", "archivePassword"}
+var referenceFields = []string{"group", "storage", "path", "archivePassword", "metadata"}
 
 // checkStorage is the admission check for a location: it exists, is offered to the caller, allows what is asked, and
 // the path is allowed.
@@ -91,9 +93,15 @@ func (s *Server) reference(w http.ResponseWriter, r *http.Request, p identity.Pr
 	case req.ArchivePassword != nil && len(*req.ArchivePassword) > maxPassword:
 		return problem.With(problem.Schema, "archivePassword is at most 1024 bytes")
 	}
+	var metadata map[string]string
+	if len(req.Metadata) > 0 && !bytes.Equal(req.Metadata, []byte("null")) {
+		if metadata, err = metadataOf(req.Metadata); err != nil {
+			return err
+		}
+	}
 	row, err := s.admit(r.Context(), p, Submission{
 		Group: deref(req.Group), Reference: true, Storage: *req.Storage, Target: *req.Path,
-		Passwords: passwordList(req.ArchivePassword),
+		Passwords: passwordList(req.ArchivePassword), Metadata: metadata,
 	})
 	return s.accepted202(w, r, row, err)
 }

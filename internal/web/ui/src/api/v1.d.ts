@@ -107,6 +107,10 @@ export interface components {
             password: string;
         };
         ScanResult: {
+            /** @description What the file belongs to, as the submission gave it; null when it gave none. */
+            metadata: {
+                [key: string]: string;
+            } | null;
             /** Format: uuid */
             scanId: string;
             jobId: string | null;
@@ -155,6 +159,10 @@ export interface components {
             storage: string;
             path: string;
             archivePassword?: string | null;
+            /** @description What the file belongs to; see the metadata header. */
+            metadata?: {
+                [key: string]: string;
+            } | null;
         };
         Finding: {
             signature: string;
@@ -310,7 +318,10 @@ export interface operations {
                 /** @description The storage location a session's upload is delivered to, one that is offered to the user and accepts deliveries. A token's upload that names one is refused. */
                 storage?: string;
             };
-            header?: never;
+            header?: {
+                /** @description What the file belongs to, for an upload or a stream (a scan by reference gives it in its body). One JSON object of strings, at most 256 keys (1 to 256 printable characters), each value at most 8,192 characters with no control or format character, at most 64 KiB of JSON. A gateway's header limit, often about 8 KiB, may refuse a larger one first. A value that starts with a brace is the JSON as it is; any other is URL-decoded first. */
+                metadata?: string;
+            };
             path?: never;
             cookie?: never;
         };

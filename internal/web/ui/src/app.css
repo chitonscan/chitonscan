@@ -302,3 +302,7 @@ details.raw pre { margin: 8px 0 0; padding: 16px; overflow-x: auto; border: 1px 
 @media (prefers-reduced-motion: no-preference) {
   button, a, .drop { transition: border-color 0.12s, background-color 0.12s, color 0.12s; }
 }
+
+/* What a scan belongs to */
+.belongs { font-size: 13px; word-break: break-word; }
+ul.belongs-to { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }

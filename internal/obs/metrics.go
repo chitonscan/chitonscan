@@ -57,6 +57,11 @@ var (
 		"via",
 		"code",
 	)
+	MetadataDropped = counter(
+		"metadata_dropped_total",
+		"Metadata of a MetaDefender-dialect upload dropped because it broke a rule, by reason.",
+		"reason",
+	)
 	ScanOutcomes = counter("scan_outcomes_total", "Scan outcomes, by outcome and reason.", "outcome", "reason")
 	ScanDuration = histogram(
 		"scan_duration_seconds",

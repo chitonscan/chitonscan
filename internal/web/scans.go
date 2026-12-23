@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -50,10 +51,18 @@ func (s *Server) progress(ctx context.Context, rows []records.Scan) (map[string]
 	return out, nil
 }
 
+// metadataOf is a scan's metadata as the API gives it: null when it has none.
+func metadataOf(m map[string]string) *map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	return &m
+}
+
 func scanOf(r records.Scan, prog map[string]queue.Progress) Scan {
 	out := Scan{Id: r.ID, State: ScanState(r.State), Outcome: r.Outcome, Reason: r.Reason, Via: r.Via,
 		Submitter: r.Submitter, GroupId: r.GroupID, FileName: r.FileName, Size: r.Size, Placement: r.Placement,
-		Caution: r.Caution, ReceivedAt: r.ReceivedAt, CompletedAt: r.CompletedAt}
+		Caution: r.Caution, ReceivedAt: r.ReceivedAt, CompletedAt: r.CompletedAt, Metadata: metadataOf(r.Metadata)}
 	if p, ok := prog[r.ID]; ok && r.State != stateCompleted {
 		if p.Phase == queue.PhaseAwaitingPassword {
 			out.State = stateAwaitingPassword
@@ -105,7 +114,13 @@ func (s *Server) listScans(w http.ResponseWriter, r *http.Request, p identity.Pr
 		return err
 	}
 	q := records.ListQuery{UserID: p.UserID, Group: r.URL.Query().Get("group"), Outcome: r.URL.Query().Get("outcome"),
-		Limit: limit + 1}
+		Search: r.URL.Query().Get("q"), Limit: limit + 1}
+	if utf8.RuneCountInString(q.Search) > 100 {
+		return problem.With(problem.Schema, "q is at most 100 characters")
+	}
+	if strings.ContainsRune(q.Search, 0) { // Postgres refuses text with a NUL, which would read as a database outage
+		return problem.With(problem.Schema, "q has no NUL character")
+	}
 	if b := r.URL.Query().Get("before"); b != "" {
 		if q.Before, err = decodeCursor(b); err != nil {
 			return err

@@ -875,6 +875,10 @@ export interface components {
             receivedAt: string;
             /** Format: date-time */
             completedAt?: string | null;
+            /** @description What the file belongs to, as the submission gave it. In the list it holds only repository, component, version and digest, whichever of them the scan has; in the detail it holds everything. */
+            metadata?: {
+                [key: string]: string;
+            } | null;
             /** @description The stage of a scan that is not completed; absent when it has no job record */
             stage?: string;
             part?: components["schemas"]["PartProgress"];
@@ -886,6 +890,7 @@ export interface components {
             total: number;
         };
         ScanList: {
+            /** @description The scans; the metadata of each holds only repository, component, version and digest */
             items: components["schemas"]["Scan"][];
             /** @description The cursor for the next page; absent on the last */
             next?: string;
@@ -1498,6 +1503,8 @@ export interface operations {
             query?: {
                 group?: string;
                 outcome?: string;
+                /** @description Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case */
+                q?: string;
                 /** @description The cursor of the last row of the previous page */
                 before?: string;
                 limit?: number;

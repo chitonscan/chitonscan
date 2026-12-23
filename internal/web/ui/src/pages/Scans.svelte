@@ -5,7 +5,7 @@
   import ScanProgress from '../components/ScanProgress.svelte';
   import StateBadge from '../components/StateBadge.svelte';
   import { watch } from '../lib/events';
-  import { bytes, when, whenExact, words } from '../lib/format';
+  import { belongsTo, bytes, when, whenExact, words } from '../lib/format';
   import { get } from '../lib/http';
   import { every } from '../lib/poll';
   import { session } from '../lib/session.svelte';
@@ -17,30 +17,53 @@
   let next = $state<string | undefined>();
   let group = $state('');
   let outcome = $state('');
+  let search = $state('');
+  // What the rows shown were asked for: the form's fields as they were when Show was pressed. Reading the rows again, and
+  // older ones, asks for these, so that text typed since is not mixed in.
+  let shown = { group: '', outcome: '', q: '' };
   let error = $state<unknown>(null);
   let loaded = $state(false);
   const groups = $derived(session.me?.groups ?? []);
   const groupName = (id: string | null | undefined) => groups.find((g) => g.groupId === id)?.group ?? '';
   const unfinished = $derived(items.some((s) => s.state !== 'completed'));
 
+  // Counts the times Show was pressed. An answer to a request sent before the last press is of rows that are not the ones
+  // asked for now, and is dropped.
+  let epoch = 0;
+  let loadingMore = $state(false);
+
   async function load(more = false) {
+    if (more && loadingMore) return;
+    if (!more) {
+      epoch++;
+      loadingMore = false;
+      shown = { group, outcome, q: search.trim() };
+    }
+    const mine = epoch;
+    loadingMore = more;
     try {
-      const page = await get<ScanList>('/ui/api/scans', { group, outcome, limit: pageSize, before: more ? next : undefined });
+      const page = await get<ScanList>('/ui/api/scans', { ...shown, limit: pageSize, before: more ? next : undefined });
+      if (mine !== epoch) return;
       items = more ? [...items, ...page.items] : page.items;
       next = page.next;
       error = null;
     } catch (e) {
-      error = e;
+      if (mine === epoch) error = e;
     } finally {
-      loaded = true;
+      if (mine === epoch) {
+        loaded = true;
+        loadingMore = false;
+      }
     }
   }
 
   // Read again what is shown, as one request for the rows already loaded (up to the most a request gives), and keep the
   // older rows after them.
   async function reread() {
+    const mine = epoch;
     try {
-      const page = await get<ScanList>('/ui/api/scans', { group, outcome, limit: Math.min(Math.max(items.length, pageSize), 200) });
+      const page = await get<ScanList>('/ui/api/scans', { ...shown, limit: Math.min(Math.max(items.length, pageSize), 200) });
+      if (mine !== epoch) return;
       const fresh = new Set(page.items.map((s) => s.id));
       const last = page.items.at(-1);
       const older = page.next === undefined || !last ? [] : items.filter((s) => !fresh.has(s.id) && Date.parse(s.receivedAt) < Date.parse(last.receivedAt));
@@ -48,7 +71,7 @@
       if (older.length === 0) next = page.next;
       error = null;
     } catch (e) {
-      error = e;
+      if (mine === epoch) error = e;
     }
   }
 
@@ -101,6 +124,10 @@
       {#each ['clean', 'infected', 'pua', 'rejected', 'failed'] as o (o)}<option value={o}>{o}</option>{/each}
     </select>
   </label>
+  <label>
+    Search
+    <input type="search" name="q" maxlength="100" autocomplete="off" bind:value={search} />
+  </label>
   <button>Show</button>
 </form>
 
@@ -116,8 +143,14 @@
       </thead>
       <tbody>
         {#each items as s (s.id)}
+          {@const b = belongsTo(s.metadata)}
           <tr>
-            <td><a href="/scans/{s.id}" class="file">{s.fileName || s.id}</a></td>
+            <td>
+              <a href="/scans/{s.id}" class="file">{s.fileName || s.id}</a>
+              {#if b.names || b.digest}
+                <div class="belongs muted">{b.names}{#if b.names && b.digest}{' '}{/if}<span class="mono">{b.digest}</span></div>
+              {/if}
+            </td>
             <td>
               <StateBadge scan={s} />
               {#if s.reason}<div class="muted">{words(s.reason)}</div>{/if}
@@ -133,6 +166,6 @@
     </table>
   </div>
   {#if next}
-    <p class="more"><button onclick={() => load(true)}>Older scans</button></p>
+    <p class="more"><button onclick={() => load(true)} disabled={loadingMore}>Older scans</button></p>
   {/if}
 {/if}
