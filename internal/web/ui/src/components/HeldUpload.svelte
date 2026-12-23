@@ -44,7 +44,7 @@
 <section class="panel clean-panel stack" aria-labelledby="held-title">
   <h2 id="held-title">This upload is held for you</h2>
   <p>
-    It was not delivered{#if reason} ({words(reason)}){/if}. It is kept until you move or discard it, or until the storage
+    It was not delivered{#if reason}{' '}({words(reason)}){/if}. It is kept until you move or discard it, or until the storage
     removes it.
   </p>
   <form class="stack" onsubmit={move}>

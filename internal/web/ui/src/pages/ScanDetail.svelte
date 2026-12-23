@@ -136,7 +136,7 @@
         {#if d.signatureVersion}<dt>Signatures</dt><dd>{d.signatureVersion}</dd>{/if}
         <dt>Placement</dt>
         <dd>
-          {words(scan.placement)}{#if d.placedTo}: {d.placedTo}{/if}{#if d.placementReason} ({words(d.placementReason)}){/if}
+          {words(scan.placement)}{#if d.placedTo}: {d.placedTo}{/if}{#if d.placementReason}{' '}({words(d.placementReason)}){/if}
           {#if d.heldUntil}<div class="muted">Held until {when(d.heldUntil)}</div>{/if}
         </dd>
       </dl>
