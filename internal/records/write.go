@@ -160,13 +160,25 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) (received
 
 // ClaimHeld takes a held upload for a move or a discard: its placement goes from held to pending, atomically, and
 // placement_at is now. It says whether it did; false is a row that is not held, or another claim has it.
-func (s *Store) ClaimHeld(ctx context.Context, id string) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE scans SET placement = 'pending', placement_at = now()
-		WHERE id = $1 AND placement = 'held'`, id)
+// record, when not nil, runs in the same transaction, only for a row that was claimed; an error from it leaves the
+// upload held.
+func (s *Store) ClaimHeld(ctx context.Context, id string, record func(pgx.Tx) error) (claimed bool, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE scans SET placement = 'pending', placement_at = now()
+			WHERE id = $1 AND placement = 'held'`, id)
+		if err != nil {
+			return err
+		}
+		claimed = tag.RowsAffected() == 1
+		if claimed && record != nil {
+			return record(tx)
+		}
+		return nil
+	})
 	if err != nil {
 		return false, fmt.Errorf("records: claim %s: %w", id, err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return claimed, nil
 }
 
 // ExpirePlacement ends a held upload that the bucket no longer has: placement goes from the state given, held for the

@@ -25,9 +25,12 @@ import (
 // Identity is identity.Service, as far as web calls it.
 type Identity interface {
 	Authenticate(r *http.Request) (identity.Principal, error)
-	SessionValid(r *http.Request) error
+	SessionValid(r *http.Request) (identity.Principal, error)
 	CanView(ctx context.Context, p identity.Principal, scan identity.ScanRef) error
 	IsSubmitter(p identity.Principal, scan identity.ScanRef) bool
+	CanAct(p identity.Principal, scan identity.ScanRef) bool
+	ScanGroups(ctx context.Context, p identity.Principal) ([]identity.ScanGroup, error)
+	OfferingOf(ctx context.Context, userID string) (username string, groupIDs []string, err error)
 
 	SignInOptions(ctx context.Context) (oidc, local bool, err error)
 	SignInLocal(ctx context.Context, username, password, source string) (identity.Session, error)
@@ -92,7 +95,7 @@ type Records interface {
 	Get(ctx context.Context, id string) (*records.Scan, error)
 	List(ctx context.Context, q records.ListQuery) ([]records.Scan, error)
 	Events(ctx context.Context, id string) ([]records.Event, error)
-	ClaimHeld(ctx context.Context, id string) (bool, error)
+	ClaimHeld(ctx context.Context, id string, record func(pgx.Tx) error) (bool, error)
 	Unclaim(ctx context.Context, id string) error
 }
 

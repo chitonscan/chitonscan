@@ -10,6 +10,7 @@
   import { bytes, clock, when, whenExact, words } from '../lib/format';
   import { get, post, ProblemError } from '../lib/http';
   import { every } from '../lib/poll';
+  import { session } from '../lib/session.svelte';
 
   let { id }: { id: string } = $props();
 
@@ -110,12 +111,13 @@
   </div>
 
   {#if d.canAct && d.destinations}
-    <HeldUpload scanId={scan.id} destinations={d.destinations} reason={d.placementReason} sent={placed} />
+    <HeldUpload scanId={scan.id} destinations={d.destinations} reason={d.placementReason} sent={placed}
+      administrator={session.me?.isAdmin} />
   {:else if scan.placement === 'pending'}
     <p class="notice" role="status">Placing this upload.</p>
   {/if}
 
-  {#if scan.state === 'awaiting_password' && d.canCancel}
+  {#if d.canSupplyPassword}
     <PasswordPrompt scanId={scan.id} sent={load} />
   {:else if scan.state === 'awaiting_password'}
     <p class="notice">This scan waits for its archive password, which only the person who submitted it can give.</p>

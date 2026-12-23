@@ -442,13 +442,16 @@ type ScanState string
 
 // ScanDetail defines model for ScanDetail.
 type ScanDetail struct {
-	// CanAct The caller submitted this held upload, so can move or discard it
-	CanAct         *bool     `json:"canAct,omitempty"`
-	CanCancel      *bool     `json:"canCancel,omitempty"`
-	CautionReasons *[]string `json:"cautionReasons,omitempty"`
-	Coverage       *string   `json:"coverage"`
+	// CanAct The caller submitted this held upload, or is an administrator, so can move or discard it
+	CanAct    *bool `json:"canAct,omitempty"`
+	CanCancel *bool `json:"canCancel,omitempty"`
 
-	// Destinations For a held upload the caller can act on: where each offered location would put it
+	// CanSupplyPassword The caller submitted this scan, which waits for its archive password
+	CanSupplyPassword *bool     `json:"canSupplyPassword,omitempty"`
+	CautionReasons    *[]string `json:"cautionReasons,omitempty"`
+	Coverage          *string   `json:"coverage"`
+
+	// Destinations For a held upload the caller can act on: where each location offered to its submitter would put it
 	Destinations     *[]Destination  `json:"destinations,omitempty"`
 	Detail           *string         `json:"detail"`
 	DetectedType     *string         `json:"detectedType"`
@@ -461,6 +464,13 @@ type ScanDetail struct {
 	Sha256           *string         `json:"sha256"`
 	SignatureVersion *string         `json:"signatureVersion"`
 	Timeline         []TimelineEvent `json:"timeline"`
+}
+
+// ScanGroup defines model for ScanGroup.
+type ScanGroup struct {
+	Id      string `json:"id"`
+	Name    string `json:"name"`
+	Retired bool   `json:"retired"`
 }
 
 // ScanList defines model for ScanList.
@@ -669,6 +679,7 @@ type AdminListUsersParams struct {
 
 // ListScansParams defines parameters for ListScans.
 type ListScansParams struct {
+	// Group A group's id, or for an administrator none, for the scans of no group
 	Group   *string `form:"group,omitempty" json:"group,omitempty"`
 	Outcome *string `form:"outcome,omitempty" json:"outcome,omitempty"`
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { Scan, ScanList } from '../api/types';
+  import type { Scan, ScanGroup, ScanList } from '../api/types';
   import ProblemText from '../components/ProblemText.svelte';
   import ScanProgress from '../components/ScanProgress.svelte';
   import StateBadge from '../components/StateBadge.svelte';
@@ -19,8 +19,15 @@
   let outcome = $state('');
   let error = $state<unknown>(null);
   let loaded = $state(false);
-  const groups = $derived(session.me?.groups ?? []);
-  const groupName = (id: string | null | undefined) => groups.find((g) => g.groupId === id)?.group ?? '';
+  // An administrator sees every scan, so their names and filter are of every group, not only those they belong to.
+  const admin = $derived(session.me?.isAdmin ?? false);
+  let everyGroup = $state<ScanGroup[]>([]);
+  const groups = $derived(
+    admin
+      ? everyGroup.map((g) => ({ id: g.id, name: g.retired ? `${g.name} (retired)` : g.name }))
+      : (session.me?.groups ?? []).map((g) => ({ id: g.groupId, name: g.group })),
+  );
+  const groupName = (id: string | null | undefined) => groups.find((g) => g.id === id)?.name ?? '';
   const unfinished = $derived(items.some((s) => s.state !== 'completed'));
 
   async function load(more = false) {
@@ -52,14 +59,27 @@
     }
   }
 
+  // Events that keep coming, as every scan's do to an administrator, must not put the read off for ever: the first
+  // sets the time, and the others that arrive before it are covered by that read.
   let timer: ReturnType<typeof setTimeout> | undefined;
   function soon() {
-    clearTimeout(timer);
-    timer = setTimeout(() => void reread(), 300);
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      void reread();
+    }, 300);
+  }
+
+  async function loadGroups() {
+    try {
+      everyGroup = await get<ScanGroup[]>('/ui/api/ops/groups');
+    } catch (e) {
+      error = e;
+    }
   }
 
   onMount(() => {
     void load();
+    if (admin) void loadGroups();
     const stopEvents = watch(soon, () => void reread());
     const stopPoll = every(refreshEvery, () => (unfinished ? reread() : undefined));
     return () => {
@@ -77,7 +97,7 @@
 
 <div class="page-head">
   <div>
-    <p class="eyebrow">Your scans</p>
+    <p class="eyebrow">{admin ? 'Every scan' : 'Your scans'}</p>
     <h1>Scans</h1>
   </div>
   <a class="button primary" href="/upload">
@@ -91,7 +111,8 @@
     Group
     <select bind:value={group}>
       <option value="">All</option>
-      {#each groups as g (g.groupId)}<option value={g.groupId}>{g.group}</option>{/each}
+      {#if admin}<option value="none">No group</option>{/if}
+      {#each groups as g (g.id)}<option value={g.id}>{g.name}</option>{/each}
     </select>
   </label>
   <label>
@@ -112,7 +133,7 @@
   <div class="scroll scans">
     <table>
       <thead>
-        <tr><th>File</th><th>Result</th><th>Progress</th><th>Group</th><th class="num">Size</th><th>Received</th></tr>
+        <tr><th>File</th><th>Result</th><th>Progress</th>{#if admin}<th>Submitter</th>{/if}<th>Group</th><th class="num">Size</th><th>Received</th></tr>
       </thead>
       <tbody>
         {#each items as s (s.id)}
@@ -124,6 +145,7 @@
               {#if s.placement === 'held'}<div><span class="badge caution" title="The upload was not delivered and waits for its user">held</span></div>{/if}
             </td>
             <td><ScanProgress scan={s} /></td>
+            {#if admin}<td>{s.submitter}</td>{/if}
             <td>{groupName(s.groupId)}</td>
             <td class="num">{bytes(s.size)}</td>
             <td title={whenExact(s.receivedAt)}>{when(s.receivedAt)}</td>

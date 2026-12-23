@@ -271,15 +271,65 @@ func (s *Service) Offering(ctx context.Context, p Principal) (username string, g
 		}
 		return "", nil, unavailable(err)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT m.group_id FROM memberships m JOIN groups g ON g.id = m.group_id
-		WHERE m.user_id = $1 AND g.deleted_at IS NULL ORDER BY m.group_id`, p.UserID)
-	if err != nil {
-		return "", nil, unavailable(err)
-	}
-	if groupIDs, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-		return "", nil, unavailable(err)
+	if groupIDs, err = s.memberOf(ctx, p.UserID); err != nil {
+		return "", nil, err
 	}
 	return username, groupIDs, nil
+}
+
+// OfferingOf is what the user is offered, whether or not the account is disabled: who an administrator moving their
+// held upload chooses a location for. It is nothing for "" or for a user who no longer exists.
+func (s *Service) OfferingOf(ctx context.Context, userID string) (username string, groupIDs []string, err error) {
+	if userID == "" {
+		return "", nil, nil
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT username FROM users WHERE id = $1`, userID).Scan(&username); err != nil {
+		if pgNoRows(err) {
+			return "", nil, nil
+		}
+		return "", nil, unavailable(err)
+	}
+	if groupIDs, err = s.memberOf(ctx, userID); err != nil {
+		return "", nil, err
+	}
+	return username, groupIDs, nil
+}
+
+// memberOf is the ids of every live group the user belongs to, whatever their level.
+func (s *Service) memberOf(ctx context.Context, userID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT m.group_id FROM memberships m JOIN groups g ON g.id = m.group_id
+		WHERE m.user_id = $1 AND g.deleted_at IS NULL ORDER BY m.group_id`, userID)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	return ids, nil
+}
+
+// ScanGroup is a group as an administrator's scan list names it.
+type ScanGroup struct {
+	ID, Name string
+	Retired  bool
+}
+
+// ScanGroups is every group that has a row, retired ones included, since their scans are still listed. It is for an
+// administrator.
+func (s *Service) ScanGroups(ctx context.Context, p Principal) ([]ScanGroup, error) {
+	if !p.IsAdmin {
+		return nil, ErrForbidden
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, name, deleted_at IS NOT NULL FROM groups ORDER BY name`)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	groups, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ScanGroup])
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	return groups, nil
 }
 
 // Me reads the session's user.

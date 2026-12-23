@@ -455,7 +455,8 @@ func TestLevels(t *testing.T) {
 		t.Errorf("manage member submitting: %+v, %v", o, err)
 	}
 
-	// A group token has its own level in its own group and nothing elsewhere; the flags give nothing.
+	// A group token has its own level in its own group and nothing elsewhere; the flags give no level in a group,
+	// though an administrator's session sees its scans.
 	gt := Principal{Kind: KindGroup, GroupID: g, TokenLevel: "review"}
 	if rank(gt, g) != 15 || rank(gt, other) != 0 {
 		t.Errorf("group token: %d, %d", rank(gt, g), rank(gt, other))
@@ -465,8 +466,9 @@ func TestLevels(t *testing.T) {
 	if rank(adminPrincipal, g) != 0 {
 		t.Error("an administrator has a permission in a group by being one")
 	}
-	if err := e.web.CanView(ctx, adminPrincipal, scan); !errors.Is(err, ErrForbidden) {
-		t.Errorf("administrator viewing a group's scan: %v", err)
+	must(t, e.web.CanView(ctx, adminPrincipal, scan))
+	if _, err := e.web.CanSubmit(ctx, adminPrincipal, mustName(t, e, g)); !errors.Is(err, ErrGroupForbidden) {
+		t.Errorf("administrator submitting to a group they are not in: %v", err)
 	}
 }
 

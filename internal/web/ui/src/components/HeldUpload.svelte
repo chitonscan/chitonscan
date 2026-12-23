@@ -4,7 +4,9 @@
   import { words } from '../lib/format';
   import { post, ProblemError } from '../lib/http';
 
-  let { scanId, destinations, reason, sent }: {
+  // administrator: the person looking may be acting on an upload that is not theirs.
+  let { scanId, destinations, reason, sent, administrator = false }: {
+    administrator?: boolean;
     scanId: string;
     destinations: Destination[];
     reason?: string | null;
@@ -42,38 +44,48 @@
 </script>
 
 <section class="panel clean-panel stack" aria-labelledby="held-title">
-  <h2 id="held-title">This upload is held for you</h2>
+  <h2 id="held-title">{administrator ? 'This upload is held' : 'This upload is held for you'}</h2>
   <p>
-    It was not delivered{#if reason}{' '}({words(reason)}){/if}. It is kept until you move or discard it, or until the storage
-    removes it.
+    It was not delivered{#if reason}{' '}({words(reason)}){/if}. It is kept until {administrator ? 'it is moved or discarded' : 'you move or discard it'},
+    or until the storage removes it.
   </p>
-  <form class="stack" onsubmit={move}>
-    <label>
-      Move it to
-      <select name="storage" bind:value={storage} required>
-        <option value="" disabled>Choose a location</option>
-        {#each destinations as dest (dest.storage)}
-          <option value={dest.storage}>{dest.storage}</option>
-        {/each}
-      </select>
-    </label>
-    <label>
-      Name (optional)
-      <input name="name" type="text" maxlength="1024" bind:value={name} autocomplete="off" />
-    </label>
-    {#if storage}
-      <p role="status" class="notice">
-        {#if landing === 'delete'}
-          Choosing {storage} discards it: its result is not kept there.
-        {:else}
-          It will be placed in {landing}{#if landing !== storage}, which is {storage}'s target for this result{/if}.
-        {/if}
-      </p>
-    {/if}
-    <div class="row">
-      <button class="primary" disabled={busy || !storage}>{landing === 'delete' ? 'Discard it' : 'Move it'}</button>
-    </div>
-  </form>
+  {#if administrator}
+    <p class="muted">
+      The locations are those offered to whoever submitted it. If that was not you, what you do here is recorded in the audit
+      log.
+    </p>
+  {/if}
+  {#if destinations.length === 0}
+    <p class="notice">There is no location to move it to, so it can only be discarded.</p>
+  {:else}
+    <form class="stack" onsubmit={move}>
+      <label>
+        Move it to
+        <select name="storage" bind:value={storage} required>
+          <option value="" disabled>Choose a location</option>
+          {#each destinations as dest (dest.storage)}
+            <option value={dest.storage}>{dest.storage}</option>
+          {/each}
+        </select>
+      </label>
+      <label>
+        Name (optional)
+        <input name="name" type="text" maxlength="1024" bind:value={name} autocomplete="off" />
+      </label>
+      {#if storage}
+        <p role="status" class="notice">
+          {#if landing === 'delete'}
+            Choosing {storage} discards it: its result is not kept there.
+          {:else}
+            It will be placed in {landing}{#if landing !== storage}, which is {storage}'s target for this result{/if}.
+          {/if}
+        </p>
+      {/if}
+      <div class="row">
+        <button class="primary" disabled={busy || !storage}>{landing === 'delete' ? 'Discard it' : 'Move it'}</button>
+      </div>
+    </form>
+  {/if}
   <div class="row">
     {#if confirmDiscard}
       <span>Discard this upload?</span>

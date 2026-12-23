@@ -221,6 +221,33 @@ describe('Scans', () => {
     sources[0]?.onmessage?.(new MessageEvent('message', { data: 'not an event' })); // ignored
   });
 
+  it('shows an administrator the submitter of every scan, and a filter of every group and of none', async () => {
+    session.me = me({ isAdmin: true }) as never;
+    const calls = serve({
+      'GET /ui/api/scans': { body: { items: [scan({ id: 'a', fileName: 'one.zip', submitter: 'bob', groupId: 'g2' })] } },
+      'GET /ui/api/ops/groups': { body: [{ id: 'g2', name: 'others', retired: false }, { id: 'g3', name: 'old', retired: true }] },
+    });
+    render(Scans);
+    const row = (await screen.findByRole('link', { name: 'one.zip' })).closest('tr') as HTMLElement;
+    expect(within(row).getByText('bob')).toBeInTheDocument();
+    expect(await within(row).findByText('others')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Submitter' })).toBeInTheDocument();
+    const options = within(screen.getByLabelText('Group')).getAllByRole('option').map((o) => o.textContent);
+    expect(options).toEqual(['All', 'No group', 'others', 'old (retired)']);
+    await fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'none' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    await waitFor(() => expect(calls.at(-1)?.url).toBe('/ui/api/scans?group=none&limit=50'));
+  });
+
+  it('gives anyone else neither the submitter column nor the No group filter', async () => {
+    const calls = serve({ 'GET /ui/api/scans': { body: { items: rows } } });
+    render(Scans);
+    await screen.findByRole('link', { name: 'one.zip' });
+    expect(screen.queryByRole('columnheader', { name: 'Submitter' })).toBeNull();
+    expect(within(screen.getByLabelText('Group')).queryByRole('option', { name: 'No group' })).toBeNull();
+    expect(calls.some((c) => c.url.includes('/ops/'))).toBe(false);
+  });
+
   it('says so when nothing matches', async () => {
     serve({ 'GET /ui/api/scans': { body: { items: [] } } });
     render(Scans);
@@ -237,9 +264,17 @@ describe('ScanDetail', () => {
   });
 
   it('asks the submitter of a scan that waits for the archive password', async () => {
-    serve({ 'GET /ui/api/scans/s1': { body: detail({ canCancel: true }, { state: 'awaiting_password', fileName: 'x.zip' }) } });
+    serve({ 'GET /ui/api/scans/s1': { body: detail({ canCancel: true, canSupplyPassword: true }, { state: 'awaiting_password', fileName: 'x.zip' }) } });
     render(ScanDetail, { id: 's1' });
     expect(await screen.findByRole('heading', { name: 'This archive needs a password' })).toBeInTheDocument();
+  });
+
+  it('does not ask an administrator, who may cancel the scan but did not submit it', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: detail({ canCancel: true, canSupplyPassword: false }, { state: 'awaiting_password', fileName: 'x.zip' }) } });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByRole('button', { name: 'Cancel scan' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Archive password')).toBeNull();
+    expect(screen.getByText(/only the person who submitted it can give/)).toBeInTheDocument();
   });
 
   it('does not ask someone who only sees it', async () => {
@@ -276,6 +311,23 @@ describe('ScanDetail', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Yes, cancel it' }));
     expect(await screen.findByText(/Cancelling\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cancel scan' })).toBeNull();
+  });
+
+  it('tells an administrator that a held upload may not be theirs, and that acting on it is recorded', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: held() } });
+    session.me = me({ username: 'root', isAdmin: true }) as never;
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByRole('heading', { name: 'This upload is held' })).toBeInTheDocument();
+    expect(screen.getByText(/recorded in the audit log/)).toBeInTheDocument();
+  });
+
+  it('offers only a discard when the upload has nowhere to go', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: held({ destinations: [] }) } });
+    session.me = me({ username: 'root', isAdmin: true }) as never;
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByText(/can only be discarded/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Move it to')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument();
   });
 
   const held = (over: Record<string, unknown> = {}) =>

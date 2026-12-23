@@ -24,7 +24,8 @@ const keepaliveEvery = 15 * time.Second
 const dedupeFor = 5 * time.Second
 
 // hub is the one Valkey subscription a web pod keeps. It hands each message, in memory, to the streams that may have
-// it: those of the user whose channel it came on, and of the users who may view the group whose channel it came on.
+// it: those of the user whose channel it came on, of the users who may view the group whose channel it came on, and of
+// administrators, who see every scan.
 type hub struct {
 	rdb *redis.Client
 	log *slog.Logger
@@ -35,6 +36,7 @@ type hub struct {
 
 type subscriber struct {
 	userID string
+	all    bool // an administrator's
 	ch     chan queue.Event
 
 	mu     sync.Mutex
@@ -74,6 +76,9 @@ func (s *subscriber) first(e queue.Event, now time.Time) bool {
 }
 
 func (s *subscriber) wants(kind, id string) bool {
+	if s.all {
+		return true
+	}
 	if kind == "user" {
 		return id == s.userID
 	}
@@ -82,8 +87,8 @@ func (s *subscriber) wants(kind, id string) bool {
 	return s.groups[id]
 }
 
-func (h *hub) add(userID string, groups []string) *subscriber {
-	s := &subscriber{userID: userID, ch: make(chan queue.Event, 64), recent: map[queue.Event]time.Time{}}
+func (h *hub) add(userID string, all bool, groups []string) *subscriber {
+	s := &subscriber{userID: userID, all: all, ch: make(chan queue.Event, 64), recent: map[queue.Event]time.Time{}}
 	s.setGroups(groups)
 	h.mu.Lock()
 	h.subs[s] = struct{}{}
@@ -138,8 +143,9 @@ func (h *hub) deliver(m *redis.Message) {
 	}
 }
 
-// streamEvents is GET /ui/api/events: server-sent events for the user's scans and their groups'. It ends when the
-// user's groups change, so that the browser reconnects with the new set.
+// streamEvents is GET /ui/api/events: server-sent events for the user's scans and their groups', or for an
+// administrator every scan's. It ends when the user's groups or administrator flag change, so that the browser
+// reconnects with what the user may see now.
 func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
 	groups, err := s.Identity.ViewableGroups(r.Context(), p)
 	if err != nil {
@@ -147,7 +153,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, p identity
 	}
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{}) // a stream has no deadline
-	sub := s.events.add(p.UserID, groups)
+	sub := s.events.add(p.UserID, p.IsAdmin, groups)
 	defer s.events.remove(sub)
 
 	h := w.Header()
@@ -172,8 +178,12 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, p identity
 				return nil
 			}
 		case <-tick.C:
-			if err := s.Identity.SessionValid(r); err != nil {
+			current, err := s.Identity.SessionValid(r)
+			if err != nil {
 				return nil // the session ended, or the user was disabled: the stream ends with it
+			}
+			if current.IsAdmin != p.IsAdmin {
+				return nil // the next connection has what the user may see now
 			}
 			now, err := s.Identity.ViewableGroups(r.Context(), p)
 			if err == nil && !slices.Equal(now, groups) {

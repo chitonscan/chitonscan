@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -91,11 +92,17 @@ type Placement struct {
 type ListQuery struct {
 	UserID   string   // the caller's own scans
 	GroupIDs []string // the groups the caller may view
-	Group    string   // optional, narrows to this group; a group not in GroupIDs gives nothing
+	All      bool     // an administrator's: every scan, whatever UserID and GroupIDs hold
+	Group    string   // optional, narrows to this group's id, or NoGroup with All; without All, one of GroupIDs
 	Outcome  string   // optional
 	Before   *Cursor  // the last row of the previous page; nil starts at the newest
 	Limit    int
 }
+
+// NoGroup is the ListQuery.Group of the scans assigned to no group. Only a list with All takes it.
+const NoGroup = "none"
+
+var groupID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // Cursor is a place in the list: the last row of a page.
 type Cursor struct {
@@ -214,26 +221,36 @@ func (s *Store) LatestSignatureVersion(ctx context.Context) (string, error) {
 	return v, nil
 }
 
-// List is one page of the scans the caller may see: its own and those of the groups it may view, newest first, from
-// after q.Before. A Group that is not one of q.GroupIDs gives nothing.
+// List is one page of the scans the caller may see: its own and those of the groups it may view, or with q.All every
+// scan, newest first, from after q.Before. A Group that the caller may not narrow to gives nothing.
 func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 	if q.Limit < 1 {
 		return nil, errors.New("records: list: Limit is not set")
 	}
-	if q.Group != "" && !slices.Contains(q.GroupIDs, q.Group) {
+	switch {
+	case q.Group == "":
+	case q.All && q.Group != NoGroup && !groupID.MatchString(q.Group):
+		return nil, nil
+	case !q.All && !slices.Contains(q.GroupIDs, q.Group):
 		return nil, nil
 	}
-	var user any
-	if q.UserID != "" {
-		user = q.UserID
-	}
-	args := []any{user, append([]string{}, q.GroupIDs...)}
-	where := []string{"(user_id = $1 OR group_id = ANY($2))"}
+	var args []any
+	var where []string
 	add := func(cond string, v ...any) {
 		args = append(args, v...)
 		where = append(where, fmt.Sprintf(cond, len(args)-len(v)+1, len(args)))
 	}
-	if q.Group != "" {
+	if !q.All {
+		var user any
+		if q.UserID != "" {
+			user = q.UserID
+		}
+		add("(user_id = $%[1]d OR group_id = ANY($%[2]d))", user, append([]string{}, q.GroupIDs...))
+	}
+	switch {
+	case q.All && q.Group == NoGroup:
+		where = append(where, "group_id IS NULL")
+	case q.Group != "":
 		add("group_id = $%[1]d", q.Group)
 	}
 	if q.Outcome != "" {
@@ -241,6 +258,9 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 	}
 	if q.Before != nil {
 		add("(received_at, id) < ($%[1]d, $%[2]d)", q.Before.ReceivedAt, q.Before.ID)
+	}
+	if len(where) == 0 {
+		where = append(where, "true")
 	}
 	args = append(args, q.Limit)
 	rows, err := s.pool.Query(
