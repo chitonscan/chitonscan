@@ -36,7 +36,7 @@ func TestMigrate(t *testing.T) {
 	var versions []int64
 	rows, _ := pool.Query(t.Context(), "SELECT version_id FROM goose_db_version WHERE version_id > 0 ORDER BY id")
 	versions, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil || !slices.Equal(versions, []int64{1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+	if err != nil || !slices.Equal(versions, []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) {
 		t.Errorf("applied %v, %v; want each migration once", versions, err)
 	}
 
@@ -60,6 +60,56 @@ func TestMigrate(t *testing.T) {
 	_ = dbtest.Open(t, "chitond_migrate", name).QueryRow(t.Context(), "SELECT count(*) FROM goose_db_version WHERE version_id = 2").Scan(&n)
 	if n != 1 {
 		t.Errorf("migration 2 recorded %d times", n)
+	}
+}
+
+// TestMigrateRebuildsAnInterruptedSearchIndex: a concurrent build that was interrupted leaves an invalid index of the
+// same name, which running the migration again replaces.
+func TestMigrateRebuildsAnInterruptedSearchIndex(t *testing.T) {
+	name := dbtest.Migrated(t)
+	ctx := t.Context()
+	// As before 00010 was recorded.
+	dbtest.AdminExec(t, name, "DROP INDEX scans_search", "DELETE FROM goose_db_version WHERE version_id >= 10")
+	connect := func() *pgx.Conn {
+		c, err := pgx.Connect(ctx, dbtest.ConnString(t, "postgres", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close(context.Background()) })
+		return c
+	}
+	exec := func(c *pgx.Conn, sql string) {
+		if _, err := c.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	// A concurrent build waits for the writers of the table, so one that stays open lets it be interrupted.
+	writer, builder := connect(), connect()
+	exec(writer, "BEGIN")
+	exec(writer, "LOCK TABLE scans IN ROW EXCLUSIVE MODE")
+	exec(builder, "SET statement_timeout = '1s'")
+	if _, err := builder.Exec(ctx, "CREATE INDEX CONCURRENTLY scans_search ON scans (id)"); err == nil {
+		t.Fatal("the build was not interrupted")
+	}
+	exec(writer, "ROLLBACK")
+
+	pool := dbtest.Open(t, "chitond_migrate", name)
+	index := func() (valid bool, def string) {
+		err := pool.QueryRow(ctx, `SELECT indisvalid, pg_get_indexdef(indexrelid) FROM pg_index
+			WHERE indexrelid = 'scans_search'::regclass`).Scan(&valid, &def)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return valid, def
+	}
+	if valid, _ := index(); valid {
+		t.Fatal("the interrupted build left a valid index")
+	}
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	if valid, def := index(); !valid || !strings.Contains(def, "gin_trgm_ops") {
+		t.Errorf("after migrating, valid %v: %s", valid, def)
 	}
 }
 

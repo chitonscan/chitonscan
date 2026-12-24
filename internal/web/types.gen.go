@@ -687,7 +687,7 @@ type ListScansParams struct {
 	Group   *string `form:"group,omitempty" json:"group,omitempty"`
 	Outcome *string `form:"outcome,omitempty" json:"outcome,omitempty"`
 
-	// Q Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case
+	// Q Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case; with a control character it is refused
 	Q *string `form:"q,omitempty" json:"q,omitempty"`
 
 	// Before The cursor of the last row of the previous page

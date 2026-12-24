@@ -344,6 +344,18 @@ func TestAdministratorSearches(t *testing.T) {
 	}
 }
 
+// A search with a control character is refused: no searched value holds one, and the search separates them with one.
+func TestSearchRefusesControlCharacters(t *testing.T) {
+	h := newHarness(t)
+	boss := h.admin()
+	for _, q := range []string{"a%00b", "a%01b", "%0A", "a%7F", "%C2%85"} {
+		a := h.do(&boss, "GET", "/ui/api/scans?q="+q, nil)
+		if a.status != http.StatusBadRequest || a.problem(t) != problem.Schema {
+			t.Errorf("q=%s: %d, want 400 schema", q, a.status)
+		}
+	}
+}
+
 // A list request that is given up cancels its query: the dashboard gives one up when Show is pressed again.
 func TestGivingUpAListCancelsItsQuery(t *testing.T) {
 	h := newHarness(t)

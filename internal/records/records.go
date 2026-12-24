@@ -112,6 +112,11 @@ var groupID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 // likeEscaper makes text match itself in a LIKE pattern, whose escape character is the backslash.
 var likeEscaper = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
 
+// searchText is what Search looks in, with a control character between the values: the expression of the index
+// scans_search (migration 00010), which serves only a condition on exactly it.
+const searchText = `(coalesce(file_name, '') || E'\x01' || coalesce(metadata->>'repository', '') || E'\x01' ||
+	coalesce(metadata->>'component', '') || E'\x01' || coalesce(metadata->>'version', ''))`
+
 // Cursor is a place in the list: the last row of a page.
 type Cursor struct {
 	ReceivedAt time.Time
@@ -278,8 +283,7 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 		add("outcome = $%[1]d", q.Outcome)
 	}
 	if q.Search != "" {
-		add(`(file_name ILIKE $%[1]d OR metadata->>'repository' ILIKE $%[1]d OR metadata->>'component' ILIKE $%[1]d
-			OR metadata->>'version' ILIKE $%[1]d)`, "%"+likeEscaper.Replace(q.Search)+"%")
+		add(searchText+" ILIKE $%[1]d", "%"+likeEscaper.Replace(q.Search)+"%")
 	}
 	if q.Before != nil {
 		add("(received_at, id) < ($%[1]d, $%[2]d)", q.Before.ReceivedAt, q.Before.ID)
@@ -288,11 +292,13 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 		where = append(where, "true")
 	}
 	args = append(args, q.Limit)
-	rows, err := s.pool.Query(
-		ctx,
-		fmt.Sprintf("SELECT %s FROM scans WHERE %s ORDER BY received_at DESC, id DESC LIMIT $%d",
-			listColumns, strings.Join(where, " AND "), len(args)),
-		args...)
+	query := fmt.Sprintf("SELECT %s FROM scans WHERE %s ORDER BY received_at DESC, id DESC LIMIT $%d",
+		listColumns, strings.Join(where, " AND "), len(args))
+	if q.Search != "" {
+		// Planned for its term each time: a plan cached for any term reads a common one through scans_search.
+		args = append([]any{pgx.QueryExecModeCacheDescribe}, args...)
+	}
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("records: list: %w", err)
 	}
