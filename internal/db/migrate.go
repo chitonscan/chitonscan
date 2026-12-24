@@ -5,6 +5,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -37,6 +38,82 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("db: migrating: %w", err)
 	}
 	return nil
+}
+
+// reindexLeftover matches the names PostgreSQL gives the extra indexes of a REINDEX CONCURRENTLY: _ccnew is the
+// replacement being built and _ccold the original being retired.
+var reindexLeftover = regexp.MustCompile(`_cc(new|old)[0-9]*$`)
+
+// RebuildInvalidIndexes repairs the invalid indexes of the current schema and returns the names of those it rebuilt or
+// dropped. An interrupted CREATE INDEX CONCURRENTLY leaves one, which CREATE INDEX IF NOT EXISTS then skips, so a
+// migration that was recorded as applied can leave an index PostgreSQL does not use but still maintains. The leftovers
+// of an interrupted REINDEX CONCURRENTLY (names ending _ccnew or _ccold) are dropped, since rebuilding them would keep
+// a duplicate; every other invalid index is rebuilt with REINDEX INDEX CONCURRENTLY. It holds the same lock as Migrate.
+// Rebuilding a large index takes as long as building it did.
+func RebuildInvalidIndexes(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
+	locker, err := lock.NewPostgresSessionLocker()
+	if err != nil {
+		return nil, fmt.Errorf("db: migration lock: %w", err)
+	}
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer func() { _ = sqlDB.Close() }()
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("db: rebuilding invalid indexes: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := locker.SessionLock(ctx, conn); err != nil {
+		return nil, fmt.Errorf("db: migration lock: %w", err)
+	}
+	// ctx may be cancelled, and the lock must still be released.
+	defer func() { _ = locker.SessionUnlock(context.WithoutCancel(ctx), conn) }()
+
+	rows, err := conn.QueryContext(ctx, `SELECT c.relname, format('%I.%I', n.nspname, c.relname)
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indexrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE NOT i.indisvalid AND c.relkind = 'i' AND n.nspname = current_schema()
+		ORDER BY c.relname`)
+	if err != nil {
+		return nil, fmt.Errorf("db: finding invalid indexes: %w", err)
+	}
+	type index struct{ name, quoted string }
+	var leftovers, others []index
+	for rows.Next() {
+		var ix index
+		if err := rows.Scan(&ix.name, &ix.quoted); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("db: finding invalid indexes: %w", err)
+		}
+		if reindexLeftover.MatchString(ix.name) {
+			leftovers = append(leftovers, ix)
+		} else {
+			others = append(others, ix)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("db: finding invalid indexes: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("db: finding invalid indexes: %w", err)
+	}
+
+	var done []string
+	// Neither statement can run in a transaction block; each is a statement of its own on this connection.
+	for _, ix := range leftovers {
+		if _, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+ix.quoted); err != nil {
+			return done, fmt.Errorf("db: dropping the leftover index %s: %w", ix.name, err)
+		}
+		done = append(done, ix.name)
+	}
+	for _, ix := range others {
+		if _, err := conn.ExecContext(ctx, "REINDEX INDEX CONCURRENTLY "+ix.quoted); err != nil {
+			return done, fmt.Errorf("db: rebuilding the invalid index %s: %w", ix.name, err)
+		}
+		done = append(done, ix.name)
+	}
+	return done, nil
 }
 
 // ErrSchemaTooOld is returned by CheckVersion when the database lacks migrations this release needs.

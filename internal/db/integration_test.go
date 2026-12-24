@@ -113,6 +113,156 @@ func TestMigrateRebuildsAnInterruptedSearchIndex(t *testing.T) {
 	}
 }
 
+// interrupted runs statement (a concurrent index build or rebuild) on scans while a writer holds the table, so that its
+// statement_timeout cancels it and it leaves what an interrupted run leaves.
+func interrupted(t *testing.T, name, statement string) {
+	t.Helper()
+	ctx := t.Context()
+	connect := func() *pgx.Conn {
+		c, err := pgx.Connect(ctx, dbtest.ConnString(t, "postgres", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close(context.Background()) })
+		return c
+	}
+	writer, builder := connect(), connect()
+	for _, sql := range []string{"BEGIN", "LOCK TABLE scans IN ROW EXCLUSIVE MODE"} {
+		if _, err := writer.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := builder.Exec(ctx, "SET statement_timeout = '1s'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := builder.Exec(ctx, statement); err == nil {
+		t.Fatalf("%s was not interrupted", statement)
+	}
+	if _, err := writer.Exec(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// indexState is whether the index of that name is valid, and its definition; ok is false when there is none.
+func indexState(t *testing.T, pool *pgxpool.Pool, index string) (valid bool, def string, ok bool) {
+	t.Helper()
+	err := pool.QueryRow(t.Context(), `SELECT i.indisvalid, pg_get_indexdef(i.indexrelid) FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1 AND c.relnamespace = current_schema()::regnamespace`,
+		index).Scan(&valid, &def)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, "", false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return valid, def, true
+}
+
+// interruptBuild drops index and builds it again, interrupted, so that it is invalid with its definition unchanged.
+func interruptBuild(t *testing.T, pool *pgxpool.Pool, name, index string) (def string) {
+	t.Helper()
+	_, def, ok := indexState(t, pool, index)
+	if !ok {
+		t.Fatalf("no index %s", index)
+	}
+	dbtest.AdminExec(t, name, "DROP INDEX "+index)
+	interrupted(t, name, strings.Replace(def, "CREATE INDEX", "CREATE INDEX CONCURRENTLY", 1))
+	if valid, got, ok := indexState(t, pool, index); !ok || valid || got != def {
+		t.Fatalf("after the interrupted build of %s: exists %v, valid %v, %s", index, ok, valid, got)
+	}
+	return def
+}
+
+// TestRebuildInvalidIndexes: the indexes that migrations 00003 to 00009 build concurrently, interrupted, with their
+// migrations recorded as applied (so migrating again skips them), are rebuilt with the definitions they had.
+func TestRebuildInvalidIndexes(t *testing.T) {
+	for _, index := range []string{"scans_callback_pending", "scans_placement_pending_at", "scans_placement_held",
+		"scans_sha256_completed", "scans_received"} {
+		t.Run(index, func(t *testing.T) {
+			name := dbtest.Migrated(t)
+			pool := dbtest.Open(t, "chitond_migrate", name)
+			def := interruptBuild(t, pool, name, index)
+			if err := db.Migrate(t.Context(), pool); err != nil {
+				t.Fatal(err)
+			}
+			if valid, _, _ := indexState(t, pool, index); valid {
+				t.Fatal("migrating again repaired the index; the test does not show the problem")
+			}
+			rebuilt, err := db.RebuildInvalidIndexes(t.Context(), pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(rebuilt, []string{index}) {
+				t.Errorf("rebuilt %v, want [%s]", rebuilt, index)
+			}
+			if valid, got, _ := indexState(t, pool, index); !valid || got != def {
+				t.Errorf("after rebuilding, valid %v: %s, want %s", valid, got, def)
+			}
+		})
+	}
+}
+
+// TestRebuildInvalidIndexesAfterMigrate: with the migration of the index not recorded, Migrate runs it again, skips the
+// invalid index, and RebuildInvalidIndexes then repairs it.
+func TestRebuildInvalidIndexesAfterMigrate(t *testing.T) {
+	name := dbtest.Migrated(t)
+	pool := dbtest.Open(t, "chitond_migrate", name)
+	def := interruptBuild(t, pool, name, "scans_received")
+	dbtest.AdminExec(t, name, "DELETE FROM goose_db_version WHERE version_id >= 9")
+	if err := db.Migrate(t.Context(), pool); err != nil {
+		t.Fatal(err)
+	}
+	if valid, _, _ := indexState(t, pool, "scans_received"); valid {
+		t.Fatal("migrating repaired the index; the test does not show the problem")
+	}
+	rebuilt, err := db.RebuildInvalidIndexes(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rebuilt, []string{"scans_received"}) {
+		t.Errorf("rebuilt %v, want [scans_received]", rebuilt)
+	}
+	if valid, got, _ := indexState(t, pool, "scans_received"); !valid || got != def {
+		t.Errorf("after rebuilding, valid %v: %s, want %s", valid, got, def)
+	}
+}
+
+// TestRebuildInvalidIndexesDropsReindexLeftovers: an interrupted REINDEX CONCURRENTLY leaves an invalid _ccnew copy next
+// to the original, which stays valid. The copy is dropped, not rebuilt.
+func TestRebuildInvalidIndexesDropsReindexLeftovers(t *testing.T) {
+	name := dbtest.Migrated(t)
+	pool := dbtest.Open(t, "chitond_migrate", name)
+	_, def, _ := indexState(t, pool, "scans_received")
+	interrupted(t, name, "REINDEX INDEX CONCURRENTLY scans_received")
+	var leftover string
+	if err := pool.QueryRow(t.Context(), `SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+		WHERE NOT i.indisvalid AND c.relname LIKE 'scans_received\_cc%'`).Scan(&leftover); err != nil {
+		t.Fatalf("the interrupted reindex left no invalid copy: %v", err)
+	}
+	rebuilt, err := db.RebuildInvalidIndexes(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rebuilt, []string{leftover}) {
+		t.Errorf("rebuilt %v, want [%s]", rebuilt, leftover)
+	}
+	if _, _, ok := indexState(t, pool, leftover); ok {
+		t.Errorf("%s was not dropped", leftover)
+	}
+	if valid, got, ok := indexState(t, pool, "scans_received"); !ok || !valid || got != def {
+		t.Errorf("the original: exists %v, valid %v: %s, want %s", ok, valid, got, def)
+	}
+}
+
+// TestRebuildInvalidIndexesHealthy: with no invalid index nothing is rebuilt.
+func TestRebuildInvalidIndexesHealthy(t *testing.T) {
+	pool := dbtest.Open(t, "chitond_migrate", dbtest.Migrated(t))
+	rebuilt, err := db.RebuildInvalidIndexes(t.Context(), pool)
+	if err != nil || len(rebuilt) != 0 {
+		t.Errorf("rebuilt %v, %v; want nothing", rebuilt, err)
+	}
+}
+
 func TestCheckVersion(t *testing.T) {
 	name := dbtest.Migrated(t)
 	ingress := dbtest.Open(t, "chitond_ingress", name)

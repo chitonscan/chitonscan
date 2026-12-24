@@ -39,6 +39,13 @@ func migrate(ctx context.Context, e env, args []string) error {
 	if err := db.Migrate(ctx, pool); err != nil {
 		return err
 	}
+	rebuilt, err := db.RebuildInvalidIndexes(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if len(rebuilt) > 0 {
+		log.Info("rebuilt invalid indexes", "indexes", rebuilt)
+	}
 	log.Info("migrated")
 	return nil
 }
