@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -147,7 +148,12 @@ func (c *Client) Detect(ctx context.Context, in DetectInput) (Detection, error) 
 			d.RAROffsets = append(d.RAROffsets, s.Offset)
 		}
 	}
-	d.Type, d.Reasons = agree(d.Magic, d.Model, d.Embedded)
+	// Magic has decoded all that the model reads, so the model's guess that UTF-16 text is a binary format is not used.
+	guess := d.Model
+	if slices.Contains(magic.Type, utf16MIME) && !IsA(guess, textType) {
+		guess = ""
+	}
+	d.Type, d.Reasons = agree(d.Magic, guess, d.Embedded)
 	d.Unidentified = d.Magic == "" && d.Embedded == ""
 	d.Reasons = append(d.Reasons, inspectFound(d.Type, size, found)...)
 	return d, nil

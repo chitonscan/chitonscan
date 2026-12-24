@@ -12,9 +12,8 @@ import (
 
 // magicVersion goes into the scan profile, so that a verdict cached under another is not reused. The number after the
 // library's version changes with the detectors added here and with the rules that decide from the bytes what a file is
-// named or flagged for: the keyring check, and the entropy windows and thresholds (entropy.go). 5 was the version that
-// did not measure what magic names text.
-const magicVersion = "mimetype 1.4.17, detectors 6"
+// named or flagged for: the keyring and UTF-16 checks, and the entropy windows and thresholds (entropy.go).
+const magicVersion = "mimetype 1.4.17, detectors 7"
 
 // diskMIME starts the MIME type of each disk mark's detector.
 const diskMIME = "application/x-chitonscan-"
@@ -57,6 +56,10 @@ func detectMagic(size int64, head, tail []byte) []string {
 	for m := mimetype.Detect(head); m != nil; m = m.Parent() {
 		t, _, _ := bytes.Cut([]byte(m.String()), []byte(";"))
 		chain = append(chain, string(t))
+	}
+	// The library names UTF-16 only by a byte-order mark, and does not look at what follows one.
+	if t := magicType(chain); (t == "" || t == textType) && isUTF16Text(size, head, tail) {
+		return []string{utf16MIME, "text/plain"}
 	}
 	return chain
 }
