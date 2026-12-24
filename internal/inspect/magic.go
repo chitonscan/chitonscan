@@ -12,7 +12,7 @@ import (
 
 // magicVersion goes into the scan profile. The number after the library's version changes with the detectors added
 // here.
-const magicVersion = "mimetype 1.4.17, detectors 3"
+const magicVersion = "mimetype 1.4.17, detectors 4"
 
 // diskMIME starts the MIME type of each disk mark's detector.
 const diskMIME = "application/x-chitonscan-"
@@ -21,13 +21,6 @@ const diskMIME = "application/x-chitonscan-"
 // and is looked for by the caller.
 var disks = []string{DiskISO, DiskUDF, DiskVMDK, DiskVHD, DiskVHDX, DiskGPT, DiskMBR, DiskFAT, DiskExt, DiskNTFS,
 	DiskHFS, DiskAPFS, DiskXFS, DiskLUKS, DiskBitLocker, DiskLVM, DiskVMDKZ}
-
-// The dynamic linker's cache, which Debian and its like write when a package installs a shared library. No method
-// knows it otherwise, and it would be a type_unknown caution wherever it is walked.
-const (
-	ldSoCacheMIME  = "application/x-chitonscan-ldsocache"
-	ldSoCacheMagic = "glibc-ld.so.cache1.1"
-)
 
 const (
 	sectorSize = 2048
@@ -45,13 +38,15 @@ var registerDetectors = sync.OnceFunc(func() {
 	for _, kind := range disks {
 		mimetype.Extend(func(raw []byte, _ uint32) bool { return Disk(raw) == kind }, diskMIME+kind, "."+kind)
 	}
-	mimetype.Extend(func(raw []byte, _ uint32) bool { return bytes.HasPrefix(raw, []byte(ldSoCacheMagic)) },
-		ldSoCacheMIME, ".cache")
 })
 
 // detectMagic returns the MIME type of an artefact and the types it is built on, nearest first.
-func detectMagic(head, tail []byte) []string {
+func detectMagic(size int64, head, tail []byte) []string {
 	registerDetectors()
+	// The cache of the dynamic linker is known by its structure, which a detector given the head only cannot check.
+	if isLdSoCache(size, head) {
+		return []string{ldSoCacheMIME}
+	}
 	// A fixed VHD is the disk's content followed by a footer, and a detector is given the head only.
 	if len(tail) >= vhdFooter && bytes.HasPrefix(tail[len(tail)-vhdFooter:], []byte("conectix")) {
 		return []string{diskMIME + DiskVHD}
@@ -75,7 +70,7 @@ func runMagic(in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if err := enc.Encode(magicAnswer{Type: detectMagic(s.head, s.tail)}); err != nil {
+		if err := enc.Encode(magicAnswer{Type: detectMagic(s.size, s.head, s.tail)}); err != nil {
 			return err
 		}
 	}
