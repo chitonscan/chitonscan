@@ -106,6 +106,65 @@ func distinct(n int) []byte {
 	return b
 }
 
+// spread is one window whose entropy is exactly 7.5 when shift is 0: 64 byte values 32 times each and 128 values 16
+// times each. A shift of 1 moves one byte to a commoner value, which lowers it, and -1 to a rarer one, which raises it.
+func spread(shift int) []byte {
+	var counts [192]int
+	for i := range counts {
+		counts[i] = 16
+		if i < 64 {
+			counts[i] = 32
+		}
+	}
+	counts[0] += shift
+	counts[64] -= shift
+	var out []byte
+	for v, n := range counts {
+		out = append(out, bytes.Repeat([]byte{byte(v)}, n)...)
+	}
+	return out
+}
+
+// Each kind of artefact has its own threshold, and only magic's answer gives the text one.
+func TestThresholds(t *testing.T) {
+	unidentified := Detection{Unidentified: true}
+	named := Detection{Type: textType, Magic: textType}
+	mail := Detection{Type: "eml", Magic: textType, Model: "eml"}
+	for _, c := range []struct {
+		name    string
+		d       Detection
+		entropy float64
+		want    bool
+	}{
+		{"unidentified, just under 7.0", unidentified, math.Nextafter(7.0, 0), false},
+		{"unidentified, at 7.0", unidentified, 7.0, true},
+		{"the model calls it text, at 7.0", Detection{Type: textType, Model: textType, Unidentified: true}, 7.0, true},
+		{"text, at 7.0", named, 7.0, false},
+		{"text, just under 7.5", named, math.Nextafter(7.5, 0), false},
+		{"text, at 7.5", named, 7.5, true},
+		{"text, over 7.5", named, 7.9, true},
+		{"text the model calls mail, just under", mail, math.Nextafter(7.5, 0), false},
+		{"text the model calls mail, at 7.5", mail, 7.5, true},
+		{"only the agreed type is text", Detection{Type: textType, Embedded: textType}, 8, false},
+		{"a named zip", Detection{Type: "zip", Magic: "zip"}, 8, false},
+	} {
+		if got := slices.Contains(c.d.WithEntropy(c.entropy).Reasons, ReasonTypeUnknown); got != c.want {
+			t.Errorf("%s: flagged %v, want %v", c.name, got, c.want)
+		}
+		if unnamed := c.d.WithEntropy(c.entropy).Unidentified; unnamed != c.d.Unidentified {
+			t.Errorf("%s: unidentified became %v", c.name, unnamed)
+		}
+	}
+	// The same edges as the meter measures them.
+	for shift, want := range map[int]bool{1: false, 0: true, -1: true} {
+		var m Meter
+		_, _ = m.Write(spread(shift))
+		if got := slices.Contains(named.WithEntropy(m.Highest()).Reasons, ReasonTypeUnknown); got != want {
+			t.Errorf("shift %d: entropy %v, flagged %v, want %v", shift, m.Highest(), got, want)
+		}
+	}
+}
+
 // What an unidentified artefact needs to be a caution, at the edges of the rule.
 func TestOpaqueRule(t *testing.T) {
 	random := randomBytes(40000)

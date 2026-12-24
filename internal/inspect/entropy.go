@@ -2,15 +2,18 @@ package inspect
 
 import "math"
 
-// The windows over which the entropy of an artefact is measured, and the entropy from which an artefact that no method
-// names is a caution. A window is Window bytes long and begins at every multiple of Step; the last Window bytes are one
-// too, and an artefact shorter than Window is one window.
+// The windows over which the entropy of an artefact is measured, and the entropies from which it is a caution. A window
+// is Window bytes long and begins at every multiple of Step; the last Window bytes are one too, and an artefact shorter
+// than Window is one window.
 const (
 	Window = 4096
 	Step   = 2048
-	// OpaqueThreshold is in bits per byte. The highest entropy of n bytes is log2 n, so nothing under 128 bytes reaches
-	// it.
+	// OpaqueThreshold, in bits per byte, is for an artefact that neither magic nor the embedded search names. The highest
+	// entropy of n bytes is log2 n, so nothing under 128 bytes reaches it.
 	OpaqueThreshold = 7.0
+	// TextThreshold is for one that magic names text, from its start and whatever follows. It is higher to leave room for
+	// dense text, such as Chinese in UTF-16.
+	TextThreshold = 7.5
 )
 
 // nlog[k] is k*log2(k), so that the entropy of a window of n bytes is log2(n) - the sum of nlog over its byte counts
