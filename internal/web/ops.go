@@ -95,7 +95,22 @@ func (r *statusReader) fetch(ctx context.Context, raw string) (map[string]any, e
 	return m, nil
 }
 
+// opsGroups is every group, for the names and the filter of an administrator's scan list.
+func (s *Server) opsGroups(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
+	groups, err := s.Identity.ScanGroups(r.Context(), p)
+	if err != nil {
+		return fromIdentity(err)
+	}
+	out := make([]ScanGroup, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, ScanGroup{Id: g.ID, Name: g.Name, Retired: g.Retired})
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
 func (s *Server) opsRoutes(handle routeFunc) {
+	handle("GET /ui/api/ops/groups", needAdmin, s.opsGroups)
 	handle("GET /ui/api/ops/queue", needAdmin, s.opsQueue)
 	handle("GET /ui/api/ops/workers", needAdmin, s.opsWorkers)
 	handle("GET /ui/api/ops/signatures", needAdmin, s.opsSignatures)

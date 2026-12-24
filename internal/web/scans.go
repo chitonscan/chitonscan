@@ -12,7 +12,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/chitonscan/chitonscan/internal/audit"
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
@@ -114,7 +116,7 @@ func (s *Server) listScans(w http.ResponseWriter, r *http.Request, p identity.Pr
 		return err
 	}
 	q := records.ListQuery{UserID: p.UserID, Group: r.URL.Query().Get("group"), Outcome: r.URL.Query().Get("outcome"),
-		Search: r.URL.Query().Get("q"), Limit: limit + 1}
+		All: p.IsAdmin, Search: r.URL.Query().Get("q"), Limit: limit + 1}
 	if utf8.RuneCountInString(q.Search) > 100 {
 		return problem.With(problem.Schema, "q is at most 100 characters")
 	}
@@ -215,10 +217,13 @@ func (s *Server) detail(r *http.Request, p identity.Principal, row *records.Scan
 		Findings:  make([]Finding, 0, len(row.Findings)),
 		Timeline:  make([]TimelineEvent, 0, len(events)),
 	}
-	canCancel := row.State != stateCompleted && s.Identity.IsSubmitter(p, ref)
+	canCancel := row.State != stateCompleted && s.Identity.CanAct(p, ref)
 	out.CanCancel = &canCancel
-	if row.Placement == placementHeld && s.Identity.IsSubmitter(p, ref) {
-		dests, err := s.destinations(r, p, row)
+	// Only the submitter gives a password: an administrator who may cancel the scan is not asked for it.
+	canSupply := out.Scan.State == stateAwaitingPassword && s.Identity.IsSubmitter(p, ref)
+	out.CanSupplyPassword = &canSupply
+	if row.Placement == placementHeld && s.Identity.CanAct(p, ref) {
+		dests, err := s.destinations(r, p, row, ref)
 		if err != nil {
 			return ScanDetail{}, err
 		}
@@ -240,16 +245,32 @@ func (s *Server) detail(r *http.Request, p identity.Principal, row *records.Scan
 	return out, nil
 }
 
+// scanDetail is the detail of an audit row for an administrator's action on a scan they did not submit: whose it is,
+// and for a release where it was sent.
+type scanDetail struct {
+	Submitter string `json:"submitter"`
+	UserID    string `json:"userId,omitempty"`
+	GroupID   string `json:"groupId,omitempty"`
+	Storage   string `json:"storage,omitempty"`
+	Name      string `json:"name,omitempty"`
+}
+
+func scanEntry(r *http.Request, p identity.Principal, action string, row *records.Scan, d scanDetail) audit.Entry {
+	d.Submitter, d.UserID, d.GroupID = row.Submitter, deref(row.UserID), deref(row.GroupID)
+	return entry(r, p, action, "scan:"+row.ID, d)
+}
+
 // stateCompleted is the state of a row that has its result.
 const stateCompleted = "completed"
 
-// cancelScan is the cancel of /v1, for a scan the user submitted: the same path, queue.Cancel.
+// cancelScan is the cancel of /v1, for a scan the user submitted or an administrator's choice of any: the same path,
+// queue.Cancel. A cancel of a scan the caller did not submit is recorded first, so that none is made without its row.
 func (s *Server) cancelScan(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
 	row, ref, err := s.scan(r)
 	if err != nil {
 		return err
 	}
-	if !s.Identity.IsSubmitter(p, ref) {
+	if !s.Identity.CanAct(p, ref) {
 		if err := s.visible(r, p, ref); err != nil {
 			return err
 		}
@@ -257,6 +278,13 @@ func (s *Server) cancelScan(w http.ResponseWriter, r *http.Request, p identity.P
 	}
 	if row.State == stateCompleted {
 		return problem.New(problem.AlreadyCompleted)
+	}
+	if !s.Identity.IsSubmitter(p, ref) {
+		if err := pgx.BeginFunc(r.Context(), s.Pool, func(tx pgx.Tx) error {
+			return audit.Write(r.Context(), tx, scanEntry(r, p, audit.ScanCancel, row, scanDetail{}))
+		}); err != nil {
+			return problem.Down(problem.DepDatabase, err)
+		}
 	}
 	switch err := s.Queue.Cancel(r.Context(), row.ID, queue.ReasonCancelled); {
 	case errors.Is(err, queue.ErrAlreadyDecided), errors.Is(err, queue.ErrNotFound):

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Keys from '../src/pages/Keys.svelte';
 import Login from '../src/pages/Login.svelte';
 import Mfa from '../src/pages/Mfa.svelte';
@@ -327,6 +327,175 @@ describe('Scans', () => {
     sources[0]?.onmessage?.(new MessageEvent('message', { data: 'not an event' })); // ignored
   });
 
+  describe('reading the rows again', () => {
+    // A service whose answers to the list wait for the test, with an event stream the test drives.
+    function slow() {
+      const reads: { url: string; signal: AbortSignal; answer: (items?: unknown[]) => Promise<void> }[] = [];
+      const sources: { onopen: (() => void) | null; onmessage: ((m: MessageEvent<string>) => void) | null }[] = [];
+      vi.stubGlobal(
+        'EventSource',
+        class {
+          onopen: (() => void) | null = null;
+          onmessage: ((m: MessageEvent<string>) => void) | null = null;
+          constructor() {
+            sources.push(this);
+          }
+          close() {}
+        },
+      );
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string, init: RequestInit) => {
+          if (url.startsWith('/ui/api/ops/groups')) return Promise.resolve(json([]));
+          const signal = init.signal as AbortSignal;
+          return new Promise<Response>((resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+            reads.push({
+              url,
+              signal,
+              answer: async (items = [rows[2]]) => { // a finished scan, so the poll asks for nothing
+                resolve(json({ items }));
+                await vi.advanceTimersByTimeAsync(0);
+              },
+            });
+          });
+        }),
+      );
+      const event = () => sources[0]?.onmessage?.(new MessageEvent('message', { data: '{"type":"completed","scanId":"a"}' }));
+      const reconnect = () => {
+        sources[0]?.onopen?.();
+        sources[0]?.onopen?.();
+      };
+      return { reads, event, reconnect };
+    }
+    const after = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+    beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] }));
+    afterEach(() => vi.useRealTimers());
+
+    async function shownAs(isAdmin: boolean) {
+      session.me = me({ isAdmin }) as never;
+      const s = slow();
+      render(Scans);
+      await after(0);
+      await s.reads[0]?.answer();
+      await after(10_000); // past any gap after the first read
+      expect(s.reads).toHaveLength(1);
+      return s;
+    }
+
+    it('never has two automatic reads going, whatever asks for one', async () => {
+      session.me = me() as never;
+      const { reads, event, reconnect } = slow();
+      render(Scans);
+      await after(0);
+      await reads[0]?.answer([rows[0]]); // unfinished, so the 5 second poll asks too
+      await after(5001);
+      expect(reads).toHaveLength(2);
+      event();
+      reconnect();
+      await after(20_000);
+      event();
+      await after(20_000);
+      expect(reads).toHaveLength(2);
+    });
+
+    it.each([
+      ['anyone else, 300 ms', false, 100, 300],
+      ['anyone else after a slow read, still 300 ms', false, 3800, 300],
+      ['an administrator, 2 seconds', true, 100, 2000],
+      ['an administrator after a slow read, as long as it took', true, 3800, 3800],
+    ])('leaves %s between one read and the next', async (_, isAdmin, took, gap) => {
+      const { reads, event } = await shownAs(isAdmin);
+      event();
+      await after(300);
+      expect(reads).toHaveLength(2);
+      event();
+      await after(took);
+      await reads[1]?.answer();
+      await after(gap - 1);
+      expect(reads).toHaveLength(2);
+      await after(1);
+      expect(reads).toHaveLength(3);
+    });
+
+    it.each([
+      ['during a read', false],
+      ['during the wait', true],
+    ])('reads exactly once more for what arrives %s', async (_, waiting) => {
+      const { reads, event, reconnect } = await shownAs(true);
+      event();
+      await after(300);
+      if (waiting) await reads[1]?.answer();
+      event();
+      event();
+      reconnect();
+      if (!waiting) await reads[1]?.answer();
+      await after(2000);
+      expect(reads).toHaveLength(3);
+      await reads[2]?.answer();
+      await after(60_000);
+      expect(reads).toHaveLength(3);
+    });
+
+    it('does not make Show wait: it gives up the read in hand and drops a stale answer', async () => {
+      const { reads, event } = await shownAs(true);
+      event();
+      await after(300);
+      await fireEvent.input(screen.getByLabelText('Search'), { target: { value: 'three' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+      await after(0);
+      expect(reads).toHaveLength(3); // at once
+      expect(reads[1]?.signal.aborted).toBe(true);
+      expect(reads[2]?.url).toContain('q=three');
+      await reads[2]?.answer([rows[2]]);
+      await reads[1]?.answer([rows[1]]); // too late
+      expect(screen.getByRole('link', { name: 'three.zip' })).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'two.zip' })).toBeNull();
+      expect(screen.queryByText(/cannot be reached/)).toBeNull();
+    });
+
+    it('does not start an automatic read while Show is still reading', async () => {
+      const { reads, event } = await shownAs(true);
+      await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+      await after(0);
+      event();
+      await after(10_000);
+      expect(reads).toHaveLength(2);
+      await reads[1]?.answer();
+      await after(10_000);
+      expect(reads).toHaveLength(3);
+    });
+  });
+
+  it('shows an administrator the submitter of every scan, and a filter of every group and of none', async () => {
+    session.me = me({ isAdmin: true }) as never;
+    const calls = serve({
+      'GET /ui/api/scans': { body: { items: [scan({ id: 'a', fileName: 'one.zip', submitter: 'bob', groupId: 'g2' })] } },
+      'GET /ui/api/ops/groups': { body: [{ id: 'g2', name: 'others', retired: false }, { id: 'g3', name: 'old', retired: true }] },
+    });
+    render(Scans);
+    const row = (await screen.findByRole('link', { name: 'one.zip' })).closest('tr') as HTMLElement;
+    expect(within(row).getByText('bob')).toBeInTheDocument();
+    expect(await within(row).findByText('others')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Submitter' })).toBeInTheDocument();
+    const options = within(screen.getByLabelText('Group')).getAllByRole('option').map((o) => o.textContent);
+    expect(options).toEqual(['All', 'No group', 'others', 'old (retired)']);
+    await fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'none' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    await waitFor(() => expect(calls.at(-1)?.url).toBe('/ui/api/scans?group=none&limit=50'));
+  });
+
+  it('gives anyone else neither the submitter column nor the No group filter', async () => {
+    const calls = serve({ 'GET /ui/api/scans': { body: { items: rows } } });
+    render(Scans);
+    await screen.findByRole('link', { name: 'one.zip' });
+    expect(screen.queryByRole('columnheader', { name: 'Submitter' })).toBeNull();
+    expect(within(screen.getByLabelText('Group')).queryByRole('option', { name: 'No group' })).toBeNull();
+    expect(calls.some((c) => c.url.includes('/ops/'))).toBe(false);
+  });
+
   it('says so when nothing matches', async () => {
     serve({ 'GET /ui/api/scans': { body: { items: [] } } });
     render(Scans);
@@ -360,9 +529,17 @@ describe('ScanDetail', () => {
   });
 
   it('asks the submitter of a scan that waits for the archive password', async () => {
-    serve({ 'GET /ui/api/scans/s1': { body: detail({ canCancel: true }, { state: 'awaiting_password', fileName: 'x.zip' }) } });
+    serve({ 'GET /ui/api/scans/s1': { body: detail({ canCancel: true, canSupplyPassword: true }, { state: 'awaiting_password', fileName: 'x.zip' }) } });
     render(ScanDetail, { id: 's1' });
     expect(await screen.findByRole('heading', { name: 'This archive needs a password' })).toBeInTheDocument();
+  });
+
+  it('does not ask an administrator, who may cancel the scan but did not submit it', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: detail({ canCancel: true, canSupplyPassword: false }, { state: 'awaiting_password', fileName: 'x.zip' }) } });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByRole('button', { name: 'Cancel scan' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Archive password')).toBeNull();
+    expect(screen.getByText(/only the person who submitted it can give/)).toBeInTheDocument();
   });
 
   it('does not ask someone who only sees it', async () => {
@@ -399,6 +576,23 @@ describe('ScanDetail', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Yes, cancel it' }));
     expect(await screen.findByText(/Cancelling\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cancel scan' })).toBeNull();
+  });
+
+  it('tells an administrator that a held upload may not be theirs, and that acting on it is recorded', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: held() } });
+    session.me = me({ username: 'root', isAdmin: true }) as never;
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByRole('heading', { name: 'This upload is held' })).toBeInTheDocument();
+    expect(screen.getByText(/recorded in the audit log/)).toBeInTheDocument();
+  });
+
+  it('offers only a discard when the upload has nowhere to go', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: held({ destinations: [] }) } });
+    session.me = me({ username: 'root', isAdmin: true }) as never;
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByText(/can only be discarded/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Move it to')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument();
   });
 
   const held = (over: Record<string, unknown> = {}) =>

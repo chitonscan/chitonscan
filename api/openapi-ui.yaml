@@ -140,9 +140,9 @@ paths:
   /ui/api/scans:
     get:
       operationId: listScans
-      summary: The scans the user may see, newest first
+      summary: The scans the user may see, newest first; for an administrator, every scan
       parameters:
-      - {name: group, in: query, schema: {type: string}}
+      - {name: group, in: query, description: "A group's id, or for an administrator none, for the scans of no group", schema: {type: string}}
       - {name: outcome, in: query, schema: {type: string}}
       - {name: q, in: query, description: 'Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case', schema: {type: string, maxLength: 100}}
       - {name: before, in: query, description: The cursor of the last row of the previous page, schema: {type: string}}
@@ -161,7 +161,7 @@ paths:
   /ui/api/scans/{id}/cancel:
     post:
       operationId: cancelScan
-      summary: Cancel a scan the user submitted
+      summary: Cancel a scan the user submitted, or for an administrator any scan
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses:
         '202': {description: Cancelling}
@@ -229,6 +229,13 @@ paths:
       summary: The workers, and one worker's status
       responses:
         '200': {description: The workers, content: {application/json: {schema: {$ref: '#/components/schemas/OpsWorkers'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/ops/groups:
+    get:
+      operationId: opsGroups
+      summary: Every group, retired ones included, for an administrator's scan list
+      responses:
+        '200': {description: The groups, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/ScanGroup'}}}}}
         default: {$ref: '#/components/responses/Problem'}
   /ui/api/ops/signatures:
     get:
@@ -681,6 +688,14 @@ components:
         metadata: {type: object, nullable: true, additionalProperties: {type: string}, description: 'What the file belongs to, as the submission gave it. In the list it holds only repository, component, version and digest, whichever of them the scan has; in the detail it holds everything.'}
         stage: {type: string, description: 'The stage of a scan that is not completed; absent when it has no job record'}
         part: {$ref: '#/components/schemas/PartProgress'}
+    ScanGroup:
+      type: object
+      additionalProperties: false
+      required: [id, name, retired]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        retired: {type: boolean}
     PartProgress:
       type: object
       additionalProperties: false
@@ -729,8 +744,9 @@ components:
         placementReason: {type: string, nullable: true}
         heldUntil: {type: string, format: date-time, nullable: true}
         canCancel: {type: boolean}
-        canAct: {type: boolean, description: "The caller submitted this held upload, so can move or discard it"}
-        destinations: {type: array, items: {$ref: '#/components/schemas/Destination'}, description: "For a held upload the caller can act on: where each offered location would put it"}
+        canSupplyPassword: {type: boolean, description: "The caller submitted this scan, which waits for its archive password"}
+        canAct: {type: boolean, description: "The caller submitted this held upload, or is an administrator, so can move or discard it"}
+        destinations: {type: array, items: {$ref: '#/components/schemas/Destination'}, description: "For a held upload the caller can act on: where each location offered to its submitter would put it"}
         findings: {type: array, items: {$ref: '#/components/schemas/Finding'}}
         timeline: {type: array, items: {$ref: '#/components/schemas/TimelineEvent'}}
     Event:

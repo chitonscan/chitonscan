@@ -903,15 +903,15 @@ func TestClaimHeld(t *testing.T) {
 	e.sql(t, fmt.Sprintf(`UPDATE scans SET completed_at = now() - interval '5 days',
 		placement_at = now() - interval '5 days' WHERE id = '%s'`, held.ID))
 
-	won, err := e.worker.ClaimHeld(ctx, held.ID)
+	won, err := e.worker.ClaimHeld(ctx, held.ID, nil)
 	must(t, err)
-	again, err := e.worker.ClaimHeld(ctx, held.ID)
+	again, err := e.worker.ClaimHeld(ctx, held.ID, nil)
 	must(t, err)
 	if !won || again {
 		t.Errorf("a held upload is claimed once: %v then %v", won, again)
 	}
 	for _, id := range []string{pending.ID, done.ID} {
-		if ok, err := e.worker.ClaimHeld(ctx, id); err != nil || ok {
+		if ok, err := e.worker.ClaimHeld(ctx, id, nil); err != nil || ok {
 			t.Errorf("a scan that is not held is not claimed: %v %v", ok, err)
 		}
 	}
@@ -1135,5 +1135,86 @@ func TestLatestSignatureVersion(t *testing.T) {
 	}
 	if got, err := e.ingress.LatestSignatureVersion(ctx); err != nil || got != "27200" {
 		t.Errorf("the newest that has one: %q, %v", got, err)
+	}
+}
+
+// An administrator's list is every scan, whoever's and whatever group's, and can be narrowed to any group or to none.
+func TestListAll(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	a, b := e.user(t, "alice"), e.user(t, "bob")
+	g := e.group(t, "one", false)
+	base := now().Add(-time.Hour)
+	var ids []string // newest first
+	for i, owner := range [][2]*string{{&a, nil}, {&b, &g}, {nil, &g}, {nil, nil}, {&b, nil}} {
+		sc := admitted(owner[0], owner[1], base.Add(time.Duration(i)*time.Second))
+		must(t, e.ingress.Insert(ctx, sc))
+		ids = append([]string{sc.ID}, ids...)
+	}
+	list := func(q ListQuery) []string {
+		t.Helper()
+		rows, err := e.web.List(ctx, q)
+		must(t, err)
+		out := []string{}
+		for _, r := range rows {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	// The database is this test's own, so every row is one of these.
+	for name, c := range map[string]struct {
+		q    ListQuery
+		want []string
+	}{
+		"every scan":            {ListQuery{All: true, UserID: a, Limit: 10}, ids},
+		"no group":              {ListQuery{All: true, Group: NoGroup, Limit: 10}, []string{ids[0], ids[1], ids[4]}},
+		"a group":               {ListQuery{All: true, Group: g, Limit: 10}, []string{ids[2], ids[3]}},
+		"not a group":           {ListQuery{All: true, Group: "x' OR true", Limit: 10}, []string{}},
+		"no group without All":  {ListQuery{UserID: a, Group: NoGroup, Limit: 10}, []string{}},
+		"a page":                {ListQuery{All: true, Limit: 2}, ids[:2]},
+		"with nothing to go on": {ListQuery{Limit: 10}, []string{}},
+	} {
+		if got := list(c.q); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+	first, err := e.web.List(ctx, ListQuery{All: true, Limit: 2})
+	must(t, err)
+	last := first[len(first)-1]
+	if got := list(ListQuery{All: true, Limit: 10, Before: &Cursor{ReceivedAt: last.ReceivedAt, ID: last.ID}}); !slices.Equal(got, ids[2:]) {
+		t.Errorf("the next page: %v, want %v", got, ids[2:])
+	}
+}
+
+// What record writes is written with the claim: its error leaves the upload held, and it is not called for a row that
+// is not claimed.
+func TestClaimHeldRecords(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	held, done := e.placementOf(t, "held", nil), e.placementOf(t, "done", nil)
+	boom := errors.New("boom")
+	won, err := e.web.ClaimHeld(ctx, held.ID, func(pgx.Tx) error { return boom })
+	if won || !errors.Is(err, boom) {
+		t.Errorf("a claim whose record fails: %v %v", won, err)
+	}
+	row, err := e.web.Get(ctx, held.ID)
+	must(t, err)
+	if row.Placement != "held" {
+		t.Errorf("after a failed record: %s", row.Placement)
+	}
+	calls := 0
+	record := func(pgx.Tx) error { calls++; return nil }
+	for _, c := range []struct {
+		id  string
+		won bool
+	}{{done.ID, false}, {held.ID, true}, {held.ID, false}} {
+		won, err := e.web.ClaimHeld(ctx, c.id, record)
+		must(t, err)
+		if won != c.won {
+			t.Errorf("claim of %s: %v", c.id, won)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("record was called %d times for one claim", calls)
 	}
 }

@@ -284,7 +284,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The scans the user may see, newest first */
+        /** The scans the user may see, newest first; for an administrator, every scan */
         get: operations["listScans"];
         put?: never;
         post?: never;
@@ -320,7 +320,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel a scan the user submitted */
+        /** Cancel a scan the user submitted, or for an administrator any scan */
         post: operations["cancelScan"];
         delete?: never;
         options?: never;
@@ -440,6 +440,23 @@ export interface paths {
         };
         /** The workers, and one worker's status */
         get: operations["opsWorkers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ui/api/ops/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every group, retired ones included, for an administrator's scan list */
+        get: operations["opsGroups"];
         put?: never;
         post?: never;
         delete?: never;
@@ -883,6 +900,11 @@ export interface components {
             stage?: string;
             part?: components["schemas"]["PartProgress"];
         };
+        ScanGroup: {
+            id: string;
+            name: string;
+            retired: boolean;
+        };
         PartProgress: {
             /** @description The parts with a result */
             done: number;
@@ -923,9 +945,11 @@ export interface components {
             /** Format: date-time */
             heldUntil?: string | null;
             canCancel?: boolean;
-            /** @description The caller submitted this held upload, so can move or discard it */
+            /** @description The caller submitted this scan, which waits for its archive password */
+            canSupplyPassword?: boolean;
+            /** @description The caller submitted this held upload, or is an administrator, so can move or discard it */
             canAct?: boolean;
-            /** @description For a held upload the caller can act on: where each offered location would put it */
+            /** @description For a held upload the caller can act on: where each location offered to its submitter would put it */
             destinations?: components["schemas"]["Destination"][];
             findings: components["schemas"]["Finding"][];
             timeline: components["schemas"]["TimelineEvent"][];
@@ -1501,6 +1525,7 @@ export interface operations {
     listScans: {
         parameters: {
             query?: {
+                /** @description A group's id, or for an administrator none, for the scans of no group */
                 group?: string;
                 outcome?: string;
                 /** @description Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case */
@@ -1746,6 +1771,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OpsWorkers"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    opsGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The groups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanGroup"][];
                 };
             };
             default: components["responses"]["Problem"];

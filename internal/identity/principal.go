@@ -116,16 +116,16 @@ func (s *Service) authSession(ctx context.Context, cookie string) (Principal, er
 	return p, nil
 }
 
-// SessionValid says whether the request's session cookie still names a live session: one that exists, is not revoked,
-// expired or idle, and whose user is not disabled. Unlike Authenticate it does not count as use: last_seen is not
-// written, so a caller that checks on a timer, such as an open event stream, does not keep the session alive.
-func (s *Service) SessionValid(r *http.Request) error {
+// SessionValid is the principal of the request's session cookie as it is now, if it still names a live session: one
+// that exists, is not revoked, expired or idle, and whose user is not disabled. Unlike Authenticate it does not count
+// as use: last_seen is not written, so a caller that checks on a timer, such as an open event stream, does not keep the
+// session alive.
+func (s *Service) SessionValid(r *http.Request) (Principal, error) {
 	c, err := r.Cookie(CookieName)
 	if err != nil || c.Value == "" {
-		return ErrInvalidCredentials
+		return Principal{}, ErrInvalidCredentials
 	}
-	_, err = s.readSession(r.Context(), c.Value)
-	return err
+	return s.readSession(r.Context(), c.Value)
 }
 
 // readSession resolves a session cookie without writing anything.
@@ -261,9 +261,13 @@ func (s *Service) CanSubmit(ctx context.Context, p Principal, group string) (Own
 	return Owner{ID: p.UserID, Group: id}, nil
 }
 
-// CanView is nil when the principal may see the scan: it is the user's own, or the principal has at least the rank of
-// view in the scan's group. Otherwise ErrForbidden, which the caller answers as not found.
+// CanView is nil when the principal may see the scan: it is an administrator's session, which sees every scan, or the
+// scan is the user's own, or the principal has at least the rank of view in the scan's group. Otherwise ErrForbidden,
+// which the caller answers as not found.
 func (s *Service) CanView(ctx context.Context, p Principal, scan ScanRef) error {
+	if p.IsAdmin {
+		return nil
+	}
 	if p.Kind != KindGroup && scan.UserID != "" && scan.UserID == p.UserID {
 		return nil
 	}
@@ -291,4 +295,10 @@ func (s *Service) IsSubmitter(p Principal, scan ScanRef) bool {
 		return scan.UserID == "" && scan.GroupID != "" && scan.GroupID == p.GroupID
 	}
 	return scan.UserID != "" && scan.UserID == p.UserID
+}
+
+// CanAct reports whether the principal may cancel the scan, or move or discard its held upload: its submitter, or an
+// administrator's session. IsAdmin is set only on a session, and only on web.
+func (s *Service) CanAct(p Principal, scan ScanRef) bool {
+	return p.IsAdmin || s.IsSubmitter(p, scan)
 }

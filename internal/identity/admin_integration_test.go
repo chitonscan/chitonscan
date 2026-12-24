@@ -746,12 +746,12 @@ func TestSessionValid(t *testing.T) {
 	}
 
 	user, live := fresh()
-	must(t, e.web.SessionValid(cookie2(live)))
+	must(t, errOf(e.web.SessionValid(cookie2(live))))
 
 	// Nearly idle is still valid, and checking it does not move last_seen.
 	seen := e.now().Add(-idle + 30*time.Second).Truncate(time.Microsecond) // what PostgreSQL stores
 	setSession(live, "last_seen", seen)
-	must(t, e.web.SessionValid(cookie2(live)))
+	must(t, errOf(e.web.SessionValid(cookie2(live))))
 	var got time.Time
 	e.one(t, fmt.Sprintf("SELECT last_seen FROM sessions WHERE user_id = '%s'", user), &got)
 	if !got.Equal(seen) {
@@ -768,7 +768,7 @@ func TestSessionValid(t *testing.T) {
 	} {
 		_, ck := fresh()
 		setSession(ck, change.column, change.at)
-		isErr(t, name, e.web.SessionValid(cookie2(ck)), ErrInvalidCredentials)
+		isErr(t, name, errOf(e.web.SessionValid(cookie2(ck))), ErrInvalidCredentials)
 	}
 	gone, ck := fresh()
 	conn, err := pgx.Connect(t.Context(), dbtest.ConnString(t, "postgres", e.name))
@@ -779,8 +779,8 @@ func TestSessionValid(t *testing.T) {
 	if _, err := conn.Exec(t.Context(), "UPDATE users SET disabled_at = $2 WHERE id = $1", gone, e.now()); err != nil {
 		t.Fatal(err)
 	}
-	isErr(t, "a disabled user", e.web.SessionValid(cookie2(ck)), ErrInvalidCredentials)
-	isErr(t, "an unknown cookie", e.web.SessionValid(cookie2(uniq("nope"))), ErrInvalidCredentials)
-	isErr(t, "no cookie", e.web.SessionValid(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)),
+	isErr(t, "a disabled user", errOf(e.web.SessionValid(cookie2(ck))), ErrInvalidCredentials)
+	isErr(t, "an unknown cookie", errOf(e.web.SessionValid(cookie2(uniq("nope")))), ErrInvalidCredentials)
+	isErr(t, "no cookie", errOf(e.web.SessionValid(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))),
 		ErrInvalidCredentials)
 }

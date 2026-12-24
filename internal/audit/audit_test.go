@@ -10,7 +10,7 @@ import (
 var designActions = []string{"token.create", "token.revoke", "user.create", "user.disable", "user.enable",
 	"user.delete", "user.role", "membership.set", "membership.remove", "group.create", "group.update", "group.retire",
 	"user.password_reset", "user.mfa_reset", "session.revoke_all", "user.bootstrap", "setting.set", "storage.set",
-	"storage.remove", "oidc_map.set", "blocklist.set"}
+	"storage.remove", "oidc_map.set", "blocklist.set", "scan.cancel", "scan.release", "scan.discard"}
 
 func TestActions(t *testing.T) {
 	if !slices.Equal(Actions, designActions) {

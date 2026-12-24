@@ -39,6 +39,7 @@ func routesNeeding() []route {
 		{"POST", "/ui/api/tokens", map[string]any{"label": "x", "expiresAt": "2099-01-01T00:00:00Z"}, needSession},
 		{"DELETE", "/ui/api/tokens/" + anID, nil, needSession},
 
+		{"GET", "/ui/api/ops/groups", nil, needAdmin},
 		{"GET", "/ui/api/ops/queue", nil, needAdmin},
 		{"GET", "/ui/api/ops/workers", nil, needAdmin},
 		{"GET", "/ui/api/ops/signatures", nil, needAdmin},
