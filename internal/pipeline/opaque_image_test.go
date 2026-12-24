@@ -267,10 +267,10 @@ func chinese(n int) []rune {
 		at := float64(binary.LittleEndian.Uint32(noise[4*i:])) / (1 << 32) * total
 		rank, _ := slices.BinarySearch(cumulative, at)
 		switch {
-		case i%8 == 7:
-			out[i] = '，'
 		case i%64 == 63:
 			out[i] = '\n'
+		case i%8 == 7:
+			out[i] = '，'
 		default:
 			out[i] = rune(0x4e00 + rank*7919%20000) // spread over the block, as common characters are
 		}
