@@ -73,7 +73,8 @@ func hang() {
 	time.Sleep(time.Hour)
 }
 
-// fakeMagika answers "txt", with its process id as the score, unless the head asks for something else.
+// fakeMagika answers "txt", with its process id as the score, unless the head asks for something else. A head that says
+// "say mp3" or "say eml", in single bytes or UTF-16, is answered so.
 func fakeMagika() {
 	if len(os.Args) > 1 {
 		fmt.Println("magika fake")
@@ -84,7 +85,12 @@ func fakeMagika() {
 		if err != nil {
 			return
 		}
+		plain := strings.NewReplacer("\x00", "", "\xff", "", "\xfe", "").Replace(string(s.head))
 		switch what := string(s.head); {
+		case strings.HasPrefix(plain, "say mp3"):
+			fmt.Println(`{"type":"mp3","score":0.9}`)
+		case strings.HasPrefix(plain, "say eml"):
+			fmt.Println(`{"type":"eml","score":0.9}`)
 		case strings.HasPrefix(what, "crash"):
 			os.Exit(3)
 		case strings.HasPrefix(what, "hang"):

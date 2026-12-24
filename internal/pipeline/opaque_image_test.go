@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -302,14 +303,17 @@ func gb18030(n int) []byte {
 }
 
 // Magic names a file as text from its start, so what follows is measured, against a threshold that real text stays
-// under. Each case is a file in an archive that is walked, and the file itself. Only type_unknown is asserted: the
-// content model may add reasons of its own.
+// under. Each case is a file in an archive that is walked, and the file itself. Only type_unknown is asserted, and for
+// the Chinese in UTF-16 that nothing disagrees: the content model may add reasons of its own to the others.
 func TestWalkedOpaqueText(t *testing.T) {
 	client := startInspector(t)
 	settings := config.Defaults()
 	small := file{"small.zip", string(zipOf(t, file{"hello.txt", "hello from a small zip\n"}))}
 
 	utf16Chinese := utf16LE(chinese(40000))
+	// More than magic reads of each end, on both sides of what it does not.
+	text := utf16LE([]rune(string(words(40000))))[2:]
+	hidden := slices.Concat(text, opaqueNoise(64<<10), text)
 	var m inspect.Meter
 	_, _ = m.Write(utf16Chinese)
 	if h := m.Highest(); h < inspect.OpaqueThreshold || h >= inspect.TextThreshold {
@@ -331,6 +335,8 @@ func TestWalkedOpaqueText(t *testing.T) {
 			true, true},
 		{"random bytes behind a UTF-16 byte-order mark", append([]byte{0xff, 0xfe}, opaqueNoise(20000)...), true, true},
 		{"Chinese in UTF-16", utf16Chinese, true, false},
+		{"Chinese in UTF-16 with no byte-order mark", utf16Chinese[2:], true, false},
+		{"random bytes within UTF-16 text", hidden, true, true},
 		{"Chinese in GB18030", gb18030(40000), true, false},
 		{"a zip of dense content", zipOf(t, file{"digits.txt", string(prose(100000))}), false, false},
 	}
@@ -364,6 +370,10 @@ func TestWalkedOpaqueText(t *testing.T) {
 		}
 		if caution := top.Found.Detail.Caution; slices.Contains(caution, inspect.ReasonTypeUnknown) != c.want {
 			t.Errorf("%s, alone: caution %q, want type_unknown %v", c.name, caution, c.want)
+		}
+		if strings.HasPrefix(c.name, "Chinese in UTF-16") && (len(top.Found.Detail.Caution) > 0 ||
+			slices.Contains(got.Result.Detail.Caution, inspect.ReasonTypeDisagreement)) {
+			t.Errorf("%s: caution %q, alone %q", c.name, got.Result.Detail.Caution, top.Found.Detail.Caution)
 		}
 	}
 
