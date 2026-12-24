@@ -15,6 +15,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
@@ -248,5 +249,133 @@ func TestWalkedOpaque(t *testing.T) {
 		if !slices.Equal(top.Found.Detail.Caution, c.want) {
 			t.Errorf("%s, alone: caution %q, want %q", c.name, top.Found.Detail.Caution, c.want)
 		}
+	}
+}
+
+// chinese is n characters of punctuated prose made of 3500 Han characters, the commoner ones far more often, as in
+// writing.
+func chinese(n int) []rune {
+	var cumulative []float64
+	total := 0.0
+	for i := range 3500 {
+		total += 1 / float64(i+12)
+		cumulative = append(cumulative, total)
+	}
+	noise := opaqueNoise(4 * n)
+	out := make([]rune, n)
+	for i := range out {
+		at := float64(binary.LittleEndian.Uint32(noise[4*i:])) / (1 << 32) * total
+		rank, _ := slices.BinarySearch(cumulative, at)
+		switch {
+		case i%8 == 7:
+			out[i] = '，'
+		case i%64 == 63:
+			out[i] = '\n'
+		default:
+			out[i] = rune(0x4e00 + rank*7919%20000) // spread over the block, as common characters are
+		}
+	}
+	return out
+}
+
+func utf16LE(s []rune) []byte {
+	out := []byte{0xff, 0xfe}
+	for _, u := range utf16.Encode(s) {
+		out = binary.LittleEndian.AppendUint16(out, u)
+	}
+	return out
+}
+
+// gb18030 is n characters of punctuated Chinese as GB18030 writes the common ones: a lead byte from 0xb0 to 0xd7 and a
+// second from 0xa1 to 0xfe.
+func gb18030(n int) []byte {
+	noise := opaqueNoise(2 * n)
+	var out []byte
+	for i := range n {
+		if i%8 == 7 {
+			out = append(out, 0xa3, 0xac) // a full-width comma
+			continue
+		}
+		out = append(out, 0xb0+noise[2*i]%40, 0xa1+noise[2*i+1]%94)
+	}
+	return out
+}
+
+// Magic names a file as text from its start, so what follows is measured, against a threshold that real text stays
+// under. Each case is a file in an archive that is walked, and the file itself. Only type_unknown is asserted: the
+// content model may add reasons of its own.
+func TestWalkedOpaqueText(t *testing.T) {
+	client := startInspector(t)
+	settings := config.Defaults()
+	small := file{"small.zip", string(zipOf(t, file{"hello.txt", "hello from a small zip\n"}))}
+
+	utf16Chinese := utf16LE(chinese(40000))
+	var m inspect.Meter
+	_, _ = m.Write(utf16Chinese)
+	if h := m.Highest(); h < inspect.OpaqueThreshold || h >= inspect.TextThreshold {
+		t.Fatalf("the UTF-16 prose is to lie between the thresholds: %.3f", h)
+	}
+
+	tail := slices.Concat(words(100000), opaqueNoise(65000))
+	cases := []struct {
+		name string
+		data []byte
+		text bool // magic names it
+		want bool
+	}{
+		{"4 KiB of text, then random bytes", slices.Concat(words(4096), opaqueNoise(8192)), true, true},
+		{"100000 bytes of text, then random bytes", tail, true, true},
+		{"4060 bytes of text, then random bytes", slices.Concat(words(4060), opaqueNoise(8192)), false, true},
+		{"1000 bytes of text, then random bytes", slices.Concat(words(1000), opaqueNoise(8192)), false, true},
+		{"an encrypted region after 8 KiB of text", slices.Concat(words(8000), encrypted(t, words(8192)), words(2000)),
+			true, true},
+		{"random bytes behind a UTF-16 byte-order mark", append([]byte{0xff, 0xfe}, opaqueNoise(20000)...), true, true},
+		{"Chinese in UTF-16", utf16Chinese, true, false},
+		{"Chinese in GB18030", gb18030(40000), true, false},
+		{"a zip of dense content", zipOf(t, file{"digits.txt", string(prose(100000))}), false, false},
+	}
+	for _, c := range cases {
+		p := New(client, evil{}, &fakeHashes{}, &memoryParts{}, 2, func() config.Settings { return settings })
+		a := Artefact{ScanID: "s", Reader: &memory{data: tarOf(t, small, file{"entry", string(c.data)})}}
+		prepared, err := p.Prepare(t.Context(), a)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if prepared.Split == nil || prepared.Type != "tar" {
+			t.Fatalf("%s: not to be walked: %+v", c.name, prepared)
+		}
+		a.Type, a.Split = prepared.Type, prepared.Split
+		got, err := p.Scan(t.Context(), a, func(queue.Part) error { return nil })
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if caution := got.Result.Detail.Caution; got.Result.Rejected ||
+			slices.Contains(caution, inspect.ReasonTypeUnknown) != c.want {
+			t.Errorf("%s, in an archive: caution %q, want type_unknown %v", c.name, caution, c.want)
+		}
+
+		// And the file as the artefact, with no entropy recorded: prepare measures it.
+		top, err := p.Prepare(t.Context(), Artefact{ScanID: "s", Reader: &memory{data: c.data}})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if (top.Magic == "text") != c.text {
+			t.Errorf("%s: magic %q, want text %v", c.name, top.Magic, c.text)
+		}
+		if caution := top.Found.Detail.Caution; slices.Contains(caution, inspect.ReasonTypeUnknown) != c.want {
+			t.Errorf("%s, alone: caution %q, want type_unknown %v", c.name, caution, c.want)
+		}
+	}
+
+	// Text above the file limit is chunked. It is not thereby unidentified.
+	settings.ScanMaxFileBytes = 64 << 10
+	p := New(client, evil{}, &fakeHashes{}, &memoryParts{}, 2, func() config.Settings { return settings })
+	got, err := p.Prepare(t.Context(), Artefact{ScanID: "s", Reader: &memory{data: tail}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caution := got.Found.Detail.Caution; !slices.Contains(caution, inspect.ReasonTypeUnknown) ||
+		slices.Contains(caution, ReasonChunkedUnidentified) {
+		t.Errorf("large text with a random tail: caution %q", caution)
 	}
 }

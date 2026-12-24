@@ -55,9 +55,9 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 		return Prepared{}, err
 	}
 	entropy := a.Entropy
-	if entropy == 0 && d.Unidentified && size > 0 {
+	if entropy == 0 && d.NeedsEntropy() && size > 0 {
 		// Not recorded: the job was queued before the entropy was kept, or the artefact has one byte value throughout. It is
-		// never taken for 0: an unidentified artefact is read once here.
+		// never taken for 0: an artefact whose reasons depend on it is read once here.
 		if entropy, err = p.measure(ctx, a.Reader); err != nil {
 			return Prepared{}, err
 		}

@@ -52,10 +52,21 @@ type Detection struct {
 	RAROffsets []int64
 }
 
-// WithEntropy adds the type_unknown reason to an unidentified artefact whose highest window entropy, from a Meter fed
-// in the pass that hashed it, is at least OpaqueThreshold: what clamd cannot see into.
+// NeedsEntropy reports that WithEntropy's answer depends on the entropy: the artefact is unidentified, or magic names
+// it text. Magic's own answer decides, not the agreed type, which the content model can make mail.
+func (d Detection) NeedsEntropy() bool {
+	return d.Unidentified || d.Magic == textType
+}
+
+// WithEntropy adds the type_unknown reason to an artefact whose highest window entropy, from a Meter fed in the pass
+// that hashed it, says that it holds what clamd cannot see into: at least OpaqueThreshold when it is unidentified, and
+// at least TextThreshold when magic names it text.
 func (d Detection) WithEntropy(highest float64) Detection {
-	if d.Unidentified && highest >= OpaqueThreshold && !slices.Contains(d.Reasons, ReasonTypeUnknown) {
+	threshold := OpaqueThreshold
+	if !d.Unidentified {
+		threshold = TextThreshold
+	}
+	if d.NeedsEntropy() && highest >= threshold && !slices.Contains(d.Reasons, ReasonTypeUnknown) {
 		d.Reasons = append(slices.Clone(d.Reasons), ReasonTypeUnknown)
 	}
 	return d

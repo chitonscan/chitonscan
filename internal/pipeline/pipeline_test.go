@@ -238,7 +238,8 @@ func TestPrepareChunkedUnidentified(t *testing.T) {
 		{"the model alone", inspect.Detection{Type: "text", Model: "text", Unidentified: true}, 5, max + 1, []string{"chunked_unidentified"}},
 		{"the model alone, packed", inspect.Detection{Type: "text", Model: "text", Unidentified: true}, 7.9, max + 1,
 			[]string{"type_unknown", "chunked_unidentified"}},
-		{"named by magic", inspect.Detection{Type: "text", Magic: "text"}, 7.9, max + 1, nil},
+		{"text, packed", inspect.Detection{Type: "text", Magic: "text"}, 7.9, max + 1, []string{"type_unknown"}},
+		{"text, plain", inspect.Detection{Type: "text", Magic: "text"}, 7.2, max + 1, nil},
 		{"named by the embedded search", inspect.Detection{Type: "pe", Embedded: "pe"}, 7.9, max + 1, nil},
 		{"the methods disagree", inspect.Detection{Type: "pe", Magic: "pe", Reasons: []string{inspect.ReasonTypeDisagreement}}, 5, max + 1,
 			[]string{"type_disagreement", "chunked_unidentified"}},
@@ -255,8 +256,9 @@ func TestPrepareChunkedUnidentified(t *testing.T) {
 	}
 }
 
-// A job queued before the entropy was recorded has none: it is not taken for 0. An unidentified artefact is read once
-// to measure it, beyond the read that detection makes, and one that is named, or whose entropy is recorded, is not read.
+// A job queued before the entropy was recorded has none: it is not taken for 0. An artefact that is unidentified, or that
+// magic names text, is read once to measure it, beyond the read that detection makes, and one otherwise named, or empty,
+// or whose entropy is recorded, is not read.
 func TestPrepareWithoutRecordedEntropy(t *testing.T) {
 	packed := noise(5000)
 	plain := bytes.Repeat([]byte("plain words "), 400)
@@ -272,7 +274,11 @@ func TestPrepareWithoutRecordedEntropy(t *testing.T) {
 		{"not recorded, plain", inspect.Detection{Unidentified: true}, plain, 0, nil, 2},
 		{"recorded, packed", inspect.Detection{Unidentified: true}, packed, 7.9, []string{"type_unknown"}, 1},
 		{"recorded, plain, whatever it holds", inspect.Detection{Unidentified: true}, packed, 5, nil, 1},
-		{"not recorded, named", inspect.Detection{Type: "text", Magic: "text"}, packed, 0, nil, 1},
+		{"not recorded, text, packed", inspect.Detection{Type: "text", Magic: "text"}, packed, 0, []string{"type_unknown"}, 2},
+		{"not recorded, text, plain", inspect.Detection{Type: "text", Magic: "text"}, plain, 0, nil, 2},
+		{"not recorded, mail", inspect.Detection{Type: "eml", Magic: "text", Model: "eml"}, packed, 0, []string{"type_unknown"}, 2},
+		{"recorded, text", inspect.Detection{Type: "text", Magic: "text"}, packed, 5, nil, 1},
+		{"not recorded, named", inspect.Detection{Type: "zip", Magic: "zip"}, packed, 0, nil, 1},
 		{"not recorded, empty", inspect.Detection{Unidentified: true}, nil, 0, nil, 1},
 	} {
 		m := &memory{data: c.data}
@@ -281,6 +287,27 @@ func TestPrepareWithoutRecordedEntropy(t *testing.T) {
 		got, err := p.Prepare(t.Context(), Artefact{Reader: m, Entropy: c.entropy})
 		if err != nil || !slices.Equal(got.Found.Detail.Caution, c.want) || m.opens != c.opens {
 			t.Errorf("%s: %v, %v, opened %d times; want %v, %d", c.name, got.Found.Detail.Caution, err, m.opens, c.want, c.opens)
+		}
+	}
+}
+
+// opensOnce fails every Open after the first, which is detection's.
+type opensOnce struct{ memory }
+
+func (o *opensOnce) Open(ctx context.Context) (io.ReadCloser, error) {
+	if o.opens > 0 {
+		return nil, errors.New("gone")
+	}
+	return o.memory.Open(ctx)
+}
+
+// An artefact that cannot be read to be measured is an error, never a result without the reason.
+func TestPrepareEntropyReadFails(t *testing.T) {
+	for _, d := range []inspect.Detection{{Unidentified: true}, {Type: "text", Magic: "text"}} {
+		p := pipelineWith(&fakeInspector{d: d}, &fakeEngine{}, &fakeHashes{}, nil)
+		_, err := p.Prepare(t.Context(), Artefact{Reader: &opensOnce{memory{data: noise(5000)}}})
+		if err == nil || !strings.Contains(err.Error(), "gone") {
+			t.Errorf("magic %q: %v", d.Magic, err)
 		}
 	}
 }
