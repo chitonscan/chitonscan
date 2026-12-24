@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -120,8 +121,10 @@ func (s *Server) listScans(w http.ResponseWriter, r *http.Request, p identity.Pr
 	if utf8.RuneCountInString(q.Search) > 100 {
 		return problem.With(problem.Schema, "q is at most 100 characters")
 	}
-	if strings.ContainsRune(q.Search, 0) { // Postgres refuses text with a NUL, which would read as a database outage
-		return problem.With(problem.Schema, "q has no NUL character")
+	// No searched value holds a control character, and the search separates them with one. Postgres also refuses text
+	// with a NUL, which would read as a database outage.
+	if strings.ContainsFunc(q.Search, unicode.IsControl) {
+		return problem.With(problem.Schema, "q has no control character")
 	}
 	if b := r.URL.Query().Get("before"); b != "" {
 		if q.Before, err = decodeCursor(b); err != nil {

@@ -144,7 +144,7 @@ paths:
       parameters:
       - {name: group, in: query, description: "A group's id, or for an administrator none, for the scans of no group", schema: {type: string}}
       - {name: outcome, in: query, schema: {type: string}}
-      - {name: q, in: query, description: 'Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case', schema: {type: string, maxLength: 100}}
+      - {name: q, in: query, description: 'Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case; with a control character it is refused', schema: {type: string, maxLength: 100}}
       - {name: before, in: query, description: The cursor of the last row of the previous page, schema: {type: string}}
       - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
       responses:

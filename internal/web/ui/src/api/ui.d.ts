@@ -1528,7 +1528,7 @@ export interface operations {
                 /** @description A group's id, or for an administrator none, for the scans of no group */
                 group?: string;
                 outcome?: string;
-                /** @description Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case */
+                /** @description Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case; with a control character it is refused */
                 q?: string;
                 /** @description The cursor of the last row of the previous page */
                 before?: string;

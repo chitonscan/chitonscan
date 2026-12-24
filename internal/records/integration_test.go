@@ -4,6 +4,7 @@ package records
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -451,7 +452,7 @@ func TestList(t *testing.T) {
 
 // TestMetadata: the metadata of a scan is written with the row, read back as it was, and an empty one is NULL. A search
 // matches the file name and the repository, component and version in any case, takes %, _ and \\ as text, looks at
-// nothing but the caller's own scans, and does not look at the other keys.
+// nothing across two of them, at nothing but the caller's own scans, and does not look at the other keys.
 func TestMetadata(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
@@ -508,6 +509,9 @@ func TestMetadata(t *testing.T) {
 	found("1.4", layer)                     // the version
 	found("feedbeef")                       // the digest is not searched
 	found("sha256")                         // nor a key
+	found("gzexample")                      // nothing across the file name and the repository
+	found("appweb")                         // nor the repository and the component
+	found("web1.4")                         // nor the component and the version
 	found("100%", percent)                  // % is text
 	found("%", percent)                     // as a pattern it would match every scan
 	found("_", percent)                     // likewise
@@ -821,6 +825,63 @@ func TestPendingCallbacks(t *testing.T) {
 	must(t, rows.Err())
 	if !strings.Contains(plan.String(), "scans_callback_pending") {
 		t.Errorf("the plan does not read the partial index:\n%s", plan.String())
+	}
+}
+
+// lastQuery keeps the statement and arguments of the last query sent through its pool.
+type lastQuery struct {
+	sql  string
+	args []any
+}
+
+func (q *lastQuery) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	q.sql, q.args = d.SQL, d.Args
+	return ctx
+}
+
+func (q *lastQuery) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestListSearchPlan: a search's condition is the expression of the index scans_search, and the search leaves no
+// prepared statement behind, which PostgreSQL could give a plan made for any term.
+func TestListSearchPlan(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	cfg, err := pgxpool.ParseConfig(dbtest.ConnString(t, "chitond_web", e.name))
+	must(t, err)
+	sent := &lastQuery{}
+	cfg.ConnConfig.Tracer, cfg.MaxConns = sent, 1
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	must(t, err)
+	t.Cleanup(pool.Close)
+
+	_, err = New(pool).List(ctx, ListQuery{All: true, Search: "needle", Limit: 50})
+	must(t, err)
+	query, args := sent.sql, sent.args
+	if len(args) > 0 {
+		if _, ok := args[0].(pgx.QueryExecMode); ok {
+			args = args[1:]
+		}
+	}
+
+	var prepared int
+	must(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_prepared_statements
+		WHERE strpos(statement, 'ILI' || 'KE') > 0`).Scan(&prepared))
+	if prepared != 0 {
+		t.Errorf("%d prepared statements of a search, want none", prepared)
+	}
+
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	// With few rows the planner would read them all, or walk the index of their order.
+	_, err = tx.Exec(ctx, "SET LOCAL enable_seqscan = off; SET LOCAL enable_indexscan = off")
+	must(t, err)
+	rows, err := tx.Query(ctx, "EXPLAIN "+query, args...)
+	must(t, err)
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	must(t, err)
+	if !strings.Contains(strings.Join(plan, "\n"), "scans_search") {
+		t.Errorf("the plan does not read scans_search:\n%s", strings.Join(plan, "\n"))
 	}
 }
 
