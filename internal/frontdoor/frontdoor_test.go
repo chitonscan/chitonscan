@@ -341,7 +341,8 @@ func TestSubmitStream(t *testing.T) {
 	}
 	const sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
 	if job.Phase != queue.PhaseActive || job.Stage != queue.StagePrepare || job.Task != queue.KindPrepare ||
-		job.SHA256 != sha || job.SHA1 == "" || job.MD5 == "" || job.Size != 5 || job.Owner != "u-alice" ||
+		job.SHA256 != sha || job.SHA1 == "" || job.MD5 == "" || job.Size != 5 || job.Entropy < 1.9 || job.Entropy > 2 || // "hello"
+		job.Owner != "u-alice" ||
 		job.Submitter != "t-alice" || job.Via != "api" || job.QueuedUntil < time.Now().Unix()+3600 {
 		t.Errorf("job: %+v", job)
 	}

@@ -85,7 +85,7 @@ func TestAgree(t *testing.T) {
 		{"pdf", "pe", "", "pdf", ReasonTypeDisagreement},
 		{"", "png", "zip", "png", ReasonTypeDisagreement},
 		{"docx", "xlsx", "zip", "docx", ReasonTypeDisagreement},
-		{"", "", "", "", ReasonTypeUnknown},
+		{"", "", "", "", ""},
 	} {
 		got, reasons := agree(c.magic, c.model, c.embedded)
 		if got != c.want || strings.Join(reasons, ",") != c.reason {

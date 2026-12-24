@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/inspect"
 	"github.com/chitonscan/chitonscan/internal/netguard"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
@@ -276,7 +277,7 @@ func (f *fake) SetPhase(ctx context.Context, id string, ch queue.PhaseChange) er
 	if len(ch.Passwords) > 0 {
 		f.passwords[id] = ch.Passwords
 	}
-	j.SHA256, j.SHA1, j.MD5, j.Size = ch.SHA256, ch.SHA1, ch.MD5, ch.Size
+	j.SHA256, j.SHA1, j.MD5, j.Size, j.Entropy = ch.SHA256, ch.SHA1, ch.MD5, ch.Size, ch.Entropy
 	return nil
 }
 
@@ -468,7 +469,9 @@ func (f *fake) Put(ctx context.Context, key string, r io.Reader, max int64) (sto
 		done(f, id)
 	}
 	s256, s1, m := sha256.Sum256(b), sha1.Sum(b), md5.Sum(b) //nolint:gosec // as the store's hashes
-	return store.Hashes{SHA256: s256[:], SHA1: s1[:], MD5: m[:], Size: int64(len(b))}, nil
+	var meter inspect.Meter
+	_, _ = meter.Write(b)
+	return store.Hashes{SHA256: s256[:], SHA1: s1[:], MD5: m[:], Size: int64(len(b)), Entropy: meter.Highest()}, nil
 }
 
 func (f *fake) DeleteScan(_ context.Context, id string, _ bool) error {

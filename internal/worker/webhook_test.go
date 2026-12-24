@@ -57,7 +57,7 @@ func TestPrepareFetchesAWebhook(t *testing.T) {
 	}
 	j := e.f.job("s")
 	sum := hex.EncodeToString(mustSum("the artefact"))
-	if j.SHA256 != sum || j.Size != 12 || j.Stage != queue.StageScan || j.Outcome != "" {
+	if j.SHA256 != sum || j.Size != 12 || j.Entropy <= 0 || j.Stage != queue.StageScan || j.Outcome != "" {
 		t.Errorf("job %+v", j)
 	}
 	if e.p.got.Hashes.SHA256 != sum || e.p.got.Reader.Size() != 12 {

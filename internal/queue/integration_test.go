@@ -107,7 +107,7 @@ func TestJobRecordRoundTrip(t *testing.T) {
 	c := NewClient(rdb)
 	want := Job{ID: "s1", Phase: "active", Stage: "parts", Task: "scan:resume", Group: "g", Owner: "o", Submitter: "u",
 		Via: "webhook", Storage: "loc", Target: "a/b", Ref: true, Origin: `{"etag":"x"}`, InPlace: true,
-		SHA256: "a", SHA1: "b", MD5: "c", Size: 1 << 40, Format: "zip", Split: `{"stride":1}`, Profile: "p",
+		SHA256: "a", SHA1: "b", MD5: "c", Size: 1 << 40, Entropy: 7.951904585977, Format: "zip", Split: `{"stride":1}`, Profile: "p",
 		WebhookJSON: `{"url":"u"}`, NoCache: true, Outcome: "clean", Reason: "r", Placed: "held", QueuedUntil: 1,
 		Deadline: 2, WaitUntil: 3, ExpiresAt: 4, JobID: "j"}
 	if err := rdb.HSet(t.Context(), jobKey("s1"), &want).Err(); err != nil {
@@ -259,13 +259,13 @@ func TestSetPhase(t *testing.T) {
 		t.Error("a move setPhase does not make was accepted")
 	}
 	reserve(t, c, "s1", "o")
-	err := c.SetPhase(ctx, "s1", PhaseChange{From: PhaseReserved, To: PhaseActive, SHA256: "h", Size: 9,
+	err := c.SetPhase(ctx, "s1", PhaseChange{From: PhaseReserved, To: PhaseActive, SHA256: "h", Size: 9, Entropy: 7.25,
 		Set: Job{Stage: StagePrepare, Task: KindPrepare}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	j := mustJob(t, c, "s1")
-	if j.Phase != PhaseActive || j.Stage != StagePrepare || j.Task != KindPrepare || j.SHA256 != "h" || j.Size != 9 {
+	if j.Phase != PhaseActive || j.Stage != StagePrepare || j.Task != KindPrepare || j.SHA256 != "h" || j.Size != 9 || j.Entropy != 7.25 {
 		t.Errorf("after the move: %+v", j)
 	}
 

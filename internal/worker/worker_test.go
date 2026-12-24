@@ -48,7 +48,7 @@ func TestPrepareClean(t *testing.T) {
 	if _, ok := e.f.parts["s"][keyPrepare]; !ok {
 		t.Error("what prepare found is kept under prepare")
 	}
-	if e.p.got.SignatureVersion != "daily-1" || e.p.got.Reader.Size() != 5 || e.p.got.Hashes.SHA256 != "ab" {
+	if e.p.got.SignatureVersion != "daily-1" || e.p.got.Reader.Size() != 5 || e.p.got.Hashes.SHA256 != "ab" || e.p.got.Entropy != 6.5 {
 		t.Errorf("artefact %+v", e.p.got)
 	}
 	// Running is set before scan is queued.

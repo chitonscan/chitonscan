@@ -54,6 +54,15 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	if err != nil {
 		return Prepared{}, err
 	}
+	entropy := a.Entropy
+	if entropy == 0 && d.Unidentified && size > 0 {
+		// Not recorded: the job was queued before the entropy was kept, or the artefact has one byte value throughout. It is
+		// never taken for 0: an unidentified artefact is read once here.
+		if entropy, err = p.measure(ctx, a.Reader); err != nil {
+			return Prepared{}, err
+		}
+	}
+	d = d.WithEntropy(entropy)
 	out := Prepared{Type: d.Type, Magic: d.Magic, Model: d.Model, Embedded: d.Embedded}
 	found := &out.Found
 	found.Detail = Detail{Caution: d.Reasons, EmbeddedSkipped: d.EmbeddedSkipped, SignatureVersion: a.SignatureVersion}
@@ -73,7 +82,7 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 
 	large := size > int64(s.ScanMaxFileBytes)
 	chunked := reason == "" && large && chunkable(d.Type)
-	if chunked && (d.Type == "" || slices.Contains(d.Reasons, inspect.ReasonTypeDisagreement)) {
+	if chunked && (d.Unidentified || slices.Contains(d.Reasons, inspect.ReasonTypeDisagreement)) {
 		found.Detail.Caution = append(slices.Clone(d.Reasons), ReasonChunkedUnidentified)
 	}
 
@@ -227,6 +236,20 @@ func (p *Pipeline) detect(ctx context.Context, r Reader, embeddedMax int64) (ins
 		return inspect.Detection{}, fmt.Errorf("pipeline: type detection: %w", err)
 	}
 	return d, nil
+}
+
+// measure reads the artefact through a meter, for its highest window entropy.
+func (p *Pipeline) measure(ctx context.Context, r Reader) (float64, error) {
+	stream, err := r.Open(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("pipeline: opening the artefact: %w", err)
+	}
+	defer func() { _ = stream.Close() }()
+	var m inspect.Meter
+	if _, err := io.Copy(&m, stream); err != nil {
+		return 0, fmt.Errorf("pipeline: reading the artefact: %w", err)
+	}
+	return m.Highest(), nil
 }
 
 // readRange reads the n bytes at off. The result is not nil, even when n is 0.

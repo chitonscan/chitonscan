@@ -65,7 +65,7 @@ func (w *Worker) fetch(ctx context.Context, job *queue.Job) (done bool, err erro
 	change := queue.PhaseChange{
 		From: queue.PhaseActive, To: queue.PhaseActive,
 		SHA256: hex.EncodeToString(hashes.SHA256), SHA1: hex.EncodeToString(hashes.SHA1),
-		MD5: hex.EncodeToString(hashes.MD5), Size: hashes.Size,
+		MD5: hex.EncodeToString(hashes.MD5), Size: hashes.Size, Entropy: hashes.Entropy,
 	}
 	if err := w.Queue.SetPhase(ctx, job.ID, change); err != nil {
 		if errors.Is(err, queue.ErrAlreadyDecided) {
@@ -74,6 +74,7 @@ func (w *Worker) fetch(ctx context.Context, job *queue.Job) (done bool, err erro
 		return false, w.fromQueue(ctx, err)
 	}
 	job.SHA256, job.SHA1, job.MD5, job.Size = change.SHA256, change.SHA1, change.MD5, change.Size
+	job.Entropy = change.Entropy
 	return false, nil
 }
 

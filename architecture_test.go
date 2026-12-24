@@ -41,6 +41,7 @@ var libraries = map[string][]string{
 	"github.com/redis/go-redis":           {"internal/queue", "internal/cache", "internal/identity", "internal/web", "cmd/chitond"},
 	"github.com/elastic/go-seccomp-bpf":   {"cmd/inspect-exec"},
 	"github.com/gabriel-vasile/mimetype":  {"internal/inspect"},
+	"github.com/ProtonMail/go-crypto":     {"internal/inspect"},
 	"github.com/prometheus/client_golang": {"internal/obs"},
 	"sigs.k8s.io/yaml":                    {"internal/config"},
 	"golang.org/x/sync":                   {"cmd/chitond"},

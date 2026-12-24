@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/inspect"
 )
 
 // The compose stack's SeaweedFS identity (deploy/compose/seaweedfs/s3.json).
@@ -138,6 +139,11 @@ func TestPut(t *testing.T) {
 		if h.Size != int64(size) || !bytes.Equal(h.SHA256, s256[:]) || !bytes.Equal(h.SHA1, s1[:]) ||
 			!bytes.Equal(h.MD5, s5[:]) {
 			t.Errorf("%d bytes: hashes or size do not match the body", size)
+		}
+		var m inspect.Meter
+		_, _ = m.Write(body)
+		if h.Entropy != m.Highest() || (size >= 1024 && h.Entropy < inspect.OpaqueThreshold) {
+			t.Errorf("%d bytes: entropy %v, want %v of random bytes", size, h.Entropy, m.Highest())
 		}
 		r, err := s.Get(ctx, key)
 		if err != nil {

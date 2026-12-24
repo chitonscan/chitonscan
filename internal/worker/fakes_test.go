@@ -18,6 +18,7 @@ import (
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/engine"
+	"github.com/chitonscan/chitonscan/internal/inspect"
 	"github.com/chitonscan/chitonscan/internal/notify"
 	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/pipeline"
@@ -85,7 +86,7 @@ func (f *fake) active(id string, body []byte) *queue.Job {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	j := &queue.Job{ID: id, Phase: queue.PhaseActive, Stage: queue.StagePrepare, Task: queue.KindPrepare, Via: "api",
-		SHA256: "ab", Size: int64(len(body)), Profile: f.profile, QueuedUntil: time.Now().Add(time.Hour).Unix()}
+		SHA256: "ab", Entropy: 6.5, Size: int64(len(body)), Profile: f.profile, QueuedUntil: time.Now().Add(time.Hour).Unix()}
 	f.jobs[id] = j
 	f.objects[originalKey(id)] = body
 	cp := *j
@@ -132,7 +133,7 @@ func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) erro
 		f.passwords[id] = ch.Passwords
 	}
 	if ch.SHA256 != "" {
-		j.SHA256, j.SHA1, j.MD5, j.Size = ch.SHA256, ch.SHA1, ch.MD5, ch.Size
+		j.SHA256, j.SHA1, j.MD5, j.Size, j.Entropy = ch.SHA256, ch.SHA1, ch.MD5, ch.Size, ch.Entropy
 	}
 	s := ch.Set
 	if s.Stage != "" {
@@ -309,7 +310,9 @@ func (f *fake) Put(_ context.Context, key string, r io.Reader, max int64) (store
 	defer f.mu.Unlock()
 	f.objects[key] = b
 	sum := sha256.Sum256(b)
-	return store.Hashes{SHA256: sum[:], Size: int64(len(b))}, nil
+	var meter inspect.Meter
+	_, _ = meter.Write(b)
+	return store.Hashes{SHA256: sum[:], Size: int64(len(b)), Entropy: meter.Highest()}, nil
 }
 
 func (f *fake) Get(_ context.Context, key string) (io.ReadCloser, error) {

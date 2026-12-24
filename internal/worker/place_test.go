@@ -441,7 +441,7 @@ func TestOpenReference(t *testing.T) {
 	if err != nil || done {
 		t.Fatalf("%v %v", done, err)
 	}
-	if string(e.f.objects[originalKey("s")]) != "hello" || e.f.jobs["s"].InPlace || e.f.jobs["s"].SHA256 == "" || job.Size != 5 {
+	if string(e.f.objects[originalKey("s")]) != "hello" || e.f.jobs["s"].InPlace || e.f.jobs["s"].SHA256 == "" || job.Size != 5 || job.Entropy < 1.9 || job.Entropy > 2 {
 		t.Errorf("job %+v", e.f.jobs["s"])
 	}
 
