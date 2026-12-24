@@ -10,9 +10,11 @@ import (
 	"github.com/gabriel-vasile/mimetype"
 )
 
-// magicVersion goes into the scan profile. The number after the library's version changes with the detectors added
-// here.
-const magicVersion = "mimetype 1.4.17, detectors 4"
+// magicVersion goes into the scan profile, so that a verdict cached under another is not reused. The number after the
+// library's version changes with the detectors added here and with the rules that decide from the bytes what a file is
+// named or flagged for: the keyring check, and the entropy windows and threshold (entropy.go). 4 was the version with
+// the ld.so.cache detector.
+const magicVersion = "mimetype 1.4.17, detectors 5"
 
 // diskMIME starts the MIME type of each disk mark's detector.
 const diskMIME = "application/x-chitonscan-"
@@ -43,9 +45,9 @@ var registerDetectors = sync.OnceFunc(func() {
 // detectMagic returns the MIME type of an artefact and the types it is built on, nearest first.
 func detectMagic(size int64, head, tail []byte) []string {
 	registerDetectors()
-	// The cache of the dynamic linker is known by its structure, which a detector given the head only cannot check.
-	if isLdSoCache(size, head) {
-		return []string{ldSoCacheMIME}
+	// A keyring is known by reading all of it, which a detector given the head only cannot do.
+	if isOpenPGPKeyring(size, head, tail) {
+		return []string{openPGPMIME}
 	}
 	// A fixed VHD is the disk's content followed by a footer, and a detector is given the head only.
 	if len(tail) >= vhdFooter && bytes.HasPrefix(tail[len(tail)-vhdFooter:], []byte("conectix")) {

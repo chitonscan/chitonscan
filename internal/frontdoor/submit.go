@@ -416,7 +416,7 @@ func (s *Server) finish(ctx context.Context, sub Submission, row *records.Scan, 
 	err := s.Queue.SetPhase(ctx, row.ID, queue.PhaseChange{
 		From: queue.PhaseReserved, To: queue.PhaseActive,
 		SHA256: hex.EncodeToString(hashes.SHA256), SHA1: hex.EncodeToString(hashes.SHA1),
-		MD5: hex.EncodeToString(hashes.MD5), Size: hashes.Size,
+		MD5: hex.EncodeToString(hashes.MD5), Size: hashes.Size, Entropy: hashes.Entropy,
 		Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare},
 	})
 	decided := errors.Is(err, queue.ErrAlreadyDecided)

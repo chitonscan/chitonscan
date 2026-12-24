@@ -58,6 +58,8 @@ type Artefact struct {
 	ScanID string // names the parts a walk writes
 	Reader Reader
 	Hashes Hashes
+	// Entropy is the highest window entropy of the artefact, as the job record keeps it (see inspect.Meter).
+	Entropy float64
 	// Type is the one Prepare agreed, as the job record keeps it; Prepare does not read it.
 	Type string
 	// Split is the job record's, for an artefact scanned in chunks or walked; nil for one scanned whole.

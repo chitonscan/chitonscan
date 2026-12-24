@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	"github.com/chitonscan/chitonscan/internal/inspect"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/obs"
@@ -122,6 +123,8 @@ func (s *Store) key(k string) string { return s.prefix + k }
 type Hashes struct {
 	SHA256, SHA1, MD5 []byte
 	Size              int64
+	// Entropy is the highest entropy of any window of the content, from a Meter fed in the same pass.
+	Entropy float64
 }
 
 // partSize is the size of every part but the last when putting at most limit bytes: 16 MiB, or more when limit would
@@ -135,14 +138,15 @@ func partSize(limit int64) int64 {
 // Hash reads r and returns its hashes as Put would, storing nothing. More than max bytes fails with ErrTooLarge.
 func Hash(r io.Reader, max int64) (Hashes, error) {
 	h256, h1, h5 := sha256.New(), sha1.New(), md5.New() //nolint:gosec // reported hashes
-	n, err := io.Copy(io.MultiWriter(h256, h1, h5), io.LimitReader(r, max+1))
+	var meter inspect.Meter
+	n, err := io.Copy(io.MultiWriter(h256, h1, h5, &meter), io.LimitReader(r, max+1))
 	if err != nil {
 		return Hashes{}, fmt.Errorf("store: hash: %w", err)
 	}
 	if n > max {
 		return Hashes{}, ErrTooLarge
 	}
-	return Hashes{SHA256: h256.Sum(nil), SHA1: h1.Sum(nil), MD5: h5.Sum(nil), Size: n}, nil
+	return Hashes{SHA256: h256.Sum(nil), SHA1: h1.Sum(nil), MD5: h5.Sum(nil), Size: n, Entropy: meter.Highest()}, nil
 }
 
 // Put streams r to key, tagged chitonscan=working, hashing as it goes, and returns the hashes. More than max bytes
@@ -151,8 +155,11 @@ func Hash(r io.Reader, max int64) (Hashes, error) {
 func (s *Store) Put(ctx context.Context, key string, r io.Reader, max int64) (Hashes, error) {
 	h256, h1, h5 := sha256.New(), sha1.New(), md5.New() //nolint:gosec // reported hashes
 	var n int64
-	in := io.TeeReader(io.LimitReader(r, max+1), io.MultiWriter(h256, h1, h5, (*counter)(&n)))
-	sum := func() Hashes { return Hashes{SHA256: h256.Sum(nil), SHA1: h1.Sum(nil), MD5: h5.Sum(nil), Size: n} }
+	var meter inspect.Meter
+	in := io.TeeReader(io.LimitReader(r, max+1), io.MultiWriter(h256, h1, h5, &meter, (*counter)(&n)))
+	sum := func() Hashes {
+		return Hashes{SHA256: h256.Sum(nil), SHA1: h1.Sum(nil), MD5: h5.Sum(nil), Size: n, Entropy: meter.Highest()}
+	}
 
 	buf := make([]byte, partSize(max))
 	k := s.key(key)

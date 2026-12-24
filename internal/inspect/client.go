@@ -148,6 +148,7 @@ func (c *Client) Detect(ctx context.Context, in DetectInput) (Detection, error) 
 		}
 	}
 	d.Type, d.Reasons = agree(d.Magic, d.Model, d.Embedded)
+	d.Unidentified = d.Magic == "" && d.Embedded == ""
 	d.Reasons = append(d.Reasons, inspectFound(d.Type, size, found)...)
 	return d, nil
 }

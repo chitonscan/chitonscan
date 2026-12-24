@@ -222,26 +222,65 @@ func TestRejectedUntilItCanBeScanned(t *testing.T) {
 	}
 }
 
-// A file scanned in chunks whose type no method names, or on which they disagree, is flagged.
+// A file scanned in chunks that neither magic nor the embedded search names, or on which the methods disagree, is
+// flagged. The content model's answer alone does not name a file.
 func TestPrepareChunkedUnidentified(t *testing.T) {
 	max := int64(config.Defaults().ScanMaxFileBytes)
 	for _, c := range []struct {
-		typ     string
-		reasons []string
+		name    string
+		d       inspect.Detection
+		entropy float64
 		size    int64
 		want    []string
 	}{
-		{"", []string{inspect.ReasonTypeUnknown}, max + 1, []string{"type_unknown", "chunked_unidentified"}},
-		{"pe", []string{inspect.ReasonTypeDisagreement}, max + 1, []string{"type_disagreement", "chunked_unidentified"}},
-		{"pe", []string{inspect.ReasonPolyglot}, max + 1, []string{"polyglot"}},
-		{"pe", nil, max + 1, nil},
-		{"", []string{inspect.ReasonTypeUnknown}, max, []string{"type_unknown"}},
+		{"no method, packed", inspect.Detection{Unidentified: true}, 7.9, max + 1, []string{"type_unknown", "chunked_unidentified"}},
+		{"no method, plain", inspect.Detection{Unidentified: true}, 5, max + 1, []string{"chunked_unidentified"}},
+		{"the model alone", inspect.Detection{Type: "text", Model: "text", Unidentified: true}, 5, max + 1, []string{"chunked_unidentified"}},
+		{"the model alone, packed", inspect.Detection{Type: "text", Model: "text", Unidentified: true}, 7.9, max + 1,
+			[]string{"type_unknown", "chunked_unidentified"}},
+		{"named by magic", inspect.Detection{Type: "text", Magic: "text"}, 7.9, max + 1, nil},
+		{"named by the embedded search", inspect.Detection{Type: "pe", Embedded: "pe"}, 7.9, max + 1, nil},
+		{"the methods disagree", inspect.Detection{Type: "pe", Magic: "pe", Reasons: []string{inspect.ReasonTypeDisagreement}}, 5, max + 1,
+			[]string{"type_disagreement", "chunked_unidentified"}},
+		{"polyglot", inspect.Detection{Type: "pe", Magic: "pe", Reasons: []string{inspect.ReasonPolyglot}}, 5, max + 1, []string{"polyglot"}},
+		{"not chunked, packed", inspect.Detection{Unidentified: true}, 7.9, max, []string{"type_unknown"}},
+		{"not chunked, plain", inspect.Detection{Unidentified: true}, 5, max, nil},
 	} {
-		i := &fakeInspector{d: inspect.Detection{Type: c.typ, Reasons: c.reasons}}
+		i := &fakeInspector{d: c.d}
 		p := pipelineWith(i, &fakeEngine{}, &fakeHashes{}, nil)
-		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: []byte("content"), size: c.size}})
+		got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: []byte("content"), size: c.size}, Entropy: c.entropy})
 		if err != nil || !slices.Equal(got.Found.Detail.Caution, c.want) {
-			t.Errorf("%q %v of %d bytes: %v, %v; want %v", c.typ, c.reasons, c.size, got.Found.Detail.Caution, err, c.want)
+			t.Errorf("%s: %v, %v; want %v", c.name, got.Found.Detail.Caution, err, c.want)
+		}
+	}
+}
+
+// A job queued before the entropy was recorded has none: it is not taken for 0. An unidentified artefact is read once
+// to measure it, beyond the read that detection makes, and one that is named, or whose entropy is recorded, is not read.
+func TestPrepareWithoutRecordedEntropy(t *testing.T) {
+	packed := noise(5000)
+	plain := bytes.Repeat([]byte("plain words "), 400)
+	for _, c := range []struct {
+		name    string
+		d       inspect.Detection
+		data    []byte
+		entropy float64
+		want    []string
+		opens   int
+	}{
+		{"not recorded, packed", inspect.Detection{Unidentified: true}, packed, 0, []string{"type_unknown"}, 2},
+		{"not recorded, plain", inspect.Detection{Unidentified: true}, plain, 0, nil, 2},
+		{"recorded, packed", inspect.Detection{Unidentified: true}, packed, 7.9, []string{"type_unknown"}, 1},
+		{"recorded, plain, whatever it holds", inspect.Detection{Unidentified: true}, packed, 5, nil, 1},
+		{"not recorded, named", inspect.Detection{Type: "text", Magic: "text"}, packed, 0, nil, 1},
+		{"not recorded, empty", inspect.Detection{Unidentified: true}, nil, 0, nil, 1},
+	} {
+		m := &memory{data: c.data}
+		i := &fakeInspector{d: c.d}
+		p := pipelineWith(i, &fakeEngine{}, &fakeHashes{}, nil)
+		got, err := p.Prepare(t.Context(), Artefact{Reader: m, Entropy: c.entropy})
+		if err != nil || !slices.Equal(got.Found.Detail.Caution, c.want) || m.opens != c.opens {
+			t.Errorf("%s: %v, %v, opened %d times; want %v, %d", c.name, got.Found.Detail.Caution, err, m.opens, c.want, c.opens)
 		}
 	}
 }

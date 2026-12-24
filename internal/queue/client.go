@@ -175,6 +175,7 @@ type PhaseChange struct {
 	// The upload's hashes and size, written whenever the record exists, move or no move.
 	SHA256, SHA1, MD5 string
 	Size              int64
+	Entropy           float64 // the highest window entropy (see inspect.Meter)
 	// Set's non-zero fields are written with the move: stage and task; waitUntil when entering a wait; the new task
 	// when leaving it.
 	Set Job
@@ -190,7 +191,7 @@ func (c *Client) SetPhase(ctx context.Context, scanID string, ch PhaseChange) er
 	default:
 		return fmt.Errorf("queue: no move from %q to %q", ch.From, ch.To)
 	}
-	always := fields(&Job{SHA256: ch.SHA256, SHA1: ch.SHA1, MD5: ch.MD5, Size: ch.Size})
+	always := fields(&Job{SHA256: ch.SHA256, SHA1: ch.SHA1, MD5: ch.MD5, Size: ch.Size, Entropy: ch.Entropy})
 	args := append([]any{ch.From, ch.To, encodePasswords(ch.Passwords), len(always) / 2}, always...)
 	args = append(args, fields(&ch.Set)...)
 	_, err := run(ctx, c.rdb, setPhaseScript, []string{jobKey(scanID), pwKey(scanID)}, args...)

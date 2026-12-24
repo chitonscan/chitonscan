@@ -494,7 +494,7 @@ func (w *Worker) openReference(ctx context.Context, job *queue.Job) (done bool, 
 	change := queue.PhaseChange{
 		From: queue.PhaseActive, To: queue.PhaseActive,
 		SHA256: hex.EncodeToString(hashes.SHA256), SHA1: hex.EncodeToString(hashes.SHA1),
-		MD5: hex.EncodeToString(hashes.MD5), Size: hashes.Size,
+		MD5: hex.EncodeToString(hashes.MD5), Size: hashes.Size, Entropy: hashes.Entropy,
 		Set: queue.Job{Origin: string(recorded), InPlace: origin.InPlace()},
 	}
 	if err := w.Queue.SetPhase(ctx, job.ID, change); err != nil {
@@ -504,6 +504,7 @@ func (w *Worker) openReference(ctx context.Context, job *queue.Job) (done bool, 
 		return false, w.fromQueue(ctx, err)
 	}
 	job.SHA256, job.SHA1, job.MD5, job.Size = change.SHA256, change.SHA1, change.MD5, change.Size
+	job.Entropy = change.Entropy
 	job.Origin, job.InPlace = change.Set.Origin, change.Set.InPlace
 	return false, nil
 }

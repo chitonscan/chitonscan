@@ -311,7 +311,7 @@ jobs:
         run: >-
           docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp -v "$PWD":/src:ro -w /src/internal/pipeline
-          --entrypoint /src/pipeline.test chitonscan-inspector:ci -test.v -test.count=1 -test.run 'PrepareClosedSevenZip|WalkedLdSoCache'
+          --entrypoint /src/pipeline.test chitonscan-inspector:ci -test.v -test.count=1 -test.run 'PrepareClosedSevenZip|WalkedOpaque'
 
   # The RAR command, with RARLAB's `unrar` from Debian's non-free section in a test image on the inspector's. The shipped
   # image does not hold it.

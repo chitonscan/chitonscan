@@ -559,6 +559,7 @@ func (w *walker) check(c *checked, body io.Reader, size int64, location []string
 	})
 	if err == nil {
 		_, err = io.Copy(h, body) // whatever was not asked for
+		d = d.WithEntropy(h.meter.Highest())
 	}
 	switch {
 	case err != nil:
@@ -592,14 +593,16 @@ func (w *walker) check(c *checked, body io.Reader, size int64, location []string
 	return d.Type, h.n
 }
 
-// hasher hashes and counts what is written to it.
+// hasher hashes, counts and measures what is written to it.
 type hasher struct {
 	hash.Hash
-	n int64
+	n     int64
+	meter inspect.Meter // the highest entropy of any window, for type_unknown
 }
 
 func (h *hasher) Write(p []byte) (int, error) {
 	h.n += int64(len(p))
+	_, _ = h.meter.Write(p)
 	return h.Hash.Write(p)
 }
 

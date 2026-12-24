@@ -46,7 +46,7 @@ func agree(answers ...string) (string, []string) {
 	}
 	switch {
 	case first == "":
-		return "", []string{ReasonTypeUnknown}
+		return "", nil
 	case disagree:
 		return first, []string{ReasonTypeDisagreement}
 	}

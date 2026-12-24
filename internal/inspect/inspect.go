@@ -2,7 +2,10 @@
 // inspector container, and the worker's client for it. It depends on obs only.
 package inspect
 
-import "io"
+import (
+	"io"
+	"slices"
+)
 
 // The samples the detection methods read from each end of an artefact.
 const (
@@ -39,11 +42,23 @@ type Detection struct {
 	// Magic, Model and Embedded are each method's own answer, empty when it had none.
 	Magic, Model, Embedded string
 	Reasons                []string // caution reasons
+	// Unidentified is an artefact that neither magic nor the embedded search names. The content model's answer is a type
+	// but does not identify it.
+	Unidentified bool
 	// EmbeddedSkipped is an artefact too large for the embedded search. It is not a caution reason.
 	EmbeddedSkipped bool
 	// RAROffsets are the offsets of the Rar! marks the embedded search found past the start, in order: where a RAR
 	// appended to a program may begin, which only a listing confirms.
 	RAROffsets []int64
+}
+
+// WithEntropy adds the type_unknown reason to an unidentified artefact whose highest window entropy, from a Meter fed
+// in the pass that hashed it, is at least OpaqueThreshold: what clamd cannot see into.
+func (d Detection) WithEntropy(highest float64) Detection {
+	if d.Unidentified && highest >= OpaqueThreshold && !slices.Contains(d.Reasons, ReasonTypeUnknown) {
+		d.Reasons = append(slices.Clone(d.Reasons), ReasonTypeUnknown)
+	}
+	return d
 }
 
 // Signature is one thing the embedded search found.
