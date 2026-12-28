@@ -2,12 +2,12 @@
 # and arm64. One image, run as two containers that share a volume: `mirror-update` and `mirror-serve`.
 # Build from the repository root: docker build -f deploy/mirror/Dockerfile .
 
-FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS build
+FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv && rm -rf /var/lib/apt/lists/*
 COPY deploy/mirror/requirements.txt /requirements.txt
 RUN python3 -m venv /opt/cvdupdate && /opt/cvdupdate/bin/pip install --no-cache-dir --require-hashes -r /requirements.txt
 
-FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update && apt-get install -y --no-install-recommends python3 nginx-light && rm -rf /var/lib/apt/lists/* \
     && rm -rf /etc/nginx/sites-enabled /etc/nginx/conf.d /var/log/nginx
 COPY --from=build /opt/cvdupdate /opt/cvdupdate
