@@ -184,6 +184,31 @@ func TestPlaceAndDiscardRefusals(t *testing.T) {
 	}
 }
 
+// A held upload placed at a volume destination queues its task with Volume set, and at an S3 destination without.
+func TestPlacingOnAVolume(t *testing.T) {
+	h := newHarness(t)
+	g := h.group()
+	me := h.as()
+	h.member(me.id, g, "submit")
+	s3 := config.Setting{To: &config.Storage{URL: "http://s3.example/b", Credentials: "keys"}}
+	objects := moveLocation("objects", g)
+	objects.Clean = s3
+	h.snap.Locations = map[string]config.Location{"builds": moveLocation("builds", g), "objects": objects}
+	q := &requeues{Queue: h.queue}
+	h.deps.Queue = q
+	h.srv = New(h.deps)
+	for location, want := range map[string]bool{"builds": true, "objects": false} {
+		id := h.held(me.id, g, "clean", false)
+		q.got = nil
+		if a := h.do(&me, "POST", "/ui/api/scans/"+id+"/place", map[string]string{"storage": location}); a.status != http.StatusAccepted {
+			t.Fatalf("%s: %d %s", location, a.status, a.body)
+		}
+		if len(q.got) != 1 || q.got[0].Volume != want {
+			t.Errorf("%s: queued %+v, want Volume %v", location, q.got, want)
+		}
+	}
+}
+
 // A claim that could not be followed by its task puts the upload back, so that the user can try again.
 func TestPlaceThatCannotBeQueuedIsPutBack(t *testing.T) {
 	h := newHarness(t)

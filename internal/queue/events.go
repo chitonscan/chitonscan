@@ -158,7 +158,7 @@ func (c *Client) Stats(_ context.Context) ([]QueueStats, error) {
 
 // allQueues is every queue name, sorted by name.
 func allQueues() []string {
-	var out []string
+	out := []string{queueCopy}
 	for q := range scanningQueues {
 		out = append(out, q)
 	}

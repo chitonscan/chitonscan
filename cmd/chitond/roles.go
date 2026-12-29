@@ -80,7 +80,7 @@ func ingressRole(s shared) (role, error) {
 		Log:        s.log,
 	})
 	mountMetadefender(front, func() config.Settings { return s.config.Current().Settings })
-	addIngressFigures(s.server, qc, rate, s.dep.Worker.Slots, s.log)
+	addIngressFigures(s.server, qc, qc, rate, s.dep.Worker.Slots, s.log)
 	return role{
 		parts: []part{
 			func(ctx context.Context) error {
@@ -293,6 +293,55 @@ func workerRole(s shared, configDir string) (role, error) {
 				return errors.New("the blocklists are not read yet")
 			}
 			return signatures.Ready() // clamd's latest answer, and the first hash set
+		},
+	}, nil
+}
+
+// probeEvery is how often the copy worker asks about the volumes.
+const probeEvery = time.Minute
+
+// copyRole is the copy worker: placements that touch a volume, and nothing else of a worker's work. It has the volumes
+// mounted, and needs neither clamd nor the inspector.
+func copyRole(s shared) (role, error) {
+	st, err := store.New(s.dep)
+	if err != nil {
+		return role{}, err
+	}
+	guard, err := netguard.New(s.dep)
+	if err != nil {
+		return role{}, err
+	}
+	callbacks := identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: crypt.New(s.dep.Encryption.KeyFile),
+		Role: config.RoleCopy, Config: s.config.Current, Log: s.log})
+	locations := storage.New(storage.Deps{Config: s.config.Current, CredentialsDir: s.dep.Storage.CredentialsDir,
+		Log: s.log})
+	settings := func() config.Settings { return s.config.Current().Settings }
+	w := worker.New(worker.Deps{
+		Queue: queue.NewClient(s.valkey).WithLogger(s.log), Store: st, Records: records.New(s.pool),
+		Locations: locations, Notifier: notify.New(guard, callbacks), Config: s.config.Current, Log: s.log,
+		Render: renderCallback(settings),
+	})
+	tasks := queue.NewCopyServer(s.valkey, w.Handlers(), s.dep.Worker.Slots, config.TaskTimeout, s.log)
+	return role{
+		parts: []part{
+			tasks.Run,
+			func(ctx context.Context) error {
+				tick := time.NewTicker(probeEvery)
+				defer tick.Stop()
+				for {
+					worker.ReportLocations(locations.Probe(ctx, true))
+					select {
+					case <-ctx.Done():
+						return nil
+					case <-tick.C:
+					}
+				}
+			},
+		},
+		ready: func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+			defer cancel()
+			return s.valkey.Ping(ctx).Err()
 		},
 	}, nil
 }

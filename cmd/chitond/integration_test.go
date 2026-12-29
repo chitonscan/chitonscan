@@ -108,6 +108,14 @@ func (p *process) wait(t *testing.T, d time.Duration) int {
 	}
 }
 
+// databaseUser is the database role a chitond role connects as: the copy worker is a worker there.
+func databaseUser(role string) string {
+	if role == "copy" {
+		return "chitond_worker"
+	}
+	return "chitond_" + role
+}
+
 func TestRoles(t *testing.T) {
 	bin := build(t)
 	dir := t.TempDir()
@@ -120,7 +128,7 @@ func TestRoles(t *testing.T) {
 		// Not a server role: with no command it refuses to start.
 		// The reason is checked: a later step failing would also exit non-zero.
 		refused := start(t, bin, "migrate", migrateCfg)
-		if code := refused.wait(t, 30*time.Second); code == 0 || !strings.Contains(refused.out.String(), "starts ingress, worker or web") {
+		if code := refused.wait(t, 30*time.Second); code == 0 || !strings.Contains(refused.out.String(), "starts ingress, worker, web or copy") {
 			t.Errorf("chitond with CHITOND_ROLE=migrate and no command exited %d:\n%s", code, refused.out.String())
 		}
 		p := start(t, bin, "migrate", migrateCfg, "migrate")
@@ -131,9 +139,9 @@ func TestRoles(t *testing.T) {
 
 	// The worker, whose files and sockets are at fixed paths, is checked the same way in the compose profile (see
 	// deployed_test.go).
-	for _, role := range []string{"ingress", "web"} {
+	for _, role := range []string{"ingress", "web", "copy"} {
 		t.Run(role, func(t *testing.T) {
-			p := start(t, bin, role, deployment(t, dir, role, "chitond_"+role, database, certFile, keyFile))
+			p := start(t, bin, role, deployment(t, dir, role, databaseUser(role), database, certFile, keyFile))
 			checkRole(t, client, "https://127.0.0.1:9090", role, database, 30*time.Second, p.out.String)
 			if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatal(err)

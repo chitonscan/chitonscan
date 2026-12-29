@@ -63,7 +63,7 @@ func ReadConfig(ctx context.Context, tx pgx.Tx, role config.Role) (config.Raw, e
 			return fmt.Errorf("storage_locations: %w", err)
 		}
 
-		if role == config.RoleWorker || role == config.RoleWeb {
+		if role == config.RoleWorker || role == config.RoleCopy || role == config.RoleWeb {
 			if err := tx.QueryRow(ctx, "SELECT version FROM hash_blocklist_version").Scan(&raw.BlocklistVersion); err != nil {
 				return fmt.Errorf("hash_blocklist_version: %w", err)
 			}

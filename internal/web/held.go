@@ -216,7 +216,8 @@ func (s *Server) claimAndQueue(w http.ResponseWriter, r *http.Request, p identit
 		_ = s.Records.Unclaim(ctx, row.ID)
 		return err
 	}
-	if err := s.Queue.Requeue(ctx, queue.Task{Kind: queue.KindPlace, ScanID: row.ID, Payload: payload}); err != nil {
+	task := queue.Task{Kind: queue.KindPlace, ScanID: row.ID, Payload: payload, Volume: t.Volume()}
+	if err := s.Queue.Requeue(ctx, task); err != nil {
 		_ = s.Records.Unclaim(context.WithoutCancel(ctx), row.ID)
 		return problem.Down(problem.DepValkey, err)
 	}

@@ -157,9 +157,18 @@ func TestDeploymentRefusals(t *testing.T) {
 				kept = append(kept, l)
 			}
 		}
-		if _, err := parseDeployment([]byte(strings.Join(kept, "\n")), RoleIngress); err == nil || !strings.Contains(err.Error(), "required") {
-			t.Errorf("without %s: error %v", key, err)
+		for _, role := range []Role{RoleIngress, RoleWorker, RoleCopy} {
+			if _, err := parseDeployment([]byte(strings.Join(kept, "\n")), role); err == nil || !strings.Contains(err.Error(), "required") {
+				t.Errorf("%s without %s: error %v", role, key, err)
+			}
 		}
+	}
+}
+
+// The copy worker's required keys are the worker's.
+func TestDeploymentCopyWorker(t *testing.T) {
+	if _, err := parseDeployment([]byte(minimal), RoleCopy); err != nil {
+		t.Fatal(err)
 	}
 }
 
