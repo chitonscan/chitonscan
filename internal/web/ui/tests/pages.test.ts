@@ -586,11 +586,11 @@ describe('ScanDetail', () => {
     expect(screen.getByText(/recorded in the audit log/)).toBeInTheDocument();
   });
 
-  it('offers only a discard when the upload has nowhere to go', async () => {
+  it('offers no location when there is none to choose', async () => {
     serve({ 'GET /ui/api/scans/s1': { body: held({ destinations: [] }) } });
     session.me = me({ username: 'root', isAdmin: true }) as never;
     render(ScanDetail, { id: 's1' });
-    expect(await screen.findByText(/can only be discarded/)).toBeInTheDocument();
+    expect(await screen.findByText(/no location to choose/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Move it to')).toBeNull();
     expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument();
   });
@@ -601,7 +601,7 @@ describe('ScanDetail', () => {
         canAct: true,
         placementReason: 'target_exists',
         destinations: [
-          { storage: 'builds', to: 'review' },
+          { storage: 'builds', to: 'keep' },
           { storage: 'drop', to: 'delete' },
         ],
         ...over,
@@ -620,7 +620,7 @@ describe('ScanDetail', () => {
     render(ScanDetail, { id: 's1' });
     await screen.findByRole('heading', { name: 'This upload is held for you' });
     await fireEvent.change(screen.getByLabelText('Move it to'), { target: { value: 'builds' } });
-    expect(screen.getByRole('status')).toHaveTextContent('It will be placed in review');
+    expect(screen.getByRole('status')).toHaveTextContent('It will be kept in builds');
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
     await fireEvent.input(screen.getByLabelText('Name (optional)'), { target: { value: ' mine.bin ' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Move it' }));
@@ -745,7 +745,7 @@ describe('Keys', () => {
 describe('Upload', () => {
   it('offers the locations the service lists for the user', async () => {
     const calls = serve({
-      'GET /ui/api/storage': { status: 200, body: [{ name: 'builds', unsure: 'review', infected: 'delete' }] },
+      'GET /ui/api/storage': { status: 200, body: [{ name: 'builds', flow: 'move', clean: 'keep', pua: 'keep', infected: 'delete', unsure: 'keep' }] },
     });
     render(Upload);
     expect(await screen.findByRole('option', { name: 'builds' })).toBeInTheDocument();

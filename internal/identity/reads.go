@@ -253,8 +253,8 @@ func (s *Service) ViewableGroups(ctx context.Context, p Principal) ([]string, er
 	return ids, nil
 }
 
-// Offering is who a storage location is offered to, for the principal: a user's username and the ids of every live
-// group they belong to, whatever their level; a group token's group. A token of a user is offered what the user is.
+// Offering is who a storage location is offered to, for the principal: a user's username and the ids of the live
+// groups in which they can submit; a group token's group. A token of a user is offered what the user is.
 // It is read when asked, so a removed membership is gone from the next call.
 func (s *Service) Offering(ctx context.Context, p Principal) (username string, groupIDs []string, err error) {
 	switch p.Kind {
@@ -271,7 +271,7 @@ func (s *Service) Offering(ctx context.Context, p Principal) (username string, g
 		}
 		return "", nil, unavailable(err)
 	}
-	if groupIDs, err = s.memberOf(ctx, p.UserID); err != nil {
+	if groupIDs, err = s.submitsIn(ctx, p.UserID); err != nil {
 		return "", nil, err
 	}
 	return username, groupIDs, nil
@@ -289,16 +289,19 @@ func (s *Service) OfferingOf(ctx context.Context, userID string) (username strin
 		}
 		return "", nil, unavailable(err)
 	}
-	if groupIDs, err = s.memberOf(ctx, userID); err != nil {
+	if groupIDs, err = s.submitsIn(ctx, userID); err != nil {
 		return "", nil, err
 	}
 	return username, groupIDs, nil
 }
 
-// memberOf is the ids of every live group the user belongs to, whatever their level.
-func (s *Service) memberOf(ctx context.Context, userID string) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT m.group_id FROM memberships m JOIN groups g ON g.id = m.group_id
-		WHERE m.user_id = $1 AND g.deleted_at IS NULL ORDER BY m.group_id`, userID)
+// submitsIn is the ids of the live groups in which the user can submit.
+func (s *Service) submitsIn(ctx context.Context, userID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT m.group_id FROM memberships m
+		JOIN permission_levels l ON l.name = m.permission JOIN groups g ON g.id = m.group_id
+		WHERE m.user_id = $1 AND g.deleted_at IS NULL
+		  AND l.rank >= (SELECT rank FROM permission_levels WHERE name = 'submit')
+		ORDER BY m.group_id`, userID)
 	if err != nil {
 		return nil, unavailable(err)
 	}

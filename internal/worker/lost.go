@@ -188,30 +188,28 @@ func (w *Worker) lostScan(ctx context.Context, row *records.Scan) error {
 			return err
 		}
 	}
-	// An upload whose original is still in S3 is held for its user.
+	// An upload to a location that is still in S3 is held for its user.
 	if held, err := w.holdLost(ctx, row); held || err != nil {
 		return err
 	}
 	return w.Store.DeleteScan(ctx, row.ID, false)
 }
 
-// holdLost holds an upload whose original is still in the working bucket, with the reason lost. held is false for a
-// scan that is not an interactive upload, or whose original is gone.
+// holdLost holds an upload that is still in S3, at its tag location or in the working bucket, with the reason lost.
+// held is false for a scan with no storage location, or whose upload is gone.
 func (w *Worker) holdLost(ctx context.Context, row *records.Scan) (held bool, err error) {
-	if row.Storage == nil || row.ByReference || row.Via != viaUI {
+	if row.Storage == nil {
 		return false, nil
 	}
-	if _, _, err := w.Store.Head(ctx, originalKey(row.ID)); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		return false, w.fromStore(ctx, err)
+	gone, err := w.gone(ctx, row)
+	if gone || err != nil {
+		return false, err
 	}
-	return true, w.hold(ctx, row, placeHold, queue.ReasonLost)
+	return true, w.hold(ctx, row, queue.ReasonLost)
 }
 
-// lostPlacement ends a placement whose task is gone, with the reason lost. An upload still in the working bucket is
-// held for its user; anything else has its placement marked failed.
+// lostPlacement ends a placement whose task is gone. An upload still in S3 is held for its user, with the reason lost;
+// one that is not is expired.
 func (w *Worker) lostPlacement(ctx context.Context, row *records.Scan) error {
 	queued, err := w.Queue.TaskQueued(ctx, queue.KindPlace, row.ID)
 	if err != nil || queued {
@@ -220,7 +218,10 @@ func (w *Worker) lostPlacement(ctx context.Context, row *records.Scan) error {
 	if held, err := w.holdLost(ctx, row); held || err != nil {
 		return err
 	}
-	return w.end(ctx, row, placementFailed, queue.ReasonLost, "", placeDeliver)
+	if err := w.expire(ctx, row, placementPending); err != nil {
+		return err
+	}
+	return w.placed(ctx, row)
 }
 
 // admitted takes step 5 for one entry of adm:all.

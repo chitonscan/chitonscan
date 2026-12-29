@@ -164,9 +164,26 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The locations an upload may be delivered to, with where each kind of result goes */
+        /** The locations an upload may be given to, with whether each result is kept or deleted there */
         get: operations["listOfferedStorage"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ui/api/storage/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change what happens to each result at a location of a group the caller administers */
+        put: operations["changeStorage"];
         post?: never;
         delete?: never;
         options?: never;
@@ -337,7 +354,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Move a held upload the user submitted to a location they are offered; where it goes follows its result */
+        /** Place a held upload; what is done with it follows its result */
         post: operations["placeScan"];
         delete?: never;
         options?: never;
@@ -699,7 +716,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The storage locations, without credentials */
+        /** The storage locations */
         get: operations["listStorage"];
         put?: never;
         post?: never;
@@ -789,7 +806,7 @@ export interface components {
             title: string;
             status: number;
             /** @enum {string} */
-            code: "missing_credentials" | "invalid_credentials" | "mfa_required" | "group_forbidden" | "permission_insufficient" | "password_change_required" | "storage_not_offered" | "csrf" | "invalid_json" | "schema" | "bad_address" | "host_not_allowed" | "bad_expiry" | "expired" | "group_required" | "storage_required" | "storage_not_allowed" | "not_found" | "upload_timeout" | "too_large" | "unsupported_media_type" | "already_completed" | "not_awaiting_password" | "not_held" | "storage_capability" | "owner_share" | "queue_full" | "uploads" | "dependency_unavailable" | "in_progress" | "internal_error" | "too_many_attempts" | "invalid_config" | "bad_name" | "bad_level" | "bad_password" | "exists" | "mapped" | "provider_owned" | "not_local" | "local_accounts_off" | "mfa_enforced";
+            code: "missing_credentials" | "invalid_credentials" | "mfa_required" | "group_forbidden" | "permission_insufficient" | "password_change_required" | "storage_not_offered" | "csrf" | "invalid_json" | "schema" | "bad_address" | "host_not_allowed" | "bad_expiry" | "expired" | "group_required" | "storage_required" | "not_found" | "upload_timeout" | "too_large" | "unsupported_media_type" | "already_completed" | "not_awaiting_password" | "not_held" | "target_exists" | "owner_share" | "queue_full" | "uploads" | "dependency_unavailable" | "in_progress" | "internal_error" | "too_many_attempts" | "invalid_config" | "bad_name" | "bad_level" | "bad_password" | "exists" | "mapped" | "provider_owned" | "not_local" | "local_accounts_off" | "mfa_enforced";
             detail?: string;
             violations?: {
                 rule: string;
@@ -832,22 +849,36 @@ export interface components {
             permission: string;
             membersMustAssign: boolean;
         };
-        /** @description A location an upload may be delivered to. An unsure or infected result goes to the location of that name, or is deleted when it is delete. */
+        /** @description A location an upload may be given to, and whether each result is kept or deleted there. A caller who can configure it also gets its settings. */
         OfferedLocation: {
             name: string;
-            unsure: string;
-            infected: string;
+            /** @enum {string} */
+            flow: "tag" | "move";
+            /** @enum {string} */
+            clean: "keep" | "delete";
+            /** @enum {string} */
+            pua: "keep" | "delete";
+            /** @enum {string} */
+            infected: "keep" | "delete";
+            /** @enum {string} */
+            unsure: "keep" | "delete";
+            /** @description The location's full settings, for an administrator and an administrator of its group */
+            config?: {
+                [key: string]: unknown;
+            };
         };
+        /** @description For an upload held in a tag location there is no body. */
         PlaceRequest: {
-            /** @description A location the user is offered that takes deliveries */
+            /** @description A move location the user is offered */
             storage: string;
-            /** @description The name to deliver under: the upload's own name, else the scan id */
+            /** @description The name to keep it under: the upload's own name, else the scan id */
             name?: string;
         };
-        /** @description Where a held upload would land if moved to the location named, which is a location, or delete. */
+        /** @description A move location a held upload can be placed at, and whether it would be kept or deleted there. */
         Destination: {
             storage: string;
-            to: string;
+            /** @enum {string} */
+            to: "keep" | "delete";
         };
         Me: {
             id: string;
@@ -1121,14 +1152,9 @@ export interface components {
             config: {
                 [key: string]: unknown;
             };
-            hasCredentials: boolean;
         };
         StoragePut: {
             config: {
-                [key: string]: unknown;
-            };
-            /** @description Set when given; never returned */
-            credentials?: {
                 [key: string]: unknown;
             };
         };
@@ -1377,6 +1403,31 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    changeStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StoragePut"];
+            };
+        };
+        responses: {
+            /** @description Saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     changePassword: {
         parameters: {
             query?: never;
@@ -1605,7 +1656,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["PlaceRequest"];
             };

@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -36,7 +39,7 @@ func TestMigrate(t *testing.T) {
 	var versions []int64
 	rows, _ := pool.Query(t.Context(), "SELECT version_id FROM goose_db_version WHERE version_id > 0 ORDER BY id")
 	versions, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil || !slices.Equal(versions, []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) {
+	if err != nil || !slices.Equal(versions, []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}) {
 		t.Errorf("applied %v, %v; want each migration once", versions, err)
 	}
 
@@ -66,10 +69,10 @@ func TestMigrate(t *testing.T) {
 // TestMigrateRebuildsAnInterruptedSearchIndex: a concurrent build that was interrupted leaves an invalid index of the
 // same name, which running the migration again replaces.
 func TestMigrateRebuildsAnInterruptedSearchIndex(t *testing.T) {
-	name := dbtest.Migrated(t)
+	name := migratedTo(t, 10)
 	ctx := t.Context()
-	// As before 00010 was recorded.
-	dbtest.AdminExec(t, name, "DROP INDEX scans_search", "DELETE FROM goose_db_version WHERE version_id >= 10")
+	// As before 00010 was recorded. Later migrations do not run twice, so none is applied yet.
+	dbtest.AdminExec(t, name, "DROP INDEX scans_search", "DELETE FROM goose_db_version WHERE version_id = 10")
 	connect := func() *pgx.Conn {
 		c, err := pgx.Connect(ctx, dbtest.ConnString(t, "postgres", name))
 		if err != nil {
@@ -205,10 +208,10 @@ func TestRebuildInvalidIndexes(t *testing.T) {
 // TestRebuildInvalidIndexesAfterMigrate: with the migration of the index not recorded, Migrate runs it again, skips the
 // invalid index, and RebuildInvalidIndexes then repairs it.
 func TestRebuildInvalidIndexesAfterMigrate(t *testing.T) {
-	name := dbtest.Migrated(t)
+	name := migratedTo(t, 9)
 	pool := dbtest.Open(t, "chitond_migrate", name)
 	def := interruptBuild(t, pool, name, "scans_received")
-	dbtest.AdminExec(t, name, "DELETE FROM goose_db_version WHERE version_id >= 9")
+	dbtest.AdminExec(t, name, "DELETE FROM goose_db_version WHERE version_id = 9")
 	if err := db.Migrate(t.Context(), pool); err != nil {
 		t.Fatal(err)
 	}
@@ -279,29 +282,45 @@ func TestCheckVersion(t *testing.T) {
 	}
 }
 
+// migratedTo is a database with the migrations up to version.
+func migratedTo(t *testing.T, version int64) string {
+	t.Helper()
+	name := dbtest.NewDatabase(t)
+	sqlDB := stdlib.OpenDBFromPool(dbtest.Open(t, "chitond_migrate", name))
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	p, err := goose.NewProvider(goose.DialectPostgres, sqlDB, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(t.Context(), version); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
 // grants is Database access in the system design: per role, "table:PRIVS" for every column or "table(c, …):PRIVS"
 // for some, with S, I, U and D for SELECT, INSERT, UPDATE and DELETE.
 var grants = map[string][]string{
 	"chitond_ingress": {
-		"goose_db_version:S", "settings:S", "storage_locations(name,config,updated_at):S",
+		"goose_db_version:S", "settings:S", "storage_locations:S",
 		"users(id,username,oidc_issuer,password_change_required,disabled_at):S",
 		"groups:S", "memberships:S", "permission_levels:S", "sessions:S", "sessions(last_seen):U",
 		"oidc_grants(user_id):S",
 		"api_tokens(id,kind,ident,token_hash,owner_id,group_id,permission,expires_at,revoked_at,last_used_at):S",
-		"api_tokens(last_used_at):U", "scans:SID", "scans(resume):U", "scan_findings:S",
+		"api_tokens(last_used_at):U", "scans:SID", "scans(resume,stored_at):U", "scan_findings:S",
 	},
 	"chitond_worker": {
 		"goose_db_version:S", "settings:S", "storage_locations:S",
 		"scans:SIUD", "scan_findings:SIUD", "scan_events:SIUD",
 		"api_tokens(id,callback_secret,revoked_at,expires_at):S", "groups:SD",
-		"hash_blocklist:S", "hash_blocklist_version:S",
+		"hash_blocklist:S", "hash_blocklist_version:S", "result_corrections:S",
 	},
 	"chitond_web": {
 		"goose_db_version:S",
 		"users:SIUD", "recovery_codes:SIUD", "sessions:SIUD", "oidc_grants:SIUD", "groups:SIUD", "memberships:SIUD",
 		"api_tokens:SIUD", "settings:SIUD", "storage_locations:SIUD", "oidc_group_map:SIUD", "hash_blocklist:SIUD",
 		"hash_blocklist_version:SU", "permission_levels:S", "scan_findings:S", "scan_events:S", "scans:SU",
-		"audit_log:SI",
+		"audit_log:SI", "result_corrections:SIUD",
 	},
 }
 
@@ -392,7 +411,7 @@ func TestRefusals(t *testing.T) {
 	dbtest.AdminExec(t, name,
 		`INSERT INTO users (id, username, display_name, totp_secret) VALUES ('00000000-0000-0000-0000-000000000001', 'u', 'U', 'x')`,
 		`INSERT INTO oidc_grants VALUES ('00000000-0000-0000-0000-000000000001', 'r', now())`,
-		`INSERT INTO storage_locations VALUES ('loc', '{"type": "volume", "path": "/m"}', 'c')`)
+		`INSERT INTO storage_locations VALUES ('loc', '{"flow": "move"}')`)
 	web := dbtest.Open(t, "chitond_web", name)
 	if _, err := web.Exec(t.Context(), "INSERT INTO audit_log (actor_name, action, target) VALUES ('t', 'test', 'x')"); err != nil {
 		t.Fatalf("web adding to the audit log: %v", err)
@@ -400,7 +419,7 @@ func TestRefusals(t *testing.T) {
 	refused := map[string][]string{
 		"chitond_ingress": {
 			"SELECT totp_secret FROM users", "SELECT password_hash FROM users", "SELECT refresh FROM oidc_grants",
-			"SELECT callback_secret FROM api_tokens", "SELECT credentials FROM storage_locations",
+			"SELECT callback_secret FROM api_tokens",
 			"SELECT * FROM audit_log", "INSERT INTO audit_log (actor_name, action, target) VALUES ('t', 'x', 'x')",
 		},
 		"chitond_worker": {"SELECT * FROM users", "SELECT * FROM sessions", "SELECT * FROM audit_log"},
@@ -446,7 +465,7 @@ func seedConfig(t *testing.T, name string) {
 	t.Helper()
 	dbtest.AdminExec(t, name,
 		`INSERT INTO settings (key, value) VALUES ('scan.timeout', '"1h"'), ('archive.depth', '4')`,
-		`INSERT INTO storage_locations VALUES ('archive', '{"type": "s3", "url": "https://s3.example/archive"}', '\x0102')`,
+		`INSERT INTO storage_locations VALUES ('archive', '{"group": "g", "flow": "tag"}')`,
 		`INSERT INTO groups (id, name) VALUES ('00000000-0000-0000-0000-0000000000aa', 'admins')`,
 		`INSERT INTO oidc_group_map VALUES ('ops', '00000000-0000-0000-0000-0000000000aa', 'submit')`,
 		`UPDATE hash_blocklist_version SET version = 7`)
@@ -464,16 +483,18 @@ func TestLoad(t *testing.T) {
 		if !strings.Contains(string(raw.Settings), `"scan.timeout": "1h"`) || len(raw.Locations) != 1 {
 			t.Errorf("%s: settings %s, locations %v", role, raw.Settings, raw.Locations)
 		}
-		creds := raw.Locations["archive"].Credentials
-		wantCreds, wantVersion, wantMap := role != config.RoleIngress, int64(0), 0
+		if !strings.Contains(string(raw.Locations["archive"]), `"flow": "tag"`) {
+			t.Errorf("%s: location %s", role, raw.Locations["archive"])
+		}
+		wantVersion, wantMap := int64(0), 0
 		if role != config.RoleIngress {
 			wantVersion = 7
 		}
 		if role == config.RoleWeb {
 			wantMap = 1
 		}
-		if (creds != nil) != wantCreds || raw.BlocklistVersion != wantVersion || len(raw.GroupMap) != wantMap {
-			t.Errorf("%s: credentials %v, blocklist version %d, group map %v", role, creds, raw.BlocklistVersion, raw.GroupMap)
+		if raw.BlocklistVersion != wantVersion || len(raw.GroupMap) != wantMap {
+			t.Errorf("%s: blocklist version %d, group map %v", role, raw.BlocklistVersion, raw.GroupMap)
 		}
 		if role == config.RoleWeb && raw.GroupMap[0] != (config.GroupMapping{ClaimValue: "ops", GroupID: "00000000-0000-0000-0000-0000000000aa", Permission: "submit"}) {
 			t.Errorf("group map %+v", raw.GroupMap)
@@ -684,21 +705,23 @@ func TestRekey(t *testing.T) {
 	exec(`INSERT INTO oidc_grants VALUES ($1, $2, now())`, uid, enc("refresh"))
 	exec(`INSERT INTO api_tokens (id, kind, ident, token_hash, label, owner_id, callback_secret, expires_at)
 		VALUES ('00000000-0000-0000-0000-0000000000f1', 'personal', 'abcd1234', '\x00', 't', $1, $2, now() + interval '1 day')`, uid, enc("whsec"))
-	// More locations than one batch.
-	for i := range 600 {
-		exec(`INSERT INTO storage_locations VALUES ($1, '{}', $2)`, fmt.Sprintf("loc%03d", i), enc(fmt.Sprintf("creds%d", i)))
+	// More tokens than one batch.
+	for i := range 599 {
+		exec(`INSERT INTO api_tokens (id, kind, ident, token_hash, label, owner_id, callback_secret, expires_at)
+			VALUES ($1, 'personal', $2, $3, 't', $4, $5, now() + interval '1 day')`,
+			fmt.Sprintf("00000000-0000-0000-0001-%012d", i), fmt.Sprintf("i%07d", i), []byte(fmt.Sprintf("h%d", i)), uid,
+			enc(fmt.Sprintf("secret%d", i)))
 	}
-	exec(`INSERT INTO storage_locations VALUES ('vol', '{}', NULL)`)
 
 	if err := os.WriteFile(keyFile, []byte("1:"+key(0)+"\n2:"+key(1)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	changed, remaining, err := db.Rekey(t.Context(), migrate, c)
-	if err != nil || changed != 603 || remaining != 0 {
-		t.Fatalf("Rekey = %d, %d, %v; want 603, 0", changed, remaining, err)
+	if err != nil || changed != 602 || remaining != 0 {
+		t.Fatalf("Rekey = %d, %d, %v; want 602, 0", changed, remaining, err)
 	}
 	for _, q := range []string{"SELECT totp_secret FROM users WHERE totp_secret IS NOT NULL", "SELECT refresh FROM oidc_grants",
-		"SELECT callback_secret FROM api_tokens", "SELECT credentials FROM storage_locations WHERE name = 'loc599'"} {
+		"SELECT callback_secret FROM api_tokens WHERE ident = 'i0000598'"} {
 		var v []byte
 		if err := migrate.QueryRow(t.Context(), q).Scan(&v); err != nil {
 			t.Fatal(err)
@@ -711,9 +734,9 @@ func TestRekey(t *testing.T) {
 		}
 	}
 	var plain []byte
-	_ = migrate.QueryRow(t.Context(), "SELECT credentials FROM storage_locations WHERE name = 'loc042'").Scan(&plain)
-	if got, _ := c.Decrypt(plain); string(got) != "creds42" {
-		t.Errorf("loc042 decrypts to %q", got)
+	_ = migrate.QueryRow(t.Context(), "SELECT callback_secret FROM api_tokens WHERE ident = 'i0000042'").Scan(&plain)
+	if got, _ := c.Decrypt(plain); string(got) != "secret42" {
+		t.Errorf("token 42 decrypts to %q", got)
 	}
 	if changed, remaining, err := db.Rekey(t.Context(), migrate, c); err != nil || changed != 0 || remaining != 0 {
 		t.Errorf("second Rekey = %d, %d, %v", changed, remaining, err)

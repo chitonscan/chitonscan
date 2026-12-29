@@ -14,8 +14,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Scan an upload or a stream, or an artefact in a storage location
-         * @description A session's upload names the location it is delivered to. A body of JSON names an artefact in a location that allows references; it needs a token, is accepted at once and is never waited for.
+         * Scan an upload or a stream
+         * @description A session's upload names the storage location it is given to; a token's may.
          */
         post: operations["createScan"];
         delete?: never;
@@ -133,7 +133,7 @@ export interface components {
             caution: boolean;
             cautionReasons: string[];
             /** @enum {string} */
-            placement: "none" | "pending" | "done" | "failed" | "held" | "discarded" | "expired";
+            placement: "none" | "pending" | "done" | "held" | "discarded" | "expired";
             /** Format: date-time */
             receivedAt: string;
             /** Format: date-time */
@@ -150,19 +150,6 @@ export interface components {
             expiresAt: string;
             group?: string | null;
             archivePassword?: string | null;
-            storage?: string | null;
-            path?: string | null;
-        };
-        /** @description See schemas/scan-request.schema.json, which holds the rules this summarises. */
-        ScanRequest: {
-            group?: string | null;
-            storage: string;
-            path: string;
-            archivePassword?: string | null;
-            /** @description What the file belongs to; see the metadata header. */
-            metadata?: {
-                [key: string]: string;
-            } | null;
         };
         Finding: {
             signature: string;
@@ -178,7 +165,7 @@ export interface components {
             title: string;
             status: number;
             /** @enum {string} */
-            code: "missing_credentials" | "invalid_credentials" | "mfa_required" | "group_forbidden" | "permission_insufficient" | "password_change_required" | "storage_not_offered" | "csrf" | "invalid_json" | "schema" | "bad_address" | "host_not_allowed" | "bad_expiry" | "expired" | "group_required" | "storage_required" | "storage_not_allowed" | "not_found" | "upload_timeout" | "too_large" | "unsupported_media_type" | "already_completed" | "not_awaiting_password" | "not_held" | "storage_capability" | "owner_share" | "queue_full" | "uploads" | "dependency_unavailable" | "in_progress" | "internal_error" | "too_many_attempts" | "invalid_config" | "bad_name" | "bad_level" | "bad_password" | "exists" | "mapped" | "provider_owned" | "not_local" | "local_accounts_off" | "mfa_enforced";
+            code: "missing_credentials" | "invalid_credentials" | "mfa_required" | "group_forbidden" | "permission_insufficient" | "password_change_required" | "storage_not_offered" | "csrf" | "invalid_json" | "schema" | "bad_address" | "host_not_allowed" | "bad_expiry" | "expired" | "group_required" | "storage_required" | "not_found" | "upload_timeout" | "too_large" | "unsupported_media_type" | "already_completed" | "not_awaiting_password" | "not_held" | "target_exists" | "owner_share" | "queue_full" | "uploads" | "dependency_unavailable" | "in_progress" | "internal_error" | "too_many_attempts" | "invalid_config" | "bad_name" | "bad_level" | "bad_password" | "exists" | "mapped" | "provider_owned" | "not_local" | "local_accounts_off" | "mfa_enforced";
             detail?: string;
             /** @description The rules a configuration change breaks (invalid_config only). */
             violations?: {
@@ -253,8 +240,8 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The storage location does not allow what is asked. */
-        StorageCapability: {
+        /** @description The name was taken in the storage location while the upload was arriving. */
+        TargetExists: {
             headers: {
                 [name: string]: unknown;
             };
@@ -315,11 +302,11 @@ export interface operations {
                 async?: boolean;
                 /** @description The file name; a multipart upload's is taken from its file part when this is absent. */
                 name?: string;
-                /** @description The storage location a session's upload is delivered to, one that is offered to the user and accepts deliveries. A token's upload that names one is refused. */
+                /** @description The storage location the upload is given to, one that is offered to the caller. A session's upload must name one. */
                 storage?: string;
             };
             header?: {
-                /** @description What the file belongs to, for an upload or a stream (a scan by reference gives it in its body). One JSON object of strings, at most 256 keys (1 to 256 printable characters), each value at most 8,192 characters with no control or format character, at most 64 KiB of JSON. A gateway's header limit, often about 8 KiB, may refuse a larger one first. A value that starts with a brace is the JSON as it is; any other is URL-decoded first. */
+                /** @description What the file belongs to, One JSON object of strings, at most 256 keys (1 to 256 printable characters), each value at most 8,192 characters with no control or format character, at most 64 KiB of JSON. A gateway's header limit, often about 8 KiB, may refuse a larger one first. A value that starts with a brace is the JSON as it is; any other is URL-decoded first. */
                 metadata?: string;
             };
             path?: never;
@@ -334,7 +321,6 @@ export interface operations {
                     file: string;
                 };
                 "application/octet-stream": string;
-                "application/json": components["schemas"]["ScanRequest"];
             };
         };
         responses: {
@@ -362,9 +348,9 @@ export interface operations {
             401: components["responses"]["Unauthorised"];
             403: components["responses"]["Forbidden"];
             408: components["responses"]["UploadTimeout"];
+            409: components["responses"]["TargetExists"];
             413: components["responses"]["TooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
-            422: components["responses"]["StorageCapability"];
             429: components["responses"]["OwnerShare"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -398,7 +384,6 @@ export interface operations {
             401: components["responses"]["Unauthorised"];
             403: components["responses"]["Forbidden"];
             413: components["responses"]["TooLarge"];
-            422: components["responses"]["StorageCapability"];
             429: components["responses"]["OwnerShare"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];

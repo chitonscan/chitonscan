@@ -67,7 +67,8 @@ func ingressRole(s shared) (role, error) {
 	rate := queue.NewRate(s.valkey, s.log)
 	front := frontdoor.New(frontdoor.Deps{
 		Addresses: guard,
-		Locations: storage.New(storage.Deps{Config: s.config.Current}),
+		Locations: storage.New(storage.Deps{Config: s.config.Current, CredentialsDir: s.dep.Storage.CredentialsDir,
+			Log: s.log}),
 		Auth: identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: crypt.New(s.dep.Encryption.KeyFile),
 			Role: config.RoleIngress, Config: s.config.Current, Log: s.log}),
 		Queue:      qc,
@@ -207,7 +208,7 @@ func workerRole(s shared, configDir string) (role, error) {
 	}
 	callbacks := identity.New(identity.Deps{Pool: s.pool, Valkey: s.valkey, Crypt: crypt.New(s.dep.Encryption.KeyFile),
 		Role: config.RoleWorker, Config: s.config.Current, Log: s.log})
-	locations := storage.New(storage.Deps{Config: s.config.Current, Decrypt: crypt.New(s.dep.Encryption.KeyFile).Decrypt,
+	locations := storage.New(storage.Deps{Config: s.config.Current, CredentialsDir: s.dep.Storage.CredentialsDir,
 		Log: s.log})
 	w := worker.New(worker.Deps{
 		Queue: queue.NewClient(s.valkey).WithLogger(s.log), Store: st, Records: records.New(s.pool), Pipeline: pipe,

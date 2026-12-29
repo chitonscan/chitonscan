@@ -6,10 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,64 +22,310 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+
+	"github.com/chitonscan/chitonscan/internal/config"
+	"github.com/chitonscan/chitonscan/internal/store"
 )
 
-func TestDeliverS3(t *testing.T) {
-	e := newEnv(t, true)
+// bucketEnv is an env with a bucket of its own at CHITOND_TEST_S3.
+type bucketEnv struct {
+	*env
+	bucket string
+	s3     *s3Client
+	raw    *s3.Client
+	store  config.Storage // the bucket, under the prefix "pre"
+}
+
+var nextBucket atomic.Int32
+
+// newEnv is an env with a bucket, removed after the test. The test is skipped when CHITOND_TEST_S3 is not set.
+func newEnv(t *testing.T) *bucketEnv {
+	t.Helper()
+	e := &bucketEnv{env: newVolumeEnv(t)}
+	addr := os.Getenv("CHITOND_TEST_S3")
+	if addr == "" {
+		t.Skip("CHITOND_TEST_S3 is not set")
+	}
+	e.bucket = "storage-" + strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(int(nextBucket.Add(1)))
+	e.store = config.Storage{URL: addr + "/" + e.bucket + "/pre", Credentials: "keys"}
+	c, err := e.l.client(e.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.s3, e.raw = c, c.api.(*s3.Client)
+	if _, err := e.raw.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: &e.bucket}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_ = os.WriteFile(e.creds, []byte(testCreds), 0o600)
+		out, err := e.raw.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &e.bucket})
+		if err == nil {
+			for _, o := range out.Versions {
+				_, _ = e.raw.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &e.bucket, Key: o.Key, VersionId: o.VersionId})
+			}
+			for _, o := range out.DeleteMarkers {
+				_, _ = e.raw.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &e.bucket, Key: o.Key, VersionId: o.VersionId})
+			}
+		}
+		_, _ = e.raw.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &e.bucket})
+	})
+	return e
+}
+
+// tagLocation is a tag location over the env's bucket.
+func (e *bucketEnv) tagLocation() config.Location {
+	return config.Location{Name: "tagged", Group: "g1", Flow: config.FlowTag, Store: &e.store}
+}
+
+// readAll reads what an Open or an OpenRange gave.
+func readAll(t *testing.T) func(io.ReadCloser, error) []byte {
+	return func(r io.ReadCloser, err error) []byte {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close() }()
+		b, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+}
+
+// Store: the hashes match, the object has no tag, an existing one is left as it was, and a failed or oversized body
+// leaves none.
+func TestStore(t *testing.T) {
+	e := newEnv(t)
 	ctx := t.Context()
-	loc := e.loc("s3")
+	loc := e.tagLocation()
+	data := pattern(1<<20, 1)
+	at, h, err := e.l.Store(ctx, loc, "a/app.tar.gz", "s1", bytes.NewReader(data), 2<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at.Name != "a/app.tar.gz" || at.URL != e.store.URL || at.Credentials != "keys" || at.ETag == "" {
+		t.Errorf("at %+v", at)
+	}
+	if h.Size != int64(len(data)) || hex.EncodeToString(h.SHA256) != hashesOf(data).SHA256 {
+		t.Errorf("hashes %d %x", h.Size, h.SHA256)
+	}
+	if got := e.tags("pre/a/app.tar.gz", ""); len(got) != 0 {
+		t.Errorf("tags: %v", got)
+	}
+	other := pattern(1<<20, 9)
+	at2, _, err := e.l.Store(ctx, loc, "a/app.tar.gz", "s2", bytes.NewReader(other), 2<<20)
+	if err != nil || at2.Name != "a/app.tar-s2.gz" {
+		t.Fatalf("a taken name: %+v %v", at2, err)
+	}
+	if got, _ := e.get("pre/a/app.tar.gz"); !bytes.Equal(got, data) {
+		t.Error("an existing object was replaced")
+	}
+	if _, _, err := e.l.Store(ctx, loc, "a/app.tar.gz", "s2", bytes.NewReader(other), 2<<20); !errors.Is(err, ErrTargetExists) {
+		t.Errorf("both names taken: %v", err)
+	}
+	if at, _, err := e.l.Store(ctx, loc, "", "s3", strings.NewReader("x"), 10); err != nil || at.Name != "s3" {
+		t.Errorf("no name: %+v %v", at, err)
+	}
+	if _, _, err := e.l.Store(ctx, loc, "big", "s", bytes.NewReader(data), 100); !errors.Is(err, store.ErrTooLarge) {
+		t.Errorf("an oversized body: %v", err)
+	}
+	body := io.MultiReader(bytes.NewReader(pattern(minPart+10, 3)), errReader{})
+	if _, _, err := e.l.Store(ctx, loc, "broken", "s", body, 2*minPart); !Retryable(err) {
+		t.Errorf("a failing body: %v", err)
+	}
+	for _, key := range []string{"pre/big", "pre/broken"} {
+		if _, err := e.get(key); err == nil {
+			t.Errorf("%s was left", key)
+		}
+	}
+	out, err := e.raw.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &e.bucket})
+	if err != nil || len(out.Uploads) != 0 {
+		t.Errorf("uploads left: %v %d", err, len(out.Uploads))
+	}
+}
+
+// An object overwritten after it was stored is ErrGone, whole and ranged.
+func TestReader(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	data := pattern(5000, 1)
+	at, _, err := e.l.Store(ctx, e.tagLocation(), "f", "s", bytes.NewReader(data), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := e.l.Reader(at, int64(len(data)))
+	if r.Size() != 5000 || !bytes.Equal(readAll(t)(r.Open(ctx)), data) {
+		t.Error("read")
+	}
+	if got := readAll(t)(r.OpenRange(ctx, 10, 20)); !bytes.Equal(got, data[10:30]) {
+		t.Error("ranged read")
+	}
+	e.put("pre/f", pattern(5000, 2))
+	if _, err := r.Open(ctx); !errors.Is(err, ErrGone) {
+		t.Errorf("a changed object was read: %v", err)
+	}
+	if _, err := r.OpenRange(ctx, 0, 1); !errors.Is(err, ErrGone) {
+		t.Errorf("a changed object was read in a range: %v", err)
+	}
+	missing := at
+	missing.Name = "missing"
+	if _, err := e.l.Reader(missing, 1).Open(ctx); !errors.Is(err, ErrGone) {
+		t.Errorf("a missing object: %v", err)
+	}
+}
+
+// The four tags are set, an unsure result and cut signatures among them; a changed object is origin_changed and is
+// left.
+func TestTagAndDelete(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	at, _, err := e.l.Store(ctx, e.tagLocation(), "f", "s1", strings.NewReader("data"), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := strings.Repeat("Win.Trojan.Sample-0000 ", 10) + "+12 more"
+	tags := Tags{Outcome: ResultUnsure, ScanID: "s1", SHA256: "ab", Signatures: cut}
+	if err := e.l.Tag(ctx, at, tags); err != nil {
+		t.Fatal(err)
+	}
+	got := e.tags("pre/f", "")
+	want := map[string]string{"chitonscan:outcome": "unsure", "chitonscan:scan": "s1", "chitonscan:sha256": "ab",
+		"chitonscan:signatures": cut}
+	if len(got) != len(want) {
+		t.Fatalf("tags: %v", got)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+	// A value beyond 256 characters is refused by the store.
+	long := tags
+	long.Signatures = strings.Repeat("x", 257)
+	if err := e.l.Tag(ctx, at, long); reason(err) != ReasonRecordFailed {
+		t.Errorf("a long value: %v", err)
+	}
+
+	e.put("pre/f", []byte("other"))
+	if err := e.l.Tag(ctx, at, tags); reason(err) != ReasonOriginChanged {
+		t.Errorf("a changed object: %v", err)
+	}
+	if got := e.tags("pre/f", ""); len(got) != 0 {
+		t.Errorf("tagged: %v", got)
+	}
+	if err := e.l.Delete(ctx, at); reason(err) != ReasonOriginChanged {
+		t.Errorf("deleting a changed object: %v", err)
+	}
+	if _, err := e.get("pre/f"); err != nil {
+		t.Errorf("a changed object was deleted: %v", err)
+	}
+	missing := at
+	missing.Name = "missing"
+	if err := e.l.Tag(ctx, missing, tags); reason(err) != ReasonOriginChanged {
+		t.Errorf("a missing object: %v", err)
+	}
+	if err := e.l.Delete(ctx, missing); err != nil {
+		t.Errorf("deleting one already gone: %v", err)
+	}
+}
+
+// On a versioned bucket the version that was stored is the one tagged and deleted.
+func TestTagAndDeleteAVersion(t *testing.T) {
+	e := newEnv(t)
+	e.versioned()
+	ctx := t.Context()
+	at, _, err := e.l.Store(ctx, e.tagLocation(), "f", "s1", strings.NewReader("data"), 100)
+	if err != nil || at.VersionID == "" {
+		t.Fatalf("%+v %v", at, err)
+	}
+	e.put("pre/f", []byte("newer"))
+	if err := e.l.Tag(ctx, at, Tags{Outcome: ResultInfected, ScanID: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.tags("pre/f", at.VersionID); got["chitonscan:outcome"] != "infected" {
+		t.Errorf("the stored version: %v", got)
+	}
+	if latest := e.tags("pre/f", ""); len(latest) != 0 {
+		t.Errorf("the newer version was tagged: %v", latest)
+	}
+	if err := e.l.Delete(ctx, at); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.get("pre/f"); string(got) != "newer" {
+		t.Errorf("the newer version: %q", got)
+	}
+	out, err := e.raw.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &e.bucket})
+	if err != nil || len(out.Versions) != 1 || len(out.DeleteMarkers) != 0 {
+		t.Errorf("versions left: %v %+v", err, out)
+	}
+}
+
+func TestMoveS3(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
 	small := pattern(1<<20, 1)
 
-	if err := e.l.Deliver(ctx, source(small), loc, "a/small.bin", hashesOf(small)); err != nil {
+	at, err := e.l.Move(ctx, source(small), e.store, "a/small.bin", "s1", hashesOf(small))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if at.Name != "a/small.bin" || at.URL != e.store.URL || at.ETag == "" {
+		t.Errorf("at %+v", at)
 	}
 	if got, err := e.get("pre/a/small.bin"); err != nil || !bytes.Equal(got, small) {
 		t.Fatalf("object: %v", err)
 	}
 	// The same bytes again: an earlier attempt that got there.
-	if err := e.l.Deliver(ctx, source(small), loc, "a/small.bin", hashesOf(small)); err != nil {
-		t.Errorf("identical object: %v", err)
+	if again, err := e.l.Move(ctx, source(small), e.store, "a/small.bin", "s1", hashesOf(small)); err != nil || again != at {
+		t.Errorf("identical object: %+v %v", again, err)
 	}
 	// Other bytes of the same size at the same name.
 	other := pattern(1<<20, 9)
-	if err := e.l.Deliver(ctx, source(other), loc, "a/small.bin", hashesOf(other)); reason(err) != ReasonTargetExists {
-		t.Errorf("a different object: %v", err)
+	at, err = e.l.Move(ctx, source(other), e.store, "a/small.bin", "s2", hashesOf(other))
+	if err != nil || at.Name != "a/small-s2.bin" {
+		t.Errorf("a taken name: %+v %v", at, err)
 	}
 	if got, _ := e.get("pre/a/small.bin"); !bytes.Equal(got, small) {
 		t.Error("an existing object was replaced")
 	}
 	// A source that is not what the scan recorded is refused by the store, and leaves nothing.
-	if err := e.l.Deliver(ctx, source(other), loc, "bad.bin", hashesOf(small)); reason(err) != ReasonVerifyFailed {
+	if _, err := e.l.Move(ctx, source(other), e.store, "bad.bin", "s", hashesOf(small)); reason(err) != ReasonVerifyFailed {
 		t.Errorf("wrong bytes: %v", err)
 	}
-	if _, err := e.get("pre/bad.bin"); err == nil {
-		t.Error("an object was left after a failed verification")
+	if _, err := e.l.Move(ctx, failing(small[:1000]), e.store, "part.bin", "s", hashesOf(small)); !Retryable(err) {
+		t.Errorf("a failing source: %v", err)
+	}
+	for _, key := range []string{"pre/bad.bin", "pre/part.bin"} {
+		if _, err := e.get(key); err == nil {
+			t.Errorf("%s was left", key)
+		}
 	}
 }
 
-func TestDeliverS3Multipart(t *testing.T) {
-	e := newEnv(t, true)
+func TestMoveS3Multipart(t *testing.T) {
+	e := newEnv(t)
 	ctx := t.Context()
-	loc := e.loc("s3")
 	big := pattern(2*minPart+12345, 3) // three parts
 
-	if err := e.l.Deliver(ctx, source(big), loc, "big.bin", hashesOf(big)); err != nil {
+	if _, err := e.l.Move(ctx, source(big), e.store, "big.bin", "s1", hashesOf(big)); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := e.get("pre/big.bin"); err != nil || !bytes.Equal(got, big) {
 		t.Fatalf("object: %v", err)
 	}
 	// Our own earlier attempt: its combined checksum is the one this write would give.
-	if err := e.l.Deliver(ctx, source(big), loc, "big.bin", hashesOf(big)); err != nil {
-		t.Errorf("identical multipart object: %v", err)
+	if at, err := e.l.Move(ctx, source(big), e.store, "big.bin", "s1", hashesOf(big)); err != nil || at.Name != "big.bin" {
+		t.Errorf("identical multipart object: %+v %v", at, err)
 	}
 	// Same size, other bytes.
 	other := pattern(len(big), 7)
-	if err := e.l.Deliver(ctx, source(other), loc, "big.bin", hashesOf(other)); reason(err) != ReasonTargetExists {
-		t.Errorf("a different object: %v", err)
+	if at, err := e.l.Move(ctx, source(other), e.store, "big.bin", "s2", hashesOf(other)); err != nil || at.Name != "big-s2.bin" {
+		t.Errorf("a different object: %+v %v", at, err)
 	}
 	// What is sent is not what the scan recorded: aborted, with no final object and no upload left.
-	if err := e.l.Deliver(ctx, source(other), loc, "wrong.bin", hashesOf(big)); reason(err) != ReasonVerifyFailed {
+	if _, err := e.l.Move(ctx, source(other), e.store, "wrong.bin", "s", hashesOf(big)); reason(err) != ReasonVerifyFailed {
 		t.Errorf("a source that differs: %v", err)
 	}
 	if _, err := e.get("pre/wrong.bin"); err == nil {
@@ -86,30 +337,26 @@ func TestDeliverS3Multipart(t *testing.T) {
 	}
 }
 
-func TestDeliverS3ObjectWrittenElsewhere(t *testing.T) {
-	e := newEnv(t, true)
+// An object written some other way, in one request, is not our earlier attempt when the file is larger than a part:
+// its checksum is not the combined one.
+func TestMoveS3ObjectWrittenElsewhere(t *testing.T) {
+	e := newEnv(t)
 	big := pattern(minPart+10, 5)
-	key := "pre/other.bin"
-	if _, err := e.raw.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &e.bucket, Key: &key, Body: bytes.NewReader(big)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.l.Deliver(t.Context(), source(big), e.loc("s3"), "other.bin", hashesOf(big)); reason(err) != ReasonTargetExists {
-		t.Errorf("an object written another way: %v", err)
+	e.put("pre/other.bin", big)
+	at, err := e.l.Move(t.Context(), source(big), e.store, "other.bin", "s1", hashesOf(big))
+	if err != nil || at.Name != "other-s1.bin" {
+		t.Errorf("an object written another way: %+v %v", at, err)
 	}
 }
 
+// The condition on completing a multipart upload is the guard against an object that appears after the HeadObject.
 func TestMultipartCompleteIsConditional(t *testing.T) {
-	e := newEnv(t, true)
-	ctx := t.Context()
+	e := newEnv(t)
 	big := pattern(minPart+10, 5)
 	h := hashesOf(big)
-	sum := mustHex(t, h.SHA256)
-	key := e.s3.key("race.bin")
-	// An object appears at the destination after the HeadObject has found none.
-	if _, err := e.raw.PutObject(ctx, &s3.PutObjectInput{Bucket: &e.bucket, Key: &key, Body: bytes.NewReader([]byte("x"))}); err != nil {
-		t.Fatal(err)
-	}
-	err := e.s3.putParts(ctx, source(big), key, sum, h.Size, partSize(h.Size), true)
+	e.put("pre/race.bin", []byte("x")) // appears after the HeadObject has found none
+	_, _, err := e.s3.putParts(t.Context(), source(big), e.s3.key("race.bin"), mustHex(t, h.SHA256), h.Size,
+		partSize(h.Size), true)
 	if !preconditionFailed(err) { // the compose store, SeaweedFS, enforces If-None-Match on CompleteMultipartUpload
 		t.Fatalf("not refused as a precondition failure: %v", err)
 	}
@@ -120,15 +367,11 @@ func TestMultipartCompleteIsConditional(t *testing.T) {
 
 // The same for an object that fits in one part.
 func TestPutOneIsConditional(t *testing.T) {
-	e := newEnv(t, true)
-	ctx := t.Context()
+	e := newEnv(t)
 	small := pattern(1000, 4)
-	key := e.s3.key("race1.bin")
-	if _, err := e.raw.PutObject(ctx, &s3.PutObjectInput{Bucket: &e.bucket, Key: &key, Body: bytes.NewReader([]byte("x"))}); err != nil {
-		t.Fatal(err)
-	}
+	e.put("pre/race1.bin", []byte("x"))
 	h := hashesOf(small)
-	err := e.s3.putOne(ctx, source(small), key, mustHex(t, h.SHA256), h.Size, true)
+	_, _, err := e.s3.putOne(t.Context(), source(small), e.s3.key("race1.bin"), mustHex(t, h.SHA256), h.Size, true)
 	if !preconditionFailed(err) {
 		t.Fatalf("not refused as a precondition failure: %v", err)
 	}
@@ -137,15 +380,109 @@ func TestPutOneIsConditional(t *testing.T) {
 	}
 }
 
-func TestDeliverS3StoreRejectsCondition(t *testing.T) {
-	e := newEnv(t, true)
+// A store that rejects the condition is written to without it.
+func TestMoveS3StoreRejectsCondition(t *testing.T) {
+	e := newEnv(t)
 	e.s3.api = noCondition{e.s3.api}
 	small := pattern(1000, 2)
-	if err := e.l.Deliver(t.Context(), source(small), e.loc("s3"), "nc.bin", hashesOf(small)); err != nil {
+	if _, err := e.l.Move(t.Context(), source(small), e.store, "nc.bin", "s", hashesOf(small)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.get("pre/nc.bin"); !bytes.Equal(got, small) {
 		t.Error("not written")
+	}
+}
+
+// A location is up when its credentials file can be read and each of its storages answers.
+func TestProbe(t *testing.T) {
+	e := newEnv(t)
+	to := config.Setting{To: &e.store}
+	vol := config.Setting{To: &config.Storage{Path: e.dir}}
+	del := config.Setting{Delete: true}
+	e.cfg.Locations = map[string]config.Location{
+		"tagged": e.tagLocation(),
+		"moved":  {Name: "moved", Flow: config.FlowMove, Clean: to, PUA: vol, Infected: del, Unsure: del},
+	}
+	if got := e.l.Probe(t.Context()); !got["tagged"] || !got["moved"] {
+		t.Fatalf("probe: %v", got)
+	}
+	gone := e.store
+	gone.URL = strings.Replace(gone.URL, e.bucket, "no-such-bucket-"+e.bucket, 1)
+	e.cfg.Locations["tagged"] = config.Location{Name: "tagged", Flow: config.FlowTag, Store: &gone}
+	vol.To = &config.Storage{Path: filepath.Join(e.dir, "nowhere")}
+	e.cfg.Locations["moved"] = config.Location{Name: "moved", Flow: config.FlowMove, Clean: to, PUA: vol}
+	if got := e.l.Probe(t.Context()); got["tagged"] || got["moved"] {
+		t.Errorf("a location that is not there answered: %v", got)
+	}
+	if err := os.Remove(e.creds); err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.Locations["tagged"] = e.tagLocation()
+	if got := e.l.Probe(t.Context()); got["tagged"] {
+		t.Error("up without its credentials file")
+	}
+}
+
+// The credentials file is read for each request: a changed one is used by the next, and a missing one is
+// storage_unavailable with no request made.
+func TestCredentialsFile(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	data := []byte("x")
+	move := func(name string) error {
+		_, err := e.l.Move(ctx, source(data), e.store, name, "s", hashesOf(data))
+		return err
+	}
+	if err := move("one"); err != nil {
+		t.Fatal(err)
+	}
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(e.creds, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A rotation is a new key pair: the SDK's signer keeps its signing key per access key for the UTC day.
+	write(`{"accessKey":"rotated","secretKey":"other"}`)
+	if err := move("two"); !Retryable(err) {
+		t.Errorf("the old credentials were still used: %v", err)
+	}
+	write(testCreds)
+	if err := move("two"); err != nil {
+		t.Errorf("the restored credentials: %v", err)
+	}
+
+	// A missing file, even where the environment holds credentials of its own.
+	t.Setenv("AWS_ACCESS_KEY_ID", "chitonscan")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "chitonscan-test-secret")
+	if err := os.Remove(e.creds); err != nil {
+		t.Fatal(err)
+	}
+	if err := move("three"); !Retryable(err) {
+		t.Errorf("a missing credentials file: %v", err)
+	}
+	if _, _, err := e.l.Store(ctx, e.tagLocation(), "four", "s", strings.NewReader("x"), 10); !Retryable(err) {
+		t.Errorf("storing: %v", err)
+	}
+	// No request is made without them.
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	to := config.Storage{URL: srv.URL + "/bucket", Credentials: "keys"}
+	if _, err := e.l.Move(ctx, source(data), to, "five", "s", hashesOf(data)); reason(err) != ReasonStorageUnavailable {
+		t.Errorf("a missing credentials file: %v", err)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("%d requests made without credentials", n)
+	}
+	write(testCreds)
+	for _, key := range []string{"pre/three", "pre/four"} {
+		if _, err := e.get(key); err == nil {
+			t.Errorf("%s was written", key)
+		}
 	}
 }
 
@@ -158,230 +495,7 @@ func (n noCondition) PutObject(ctx context.Context, in *s3.PutObjectInput, o ...
 	return n.s3API.PutObject(ctx, in, o...)
 }
 
-func TestOpenInPlace(t *testing.T) {
-	e := newEnv(t, true)
-	e.versioned()
-	ctx := t.Context()
-	loc := e.loc("s3")
-	first := pattern(100_000, 1)
-	e.put("pre/ref.bin", first)
-
-	r, o, err := e.l.Open(ctx, loc, "ref.bin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !o.InPlace() || o.Size != int64(len(first)) {
-		t.Fatalf("origin: %+v", o)
-	}
-	e.put("pre/ref.bin", pattern(100_000, 2)) // overwritten during the scan
-
-	if got := readAll(t)(r.Open(ctx)); !bytes.Equal(got, first) {
-		t.Error("the read followed the overwrite")
-	}
-	if got := readAll(t)(r.OpenRange(ctx, 10, 20)); !bytes.Equal(got, first[10:30]) {
-		t.Error("a ranged read followed the overwrite")
-	}
-	// Another worker reads the same version from the origin.
-	p, err := e.l.Pinned(loc, "ref.bin", o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := readAll(t)(p.OpenRange(ctx, 0, 100)); !bytes.Equal(got, first[:100]) {
-		t.Error("the pinned reader did not read the version")
-	}
-}
-
-func TestOpenUnversioned(t *testing.T) {
-	e := newEnv(t, true)
-	loc := e.loc("s3")
-	e.put("pre/ref.bin", pattern(5000, 1))
-	r, o, err := e.l.Open(t.Context(), loc, "ref.bin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if o.InPlace() || o.ETag == "" {
-		t.Fatalf("origin: %+v", o)
-	}
-	if got := readAll(t)(r.Open(t.Context())); len(got) != 5000 {
-		t.Error("read")
-	}
-	e.put("pre/ref.bin", pattern(5000, 2))
-	if _, err := r.Open(t.Context()); !errorsIs(err, ErrGone) {
-		t.Errorf("a changed object was read: %v", err)
-	}
-	if _, _, err := e.l.Open(t.Context(), loc, "missing.bin"); !errorsIs(err, ErrGone) {
-		t.Errorf("a missing object: %v", err)
-	}
-}
-
-func TestVersionedIsRememberedForAnHour(t *testing.T) {
-	e := newEnv(t, true)
-	loc := e.loc("s3")
-	if v, err := e.l.Versioned(t.Context(), loc); err != nil || v {
-		t.Fatalf("a new bucket: %v %v", v, err)
-	}
-	e.versioned()
-	if v, _ := e.l.Versioned(t.Context(), loc); v {
-		t.Error("the answer was not remembered")
-	}
-	now := e.l.Now()
-	e.l.Now = func() time.Time { return now.Add(61 * time.Minute) }
-	if v, _ := e.l.Versioned(t.Context(), loc); !v {
-		t.Error("the answer was not asked again after an hour")
-	}
-}
-
-func TestRecordTags(t *testing.T) {
-	e := newEnv(t, true)
-	e.versioned()
-	ctx := t.Context()
-	loc := e.loc("s3")
-	version := e.put("pre/ref.bin", []byte("data"))
-	_, err := e.raw.PutObjectTagging(ctx, &s3.PutObjectTaggingInput{Bucket: &e.bucket, Key: aws.String("pre/ref.bin"),
-		VersionId: &version, Tagging: &types.Tagging{TagSet: []types.Tag{
-			{Key: aws.String("team"), Value: aws.String("blue")}, {Key: aws.String("chitonscan:outcome"), Value: aws.String("old")}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	o := Origin{VersionID: version, Size: 4}
-	out := Outcome{Result: "infected", ScanID: "s1", Signatures: "Eicar-Test-Signature", SHA256: "ab"}
-	if err := e.l.Record(ctx, loc, "ref.bin", o, out); err != nil {
-		t.Fatal(err)
-	}
-	got := e.tags("pre/ref.bin", version)
-	want := map[string]string{"team": "blue", "chitonscan:outcome": "infected", "chitonscan:scan": "s1",
-		"chitonscan:signatures": "Eicar-Test-Signature", "chitonscan:sha256": "ab"}
-	if len(got) != len(want) {
-		t.Fatalf("tags: %v", got)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s = %q, want %q", k, got[k], v)
-		}
-	}
-	// The recording is against the version scanned: a newer one is not tagged.
-	e.put("pre/ref.bin", []byte("newer"))
-	if err := e.l.Record(ctx, loc, "ref.bin", o, out); err != nil {
-		t.Fatal(err)
-	}
-	if latest := e.tags("pre/ref.bin", ""); len(latest) != 0 {
-		t.Errorf("the newer version was tagged: %v", latest)
-	}
-}
-
-// An unsure result is tagged, and a signatures value cut at a whole signature, ending in the count, is accepted.
-func TestRecordTagsUnsureAndCutSignatures(t *testing.T) {
-	e := newEnv(t, true)
-	e.versioned()
-	loc := e.loc("s3")
-	version := e.put("pre/ref.bin", []byte("data"))
-	cut := strings.Repeat("Win.Trojan.Sample-0000 ", 10) + "+12 more"
-	out := Outcome{Result: "unsure", ScanID: "s1", Signatures: cut, SHA256: "ab"}
-	if err := e.l.Record(t.Context(), loc, "ref.bin", Origin{VersionID: version, Size: 4}, out); err != nil {
-		t.Fatal(err)
-	}
-	got := e.tags("pre/ref.bin", version)
-	if got["chitonscan:outcome"] != "unsure" || got["chitonscan:signatures"] != cut {
-		t.Errorf("tags: %v", got)
-	}
-}
-
-func TestRecordTagLimits(t *testing.T) {
-	e := newEnv(t, true)
-	e.versioned()
-	ctx := t.Context()
-	loc := e.loc("s3")
-	version := e.put("pre/ref.bin", []byte("data"))
-	o := Origin{VersionID: version, Size: 4}
-	// A value beyond 256 characters.
-	long := Outcome{Result: "infected", ScanID: "s", Signatures: strings.Repeat("x", 257), SHA256: "ab"}
-	if err := e.l.Record(ctx, loc, "ref.bin", o, long); reason(err) != ReasonRecordFailed {
-		t.Errorf("a long value: %v", err)
-	}
-	// The 11th tag.
-	var set []types.Tag
-	for i := range 7 {
-		set = append(set, types.Tag{Key: aws.String("k" + string(rune('a'+i))), Value: aws.String("v")})
-	}
-	if _, err := e.raw.PutObjectTagging(ctx, &s3.PutObjectTaggingInput{Bucket: &e.bucket, Key: aws.String("pre/ref.bin"),
-		VersionId: &version, Tagging: &types.Tagging{TagSet: set}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.l.Record(ctx, loc, "ref.bin", o, Outcome{Result: "clean", ScanID: "s", SHA256: "ab"}); reason(err) != ReasonRecordFailed {
-		t.Errorf("7 + 4 tags: %v", err)
-	}
-	if got := e.tags("pre/ref.bin", version); len(got) != 7 {
-		t.Errorf("a refused recording changed the tags: %v", got)
-	}
-}
-
-func TestRecordTagsUnversionedChanged(t *testing.T) {
-	e := newEnv(t, true)
-	loc := e.loc("s3")
-	e.put("pre/ref.bin", []byte("data"))
-	_, o, err := e.l.Open(t.Context(), loc, "ref.bin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.put("pre/ref.bin", []byte("other"))
-	if err := e.l.Record(t.Context(), loc, "ref.bin", o, Outcome{Result: "clean"}); reason(err) != ReasonOriginChanged {
-		t.Errorf("a changed object: %v", err)
-	}
-	if got := e.tags("pre/ref.bin", ""); len(got) != 0 {
-		t.Errorf("tagged: %v", got)
-	}
-}
-
-func TestProbe(t *testing.T) {
-	e := newEnv(t, true)
-	got := e.l.Probe(t.Context())
-	if !got["s3"] || !got["vol"] {
-		t.Fatalf("probe: %v", got)
-	}
-	if err := os.Remove(filepath.Join(e.dir, "pua")); err != nil {
-		t.Fatal(err)
-	}
-	loc := e.cfg.Locations["s3"]
-	loc.URL = strings.Replace(loc.URL, e.bucket, "no-such-bucket-"+e.bucket, 1)
-	e.cfg.Locations["s3"] = loc
-	got = e.l.Probe(t.Context())
-	if got["s3"] || got["vol"] {
-		t.Errorf("a location that is not there answered: %v", got)
-	}
-}
-
-func TestReloadChangesCredentials(t *testing.T) {
-	e := newEnv(t, true)
-	data := []byte("x")
-	if err := e.l.Deliver(t.Context(), source(data), e.loc("s3"), "one", hashesOf(data)); err != nil {
-		t.Fatal(err)
-	}
-	loc := e.cfg.Locations["s3"]
-	loc.Credentials = []byte(`{"accessKey":"chitonscan","secretKey":"wrong"}`)
-	e.cfg.Locations["s3"] = loc
-	if err := e.l.Deliver(t.Context(), source(data), loc, "two", hashesOf(data)); !Retryable(err) {
-		t.Errorf("the old credentials were still used: %v", err)
-	}
-	loc.Credentials = []byte(testCreds)
-	e.cfg.Locations["s3"] = loc
-	if err := e.l.Deliver(t.Context(), source(data), loc, "two", hashesOf(data)); err != nil {
-		t.Errorf("the restored credentials: %v", err)
-	}
-}
-
-func TestNoCredentialsNoDefaults(t *testing.T) {
-	e := newEnv(t, true)
-	loc := e.loc("s3")
-	loc.Credentials = nil
-	data := []byte("x")
-	t.Setenv("AWS_ACCESS_KEY_ID", "chitonscan")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "chitonscan-test-secret")
-	if err := e.l.Deliver(t.Context(), source(data), loc, "x", hashesOf(data)); !Retryable(err) {
-		t.Errorf("a location without credentials: %v", err)
-	}
-}
-
-func (e *env) put(key string, b []byte) string {
+func (e *bucketEnv) put(key string, b []byte) string {
 	e.t.Helper()
 	out, err := e.raw.PutObject(e.t.Context(), &s3.PutObjectInput{Bucket: &e.bucket, Key: aws.String(key), Body: bytes.NewReader(b)})
 	if err != nil {
@@ -390,7 +504,7 @@ func (e *env) put(key string, b []byte) string {
 	return aws.ToString(out.VersionId)
 }
 
-func (e *env) tags(key, version string) map[string]string {
+func (e *bucketEnv) tags(key, version string) map[string]string {
 	e.t.Helper()
 	in := &s3.GetObjectTaggingInput{Bucket: &e.bucket, Key: aws.String(key)}
 	if version != "" {
@@ -407,7 +521,7 @@ func (e *env) tags(key, version string) map[string]string {
 	return m
 }
 
-func (e *env) versioned() {
+func (e *bucketEnv) versioned() {
 	e.t.Helper()
 	_, err := e.raw.PutBucketVersioning(e.t.Context(), &s3.PutBucketVersioningInput{Bucket: &e.bucket,
 		VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled}})
@@ -416,8 +530,8 @@ func (e *env) versioned() {
 	}
 }
 
-func (e *env) get(key string) ([]byte, error) {
-	out, err := e.s3.api.GetObject(e.t.Context(), &s3.GetObjectInput{Bucket: &e.bucket, Key: aws.String(key)})
+func (e *bucketEnv) get(key string) ([]byte, error) {
+	out, err := e.raw.GetObject(e.t.Context(), &s3.GetObjectInput{Bucket: &e.bucket, Key: aws.String(key)})
 	if err != nil {
 		return nil, err
 	}

@@ -62,9 +62,7 @@ type Job struct {
 	Via         string  `redis:"via"`
 	Storage     string  `redis:"storage"`
 	Target      string  `redis:"target"`
-	Ref         bool    `redis:"ref"`
-	Origin      string  `redis:"origin"`
-	InPlace     bool    `redis:"inPlace"`
+	ETag        string  `redis:"etag"`
 	SHA256      string  `redis:"sha256"`
 	SHA1        string  `redis:"sha1"`
 	MD5         string  `redis:"md5"`
@@ -92,7 +90,7 @@ type Job struct {
 // Webhook is what the job record's webhook field holds: where the artefact is and what to fetch it with, where the
 // callback goes, and the token whose key signs it. It is written by ingress and read by the worker, and never logged.
 type Webhook struct {
-	URL         string `json:"url,omitempty"` // empty for a reference, which no scan can be yet
+	URL         string `json:"url,omitempty"` // the artefact's address
 	Token       string `json:"token,omitempty"`
 	CallbackURL string `json:"callbackUrl"`
 	KeyID       string `json:"keyId"`

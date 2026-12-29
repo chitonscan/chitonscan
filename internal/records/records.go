@@ -43,7 +43,6 @@ type Scan struct {
 	CallbackUntil    *time.Time `db:"callback_until"`
 	Storage          *string    `db:"storage"`
 	Target           *string    `db:"target"`
-	ByReference      bool       `db:"by_reference"`
 	Placement        string     `db:"placement"`
 	PlacementReason  *string    `db:"placement_reason"`
 	PlacedTo         *string    `db:"placed_to"`
@@ -57,6 +56,8 @@ type Scan struct {
 	CompletedAt      *time.Time `db:"completed_at"`
 	// Metadata is what the submission said the file belongs to; nil is NULL, and an empty object is never stored.
 	Metadata map[string]string `db:"metadata"`
+	// StoredAt is where a kept upload is, as storage.At has it; nil is NULL.
+	StoredAt json.RawMessage `db:"stored_at"`
 
 	Findings []Finding `db:"-"` // only from Get, and only for a completed scan
 }
@@ -84,9 +85,10 @@ type Completion struct {
 	Placement, PlacedTo string
 }
 
-// Placement is the columns placement, placement_reason, placed_to and held_until.
+// Placement is the columns placement, placement_reason, placed_to, stored_at and held_until.
 type Placement struct {
-	State, Reason, PlacedTo string // "" is written as NULL
+	State, Reason, PlacedTo string          // "" is written as NULL
+	StoredAt                json.RawMessage // written by done and discarded (nil is NULL), kept by the other states
 	HeldUntil               *time.Time
 }
 
@@ -132,9 +134,9 @@ func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // columns is every column of scans, in the order of Scan's fields.
 const columns = `id, group_id, via, state, user_id,
 	token_id, submitter, resume, caller_job_id, file_name, size, sha256, outcome, reason, detail,
-	mode, signature_version, callback_state, callback_until, storage, target, by_reference, placement,
+	mode, signature_version, callback_state, callback_until, storage, target, placement,
 	placement_reason, placed_to, held_until, placement_at, caution, caution_reasons, detected_type, coverage, received_at,
-	completed_at, metadata`
+	completed_at, metadata, stored_at`
 
 // listMetadata is the metadata a list carries: the four keys the dashboard shows, or NULL when the scan has none of
 // them, so that a page of rows does not carry what the detail of each holds.

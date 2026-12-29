@@ -198,7 +198,7 @@ func (w *Worker) fromPipeline(ctx context.Context, err error, tool Pinger) error
 	case errors.As(err, &se):
 		return w.fromStore(ctx, se.err)
 	case errors.As(err, &pe) && errors.Is(pe.err, storage.ErrGone):
-		// A version that disappears mid-scan ends the scan.
+		// An upload that disappears or changes mid-scan ends the scan.
 		return w.fetchFailed(ctx, pe.scanID, "the artefact is gone or has changed")
 	case errors.As(err, &pe):
 		return w.fromLocations(ctx, pe.err)
@@ -286,8 +286,8 @@ func originalKey(scanID string) string { return "artefacts/" + scanID + "/origin
 // artefact is the scan's artefact, as pipeline takes it, with the password given for it.
 func (w *Worker) artefact(ctx context.Context, job *queue.Job) (pipeline.Artefact, error) {
 	var rd pipeline.Reader = reader{st: w.Store, key: originalKey(job.ID), size: job.Size}
-	if job.InPlace {
-		in, err := w.inPlace(job)
+	if job.ETag != "" {
+		in, err := w.atLocation(ctx, job)
 		if err != nil {
 			return pipeline.Artefact{}, err
 		}

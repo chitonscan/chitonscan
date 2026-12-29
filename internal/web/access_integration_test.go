@@ -48,6 +48,8 @@ func routesNeeding() []route {
 		{"GET", "/ui/api/admin/storage", nil, needAdmin},
 		{"PUT", "/ui/api/admin/storage/a", map[string]any{"config": map[string]any{"kind": "volume", "path": "/x"}}, needAdmin},
 		{"DELETE", "/ui/api/admin/storage/a", nil, needAdmin},
+		// A location of a group is changed by its administrators; one that does not exist is made by an administrator only.
+		{"PUT", "/ui/api/storage/a", map[string]any{"config": map[string]any{"flow": "tag"}}, needAdmin},
 		{"GET", "/ui/api/admin/blocklists", nil, needAdmin},
 		{"PUT", "/ui/api/admin/blocklists/a", "", needAdmin},
 		{"DELETE", "/ui/api/admin/blocklists/a", nil, needAdmin},

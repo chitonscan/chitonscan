@@ -1,13 +1,11 @@
 package frontdoor
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -74,23 +72,6 @@ func TestNoMetadata(t *testing.T) {
 		if got.Metadata != nil || e.rows[got.ScanID].Metadata != nil || !strings.Contains(string(a.body), `"metadata":null`) {
 			t.Errorf("%s: %s, row %v", name, a.body, e.rows[got.ScanID].Metadata)
 		}
-	}
-}
-
-// A reference gives its metadata in its body, and a header on it is refused.
-func TestMetadataOfAReference(t *testing.T) {
-	e := newEnv(t)
-	a := e.do(t, jsonScan("alice", map[string]any{"storage": "builds", "path": "x", "metadata": layer()}))
-	if a.status != 202 || !maps.Equal(a.scan(t).Metadata, layer()) || !maps.Equal(e.rows[a.scan(t).ScanID].Metadata, layer()) {
-		t.Fatalf("%d %s", a.status, a.body)
-	}
-	if a := e.do(t, jsonScan("alice", map[string]any{"storage": "builds", "path": "x", "metadata": nil})); a.status != 202 || a.scan(t).Metadata != nil {
-		t.Errorf("a null metadata: %d %s", a.status, a.body)
-	}
-	e = newEnv(t)
-	r := withMetadata(jsonScan("alice", map[string]any{"storage": "builds", "path": "x"}), layerJSON)
-	if a := e.do(t, r); a.status != 400 || a.code(t) != problem.Schema || e.left() != [4]int{} || len(e.tasks) != 0 {
-		t.Errorf("a header on a reference: %d %s", a.status, a.body)
 	}
 }
 
@@ -164,13 +145,6 @@ func TestMetadataLimits(t *testing.T) {
 		if left := e.left(); left != [4]int{} || len(e.tasks) != 0 {
 			t.Errorf("%s left %v and queued %v", name, left, e.tasks)
 		}
-		// A reference refuses the same in its body.
-		var fields map[string]string
-		if json.Unmarshal([]byte(tt.value), &fields) == nil && tt.value != `{"k":null}` && utf8.ValidString(tt.value) {
-			if a := e.do(t, jsonScan("alice", map[string]any{"storage": "builds", "path": "x", "metadata": fields})); a.status != 400 || a.code(t) != problem.Schema {
-				t.Errorf("%s by reference: %d %s", name, a.status, a.body)
-			}
-		}
 	}
 }
 
@@ -211,30 +185,15 @@ func TestMetadataAtTheLimits(t *testing.T) {
 			t.Errorf("%s: %d %.200s", name, a.status, a.body)
 		}
 	}
-	// By reference the body holds it all.
-	e := newEnv(t)
-	// A body of more than 64 KiB, which the old limit of the body refused, holding metadata near its own limit.
-	near := map[string]any{"storage": "builds", "path": "x", "metadata": json.RawMessage(exactly(65500))}
-	if body := jsonScan("alice", near).body; len(body) <= 64<<10 {
-		t.Fatalf("the body is %d bytes", len(body))
-	}
-	if a := e.do(t, jsonScan("alice", near)); a.status != 202 {
-		t.Errorf("a reference with 65,500 bytes of metadata: %d %.200s", a.status, a.body)
-	}
-	over := map[string]any{"storage": "builds", "path": "x", "metadata": json.RawMessage(exactly(64<<10 + 1))}
-	if a := e.do(t, jsonScan("alice", over)); a.status != 400 || a.code(t) != problem.Schema {
-		t.Errorf("a reference with 64 KiB and a byte of metadata: %d %.200s", a.status, a.body)
-	}
 }
 
 // A second metadata header is refused.
 func TestMetadataGivenTwice(t *testing.T) {
-	e := newEnv(t)
 	r := stream("alice", "?async=true", []byte("x"))
 	req := r.build("https://scan.test")
 	req.Header.Add("metadata", layerJSON)
 	req.Header.Add("metadata", layerJSON)
-	if _, err := parse(req, e.principals["alice"]); err == nil {
+	if _, err := parse(req); err == nil {
 		t.Error("two headers were read")
 	}
 }

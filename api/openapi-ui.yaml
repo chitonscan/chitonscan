@@ -80,9 +80,20 @@ paths:
   /ui/api/storage:
     get:
       operationId: listOfferedStorage
-      summary: The locations an upload may be delivered to, with where each kind of result goes
+      summary: The locations an upload may be given to, with whether each result is kept or deleted there
       responses:
         '200': {description: The locations offered to the user, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/OfferedLocation'}}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/storage/{name}:
+    put:
+      operationId: changeStorage
+      summary: Change what happens to each result at a location of a group the caller administers
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/StoragePut'}}}
+      responses:
+        '204': {description: Saved}
         default: {$ref: '#/components/responses/Problem'}
   /ui/api/me/password:
     post:
@@ -169,10 +180,10 @@ paths:
   /ui/api/scans/{id}/place:
     post:
       operationId: placeScan
-      summary: Move a held upload the user submitted to a location they are offered; where it goes follows its result
+      summary: Place a held upload; what is done with it follows its result
       parameters: [{$ref: '#/components/parameters/Id'}]
       requestBody:
-        required: true
+        required: false
         content: {application/json: {schema: {$ref: '#/components/schemas/PlaceRequest'}}}
       responses:
         '202': {description: 'Moving: the scan, its placement now pending', content: {application/json: {schema: {$ref: '#/components/schemas/ScanDetail'}}}}
@@ -414,7 +425,7 @@ paths:
   /ui/api/admin/storage:
     get:
       operationId: listStorage
-      summary: The storage locations, without credentials
+      summary: The storage locations
       responses:
         '200': {description: The locations, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/StorageLocation'}}}}}
         default: {$ref: '#/components/responses/Problem'}
@@ -523,7 +534,6 @@ components:
           - expired
           - group_required
           - storage_required
-          - storage_not_allowed
           - not_found
           - upload_timeout
           - too_large
@@ -531,7 +541,7 @@ components:
           - already_completed
           - not_awaiting_password
           - not_held
-          - storage_capability
+          - target_exists
           - owner_share
           - queue_full
           - uploads
@@ -620,27 +630,32 @@ components:
     OfferedLocation:
       type: object
       additionalProperties: false
-      description: A location an upload may be delivered to. An unsure or infected result goes to the location of that name, or is deleted when it is delete.
-      required: [name, unsure, infected]
+      description: A location an upload may be given to, and whether each result is kept or deleted there. A caller who can configure it also gets its settings.
+      required: [name, flow, clean, pua, infected, unsure]
       properties:
         name: {type: string}
-        unsure: {type: string}
-        infected: {type: string}
+        flow: {type: string, enum: [tag, move]}
+        clean: {type: string, enum: [keep, delete]}
+        pua: {type: string, enum: [keep, delete]}
+        infected: {type: string, enum: [keep, delete]}
+        unsure: {type: string, enum: [keep, delete]}
+        config: {type: object, additionalProperties: true, description: "The location's full settings, for an administrator and an administrator of its group"}
     PlaceRequest:
       type: object
       additionalProperties: false
+      description: For an upload held in a tag location there is no body.
       required: [storage]
       properties:
-        storage: {type: string, description: "A location the user is offered that takes deliveries"}
-        name: {type: string, description: "The name to deliver under: the upload's own name, else the scan id"}
+        storage: {type: string, description: "A move location the user is offered"}
+        name: {type: string, description: "The name to keep it under: the upload's own name, else the scan id"}
     Destination:
       type: object
       additionalProperties: false
-      description: Where a held upload would land if moved to the location named, which is a location, or delete.
+      description: A move location a held upload can be placed at, and whether it would be kept or deleted there.
       required: [storage, to]
       properties:
         storage: {type: string}
-        to: {type: string}
+        to: {type: string, enum: [keep, delete]}
     Me:
       type: object
       additionalProperties: false
@@ -953,18 +968,16 @@ components:
     StorageLocation:
       type: object
       additionalProperties: false
-      required: [name, config, hasCredentials]
+      required: [name, config]
       properties:
         name: {type: string}
         config: {type: object, additionalProperties: true}
-        hasCredentials: {type: boolean}
     StoragePut:
       type: object
       additionalProperties: false
       required: [config]
       properties:
         config: {type: object, additionalProperties: true}
-        credentials: {type: object, additionalProperties: true, description: Set when given; never returned}
     Blocklist:
       type: object
       additionalProperties: false
