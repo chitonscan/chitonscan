@@ -175,9 +175,9 @@ func TestAdministratorMovesAndDiscardsHeldUploads(t *testing.T) {
 	h.member(owner, g, "submit")
 	h.member(boss.id, bosses, "submit")
 	h.snap.Locations = map[string]config.Location{
-		"builds": {Name: "builds", Deliver: true, Groups: []string{g}},
-		"bosses": {Name: "bosses", Deliver: true, Groups: []string{bosses}},
-		"bin":    {Name: "bin", Deliver: true, Groups: []string{g}, Infected: "delete"},
+		"builds": moveLocation("builds", g),
+		"bosses": moveLocation("bosses", bosses),
+		"bin":    moveLocation("bin", g),
 	}
 	q := &requeues{Queue: h.queue}
 	h.deps.Queue = q

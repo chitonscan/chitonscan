@@ -117,7 +117,7 @@ var (
 	)
 	Placements = counter(
 		"placements_total",
-		"Deliveries to storage locations, by kind, result and reason.",
+		"Placements of uploads at storage locations, by kind, result and reason.",
 		"kind",
 		"result",
 		"reason",

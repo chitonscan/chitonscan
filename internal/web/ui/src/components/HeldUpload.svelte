@@ -56,7 +56,7 @@
     </p>
   {/if}
   {#if destinations.length === 0}
-    <p class="notice">There is no location to move it to, so it can only be discarded.</p>
+    <p class="notice">There is no location to choose for it.</p>
   {:else}
     <form class="stack" onsubmit={move}>
       <label>
@@ -77,7 +77,7 @@
           {#if landing === 'delete'}
             Choosing {storage} discards it: its result is not kept there.
           {:else}
-            It will be placed in {landing}{#if landing !== storage}, which is {storage}'s target for this result{/if}.
+            It will be kept in {storage}.
           {/if}
         </p>
       {/if}

@@ -191,23 +191,19 @@ func TestChangesTakeTurns(t *testing.T) {
 
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
-// Storage locations: their credentials are encrypted, kept apart from the configuration, never returned and never in
-// the audit log; a location that breaks a rule is refused whole.
+// An administrator makes, changes and removes storage locations, each recorded; one that breaks a rule is refused whole.
 func TestStorage(t *testing.T) {
 	h := newHarness(t)
 	boss := h.admin()
 	hear := h.listen()
-	volume := map[string]any{"config": map[string]any{"type": "volume", "path": "/data/in", "deliver": true,
-		"outcome_paths": map[string]string{"clean": "clean", "pua": "pua", "infected": "infected", "unsure": "unsure"}}}
-
-	if a := h.do(&boss, "PUT", "/ui/api/admin/storage/data", volume); a.status != http.StatusNoContent {
-		t.Fatalf("%d %s", a.status, a.body)
-	}
-	secret := "s3cr3t-key-value"
-	s3 := map[string]any{"config": map[string]any{"type": "s3", "url": "https://s3.example:9000/bucket", "reference": true},
-		"credentials": map[string]any{"accessKey": "AK", "secretKey": secret}}
-	if a := h.do(&boss, "PUT", "/ui/api/admin/storage/objects", s3); a.status != http.StatusNoContent {
-		t.Fatalf("%d %s", a.status, a.body)
+	volume := map[string]any{"config": map[string]any{"user": "u", "flow": "move",
+		"clean": map[string]any{"path": "/data/clean"}, "pua": "delete", "unsure": "delete"}}
+	s3 := map[string]any{"config": map[string]any{"user": "u", "flow": "tag",
+		"store": map[string]any{"url": "https://s3.example:9000/bucket", "credentials": "keys"}}}
+	for name, body := range map[string]map[string]any{"data": volume, "objects": s3} {
+		if a := h.do(&boss, "PUT", "/ui/api/admin/storage/"+name, body); a.status != http.StatusNoContent {
+			t.Fatalf("%d %s", a.status, a.body)
+		}
 	}
 	if n := hear.count(500 * time.Millisecond); n != 2 {
 		t.Errorf("%d notifications", n)
@@ -215,47 +211,34 @@ func TestStorage(t *testing.T) {
 	var list []StorageLocation
 	a := h.do(&boss, "GET", "/ui/api/admin/storage", nil)
 	a.into(t, &list)
-	if len(list) != 2 || list[0].Name != "data" || list[0].HasCredentials || list[1].Name != "objects" || !list[1].HasCredentials {
-		t.Errorf("%+v", list)
-	}
-	if strings.Contains(string(a.body), secret) || strings.Contains(string(a.body), "AK") {
-		t.Errorf("credentials in a list: %s", a.body)
-	}
-	var stored []byte
-	h.one("SELECT credentials FROM storage_locations WHERE name = 'objects'", &stored)
-	if len(stored) == 0 || strings.Contains(string(stored), secret) {
-		t.Error("credentials are not encrypted")
-	}
-	var logged string
-	h.one("SELECT coalesce(string_agg(detail::text, ' '), '') FROM audit_log", &logged)
-	if strings.Contains(logged, secret) || !strings.Contains(logged, "storage:objects") && h.auditCount("storage.set") != 2 {
-		t.Errorf("audit log %s", logged)
+	if len(list) != 2 || list[0].Name != "data" || list[1].Name != "objects" || list[1].Config["flow"] != "tag" {
+		t.Errorf("%s", a.body)
 	}
 	if h.auditCount("storage.set") != 2 {
 		t.Errorf("%d storage.set rows", h.auditCount("storage.set"))
 	}
-	// The row says what changed in the configuration and whether credentials did, and holds nothing of them.
+	// The row says what the location is now, and nothing else.
 	if n := h.count(`SELECT count(*) FROM audit_log WHERE action = 'storage.set'
-		AND (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(detail) k) <> ARRAY['config', 'credentialsChanged']`); n != 0 {
-		t.Errorf("%d storage.set rows hold more than the configuration and the fact", n)
+		AND (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(detail) k) <> ARRAY['config']`); n != 0 {
+		t.Errorf("%d storage.set rows hold more than the configuration", n)
 	}
-	// A change without credentials keeps the ones it has.
-	change := map[string]any{"config": map[string]any{"type": "s3", "url": "https://s3.example:9000/bucket", "reference": true, "users": []string{"someone"}}}
-	if a := h.do(&boss, "PUT", "/ui/api/admin/storage/objects", change); a.status != http.StatusNoContent {
-		t.Fatalf("%d %s", a.status, a.body)
-	}
-	var after []byte
-	h.one("SELECT credentials FROM storage_locations WHERE name = 'objects'", &after)
-	if string(after) != string(stored) {
-		t.Error("credentials were dropped by a change that gave none")
+	// Keys are files of storage.credentials_dir, and are not taken here.
+	given := map[string]any{"config": s3["config"], "credentials": map[string]any{"accessKey": "AK", "secretKey": "sk"}}
+	if a := h.do(&boss, "PUT", "/ui/api/admin/storage/objects", given); a.status != http.StatusBadRequest {
+		t.Errorf("credentials given: %d %s", a.status, a.body)
 	}
 	// Refused: nothing changes.
 	rows := h.count("SELECT count(*) FROM audit_log")
+	store := func(v map[string]any) map[string]any {
+		return map[string]any{"config": map[string]any{"user": "u", "flow": "tag", "store": v}}
+	}
 	for name, body := range map[string]map[string]any{
-		"both a url and a path":                       {"config": map[string]any{"type": "s3", "url": "https://x/y", "path": "/z"}},
-		"an unknown type":                             {"config": map[string]any{"type": "ftp"}},
-		"a relative path":                             {"config": map[string]any{"type": "volume", "path": "data"}},
-		"a deliver location sending to a missing one": {"config": map[string]any{"type": "volume", "path": "/d", "deliver": true, "unsure": "nowhere"}},
+		"both a url and a path":  store(map[string]any{"url": "https://x/y", "path": "/z", "credentials": "keys"}),
+		"an unknown flow":        {"config": map[string]any{"user": "u", "flow": "ftp"}},
+		"a volume to tag on":     store(map[string]any{"path": "/data"}),
+		"a relative path":        {"config": map[string]any{"user": "u", "flow": "move", "clean": map[string]any{"path": "data"}, "pua": "delete", "unsure": "delete"}},
+		"clean that is deleted":  {"config": map[string]any{"user": "u", "flow": "move", "clean": "delete", "pua": "delete", "unsure": "delete"}},
+		"a location of no owner": {"config": map[string]any{"flow": "tag", "store": map[string]any{"url": "https://x/y", "credentials": "keys"}}},
 	} {
 		a := h.do(&boss, "PUT", "/ui/api/admin/storage/bad", body)
 		if a.status != http.StatusUnprocessableEntity || a.problem(t) != problem.InvalidConfig {

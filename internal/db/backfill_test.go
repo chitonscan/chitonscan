@@ -52,3 +52,44 @@ func TestMigration5BackfillsPendingPlacements(t *testing.T) {
 		t.Errorf("a placement that is not pending has none: %v %v", doneAt, err)
 	}
 }
+
+// Migration 00011 deletes the old storage locations with their stored credentials, and a reference's failed placement,
+// which there is no longer, becomes none.
+func TestMigration11DeletesOldLocations(t *testing.T) {
+	name := dbtest.NewDatabase(t)
+	pool := dbtest.Open(t, "chitond_migrate", name)
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer func() { _ = sqlDB.Close() }()
+	p, err := goose.NewProvider(goose.DialectPostgres, sqlDB, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(t.Context(), 10); err != nil {
+		t.Fatal(err)
+	}
+	dbtest.AdminExec(t, name,
+		`INSERT INTO storage_locations VALUES ('old', '{"type": "volume", "path": "/m"}', 'c')`,
+		`INSERT INTO scans (id, via, state, submitter, outcome, by_reference, placement, placement_reason, received_at) VALUES
+		 ('00000000-0000-0000-0000-000000000001', 'api', 'completed', 'x', 'clean', true, 'failed', 'origin_changed', now()),
+		 ('00000000-0000-0000-0000-000000000002', 'ui', 'completed', 'x', 'clean', false, 'held', 'lost', now())`)
+	if _, err := p.Up(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(t.Context(), dbtest.ConnString(t, "postgres", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	var locations, columns int
+	var placements string
+	if err := conn.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM storage_locations),
+		(SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public'
+		  AND column_name IN ('credentials', 'by_reference')),
+		(SELECT string_agg(placement || ':' || coalesce(placement_reason, ''), ',' ORDER BY id) FROM scans)`).
+		Scan(&locations, &columns, &placements); err != nil {
+		t.Fatal(err)
+	}
+	if locations != 0 || columns != 0 || placements != "none:,held:lost" {
+		t.Errorf("locations %d, old columns %d, placements %q", locations, columns, placements)
+	}
+}

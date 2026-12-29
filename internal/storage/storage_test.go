@@ -24,11 +24,10 @@ func TestValidPath(t *testing.T) {
 }
 
 func TestOfferedAndCheck(t *testing.T) {
-	e := newEnv(t, false)
+	e := newVolumeEnv(t)
 	e.cfg.Locations = map[string]config.Location{
-		"team":     {Name: "team", Type: "volume", Groups: []string{"g1"}, Deliver: true},
-		"personal": {Name: "personal", Type: "volume", Users: []string{"ann"}, Deliver: true, Reference: true},
-		"nobody":   {Name: "nobody", Type: "volume", Deliver: true},
+		"team":     {Name: "team", Group: "g1"},
+		"personal": {Name: "personal", User: "ann"},
 	}
 	names := func(s Subject) string {
 		var n []string
@@ -52,23 +51,40 @@ func TestOfferedAndCheck(t *testing.T) {
 	}
 	ann := Subject{Username: "ann"}
 	for _, c := range []struct {
-		name, path string
-		need       Capability
-		want       error
+		location, name string
+		want           error
 	}{
-		{"personal", "x", Deliver, nil},
-		{"personal", "", Deliver, nil},
-		{"personal", "", Reference, ErrBadPath},
-		{"personal", "../x", Reference, ErrBadPath},
-		{"team", "x", Deliver, ErrNotOffered},
-		{"missing", "x", Deliver, ErrNotOffered},
+		{"personal", "x", nil},
+		{"personal", "", nil},
+		{"personal", "../x", ErrBadPath},
+		{"team", "x", ErrNotOffered},
+		{"missing", "x", ErrNotOffered},
 	} {
-		if err := e.l.Check(c.name, c.path, c.need, ann); !errors.Is(err, c.want) {
-			t.Errorf("%+v: %v", c, err)
+		loc, err := e.l.Check(c.location, c.name, ann)
+		if !errors.Is(err, c.want) || (c.want == nil && loc.Name != c.location) {
+			t.Errorf("%+v: %+v %v", c, loc, err)
 		}
 	}
-	e.cfg.Locations["personal"] = config.Location{Name: "personal", Type: "volume", Users: []string{"ann"}, Deliver: true}
-	if err := e.l.Check("personal", "x", Reference, ann); !errors.Is(err, ErrCapability) {
-		t.Errorf("a location without reference: %v", err)
+}
+
+// A taken name gets the scan id before its extension, with and without an extension.
+func TestNames(t *testing.T) {
+	for name, want := range map[string]string{
+		"app.tar.gz":   "app.tar-ID.gz",
+		"report.pdf":   "report-ID.pdf",
+		"Makefile":     "Makefile-ID",
+		".env":         ".env-ID",
+		"a.d/file":     "a.d/file-ID",
+		"a/.env":       "a/.env-ID",
+		"trailing.":    "trailing-ID.",
+		"a/b/file.zip": "a/b/file-ID.zip",
+	} {
+		got, err := names(name, "ID")
+		if err != nil || got[0] != name || got[1] != want {
+			t.Errorf("%q: %q %v, want %q", name, got, err, want)
+		}
+	}
+	if got, err := names("", "ID"); err != nil || got[0] != "ID" {
+		t.Errorf("no name: %q %v", got, err)
 	}
 }

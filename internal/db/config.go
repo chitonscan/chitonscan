@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -48,19 +49,15 @@ func ReadConfig(ctx context.Context, tx pgx.Tx, role config.Role) (config.Raw, e
 		}
 		raw.Settings = json.RawMessage(settings)
 
-		q := "SELECT name, config, credentials FROM storage_locations"
-		if role == config.RoleIngress {
-			q = "SELECT name, config, NULL::bytea FROM storage_locations"
-		}
-		rows, err := tx.Query(ctx, q)
+		rows, err := tx.Query(ctx, "SELECT name, config FROM storage_locations")
 		if err != nil {
 			return fmt.Errorf("storage_locations: %w", err)
 		}
-		raw.Locations = map[string]config.RawLocation{}
+		raw.Locations = map[string]json.RawMessage{}
 		var name string
-		var loc config.RawLocation
-		if _, err := pgx.ForEachRow(rows, []any{&name, &loc.Config, &loc.Credentials}, func() error {
-			raw.Locations[name] = config.RawLocation{Config: loc.Config, Credentials: loc.Credentials}
+		var cfg json.RawMessage
+		if _, err := pgx.ForEachRow(rows, []any{&name, &cfg}, func() error {
+			raw.Locations[name] = bytes.Clone(cfg)
 			return nil
 		}); err != nil {
 			return fmt.Errorf("storage_locations: %w", err)

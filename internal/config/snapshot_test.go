@@ -24,13 +24,23 @@ func build(t *testing.T, raw Raw) (*Snapshot, []Violation, error) {
 	return Build(raw, testDeployment(t), slog.New(slog.DiscardHandler))
 }
 
-func locations(m map[string]string) map[string]RawLocation {
-	out := map[string]RawLocation{}
+func locations(m map[string]string) map[string]json.RawMessage {
+	out := map[string]json.RawMessage{}
 	for name, cfg := range m {
-		out[name] = RawLocation{Config: json.RawMessage(cfg)}
+		out[name] = json.RawMessage(cfg)
 	}
 	return out
 }
+
+// Storages and locations as the tests write them.
+const (
+	s3Store   = `{"url": "https://s3.example/archive", "credentials": "archive"}`
+	tagLoc    = `{"group": "g", "flow": "tag", "store": ` + s3Store + `}`
+	volStore  = `{"path": "/mnt/q"}`
+	moveLoc   = `{"user": "u", "flow": "move", "clean": ` + s3Store + `, "pua": ` + volStore + `, "unsure": "delete"}`
+	moveOwner = `"user": "u", "flow": "move", "pua": "delete", "unsure": "delete"`
+	moveClean = `{` + moveOwner + `, "clean": `
+)
 
 func ruleNames(v []Violation) []string {
 	var out []string
@@ -72,35 +82,32 @@ func TestApplicationRules(t *testing.T) {
 		{name: "exec_policy", settings: `{"scan.exec_policy": "maybe"}`, want: []string{"exec_policy"}},
 		{name: "exec_policy flag", settings: `{"scan.exec_policy": "flag"}`},
 		{name: "bomb_probe", settings: `{"archive.bomb_probe": "33G"}`, want: []string{"bomb_probe"}},
-		{name: "good locations", locations: map[string]string{
-			"archive":    `{"type": "s3", "url": "https://s3.example/archive", "deliver": true, "unsure": "quarantine", "infected": "delete"}`,
-			"quarantine": `{"type": "volume", "path": "/mnt/q", "record": "tag", "deliver": true}`,
-		}},
-		{name: "location_type unknown", locations: map[string]string{"a": `{"type": "nfs"}`}, want: []string{"location_type"}},
-		{name: "location_type s3 without url", locations: map[string]string{"a": `{"type": "s3"}`}, want: []string{"location_type"}},
-		{name: "location_type s3 with path", locations: map[string]string{"a": `{"type": "s3", "url": "https://h/b", "path": "/x"}`}, want: []string{"location_type"}},
-		{name: "location_type s3 bad url", locations: map[string]string{"a": `{"type": "s3", "url": "s3://h/b"}`}, want: []string{"location_type"}},
-		{name: "location_type volume relative", locations: map[string]string{"a": `{"type": "volume", "path": "mnt", "record": "tag"}`}, want: []string{"location_type"}},
-		{name: "location_type volume with url", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "record": "tag", "url": "https://h/b"}`}, want: []string{"location_type"}},
-		{name: "record unknown", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "record": "copy"}`}, want: []string{"location_type"}},
-		{name: "record move on s3", locations: map[string]string{"a": `{"type": "s3", "url": "https://h/b", "record": "move"}`}, want: []string{"location_type"}},
-		{name: "move without outcome_paths", locations: map[string]string{"a": `{"type": "volume", "path": "/m"}`}, want: []string{"location_type"}},
-		{name: "move missing one outcome path", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "outcome_paths": {"clean": "c", "pua": "p", "unsure": "u"}}`}, want: []string{"location_type"}},
-		{name: "record tag on volume", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "record": "tag"}`}},
-		{name: "outcome_paths good", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "outcome_paths": {"clean": "done/clean", "pua": "done/pua", "infected": "quarantine", "unsure": "u"}}`}},
-		{name: "outcome_paths absolute", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "outcome_paths": {"clean": "/c", "pua": "p", "infected": "i", "unsure": "u"}}`}, want: []string{"location_type"}},
-		{name: "outcome_paths dotdot", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "outcome_paths": {"clean": "c", "pua": "a/../../p", "infected": "i", "unsure": "u"}}`}, want: []string{"location_type"}},
-		{name: "outcome_paths empty segment", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "outcome_paths": {"clean": "c", "pua": "p", "infected": "a//i", "unsure": "u"}}`}, want: []string{"location_type"}},
-		{name: "outcome_paths empty", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "outcome_paths": {"clean": "", "pua": "p", "infected": "i", "unsure": "u"}}`}, want: []string{"location_type"}},
-		{name: "outcome_paths control", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "outcome_paths": {"clean": "c\u0007", "pua": "p", "infected": "i", "unsure": "u"}}`}, want: []string{"location_type"}},
-		{name: "location_not_working_bucket", locations: map[string]string{"a": `{"type": "s3", "url": "http://SeaweedFS:8333/work/other"}`}, want: []string{"location_not_working_bucket"}},
-		{name: "location_not_working_bucket default port", locations: map[string]string{"a": `{"type": "s3", "url": "https://seaweedfs/work"}`}},
-		{name: "location_targets missing", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "record": "tag", "deliver": true, "infected": "nowhere"}`}, want: []string{"location_targets"}},
-		{name: "location_targets not deliver", locations: map[string]string{
-			"a": `{"type": "volume", "path": "/m", "record": "tag", "deliver": true, "unsure": "b"}`,
-			"b": `{"type": "volume", "path": "/n", "record": "tag"}`,
-		}, want: []string{"location_targets"}},
-		{name: "location_targets ignored without deliver", locations: map[string]string{"a": `{"type": "volume", "path": "/m", "record": "tag", "unsure": "b"}`}},
+		{name: "good locations", locations: map[string]string{"tagged": tagLoc, "moved": moveLoc}},
+		{name: "no flow", locations: map[string]string{"a": `{"user": "u"}`}, want: []string{"location_type"}},
+		{name: "unknown flow", locations: map[string]string{"a": `{"user": "u", "flow": "copy"}`}, want: []string{"location_type"}},
+		{name: "no owner", locations: map[string]string{"a": `{"flow": "tag", "store": ` + s3Store + `}`}, want: []string{"location_type"}},
+		{name: "two owners", locations: map[string]string{"a": `{"user": "u", "group": "g", "flow": "tag", "store": ` + s3Store + `}`}, want: []string{"location_type"}},
+		{name: "tag without a store", locations: map[string]string{"a": `{"user": "u", "flow": "tag"}`}, want: []string{"location_type"}},
+		{name: "tag store on a volume", locations: map[string]string{"a": `{"user": "u", "flow": "tag", "store": ` + volStore + `}`}, want: []string{"location_type"}},
+		{name: "tag result to a storage", locations: map[string]string{"a": `{"user": "u", "flow": "tag", "store": ` + s3Store + `, "pua": ` + s3Store + `}`}, want: []string{"location_type"}},
+		{name: "tag deletes clean", locations: map[string]string{"a": `{"user": "u", "flow": "tag", "store": ` + s3Store + `, "clean": "delete"}`}, want: []string{"location_type"}},
+		{name: "move with a store", locations: map[string]string{"a": `{` + moveOwner + `, "clean": ` + s3Store + `, "store": ` + s3Store + `}`}, want: []string{"location_type"}},
+		{name: "move without clean", locations: map[string]string{"a": `{` + moveOwner + `}`}, want: []string{"location_type"}},
+		{name: "move deletes clean", locations: map[string]string{"a": moveClean + `"delete"}`}, want: []string{"location_type"}},
+		{name: "move keeps clean", locations: map[string]string{"a": moveClean + `"keep"}`}, want: []string{"location_type"}},
+		{name: "move without pua", locations: map[string]string{"a": `{"user": "u", "flow": "move", "clean": ` + s3Store + `, "unsure": "delete"}`}, want: []string{"location_type"}},
+		{name: "move without unsure", locations: map[string]string{"a": `{"user": "u", "flow": "move", "clean": ` + s3Store + `, "pua": "delete"}`}, want: []string{"location_type"}},
+		{name: "storage with nothing", locations: map[string]string{"a": moveClean + `{}}`}, want: []string{"location_type"}},
+		{name: "s3 without credentials", locations: map[string]string{"a": moveClean + `{"url": "https://h/b"}}`}, want: []string{"location_type"}},
+		{name: "s3 credentials outside the directory", locations: map[string]string{"a": moveClean + `{"url": "https://h/b", "credentials": "../key"}}`}, want: []string{"location_type"}},
+		{name: "s3 credentials dot dot", locations: map[string]string{"a": moveClean + `{"url": "https://h/b", "credentials": ".."}}`}, want: []string{"location_type"}},
+		{name: "s3 with path", locations: map[string]string{"a": moveClean + `{"url": "https://h/b", "credentials": "c", "path": "/x"}}`}, want: []string{"location_type"}},
+		{name: "s3 bad url", locations: map[string]string{"a": moveClean + `{"url": "s3://h/b", "credentials": "c"}}`}, want: []string{"location_type"}},
+		{name: "volume relative", locations: map[string]string{"a": moveClean + `{"path": "mnt"}}`}, want: []string{"location_type"}},
+		{name: "volume with credentials", locations: map[string]string{"a": moveClean + `{"path": "/m", "credentials": "c"}}`}, want: []string{"location_type"}},
+		{name: "location_not_working_bucket", locations: map[string]string{"a": moveClean + `{"url": "http://SeaweedFS:8333/work/other", "credentials": "c"}}`}, want: []string{"location_not_working_bucket"}},
+		{name: "location_not_working_bucket store", locations: map[string]string{"a": `{"user": "u", "flow": "tag", "store": {"url": "http://seaweedfs:8333/work", "credentials": "c"}}`}, want: []string{"location_not_working_bucket"}},
+		{name: "location_not_working_bucket default port", locations: map[string]string{"a": moveClean + `{"url": "https://seaweedfs/work", "credentials": "c"}}`}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -124,61 +131,45 @@ func TestApplicationRules(t *testing.T) {
 
 func TestLocationDecoding(t *testing.T) {
 	s, v, err := build(t, Raw{
-		Locations: map[string]RawLocation{
-			"s":   {Config: json.RawMessage(`{"type": "s3", "url": "https://h:9000/b/p?region=x"}`), Credentials: []byte{1, 2}},
-			"vol": {Config: json.RawMessage(`{"type": "volume", "path": "/m", "record": "tag", "outcome_paths": {"clean": "c", "pua": "p", "infected": "i", "unsure": "u"}}`)},
-		},
+		Locations:        locations(map[string]string{"tagged": tagLoc, "moved": moveLoc}),
 		GroupMap:         []GroupMapping{{ClaimValue: "admins", GroupID: "g1", Permission: "admin"}},
 		BlocklistVersion: 7,
 	})
 	if err != nil || len(v) != 0 {
 		t.Fatal(err, v)
 	}
-	sl := s.Locations["s"]
-	if sl.Name != "s" || sl.Unsure != "delete" || sl.Infected != "delete" || sl.Record != "tag" ||
-		!slices.Equal(sl.Credentials, []byte{1, 2}) || sl.S3.Port != 9000 || sl.S3.Region != "x" || sl.S3.Prefix != "p" {
-		t.Errorf("s3 location %+v", sl)
+	keep, del := Setting{Keep: true}, Setting{Delete: true}
+	tag := s.Locations["tagged"]
+	if tag.Name != "tagged" || tag.Group != "g" || tag.Store == nil || tag.Store.Credentials != "archive" ||
+		tag.Clean != keep || tag.PUA != keep || tag.Unsure != keep || tag.Infected != del {
+		t.Errorf("tag location %+v", tag)
 	}
-	vl := s.Locations["vol"]
-	if vl.Record != "tag" || vl.OutcomePaths == nil || vl.OutcomePaths.PUA != "p" {
-		t.Errorf("volume location %+v", vl)
+	move := s.Locations["moved"]
+	if move.User != "u" || move.Infected != del || move.Unsure != del || move.Clean.To == nil ||
+		move.Setting("pua").To == nil || move.Setting("pua").To.Path != "/mnt/q" {
+		t.Errorf("move location %+v", move)
 	}
 	if s.BlocklistVersion != 7 || len(s.GroupMap) != 1 {
 		t.Errorf("snapshot %+v", s)
 	}
-	if s, _, _ := build(t, Raw{Locations: locations(map[string]string{"v": `{"type": "volume", "path": "/m"}`})}); s.Locations["v"].Record != "move" {
-		t.Errorf("a volume's record defaults to %q", s.Locations["v"].Record)
-	}
 
-	for _, cfg := range []string{`{"type": "s3", "url": "https://h/b", "endpoint": "x"}`, `{"type": 3}`, `[]`} {
-		if _, _, err := build(t, Raw{Locations: locations(map[string]string{"bad": cfg})}); err == nil || !strings.Contains(err.Error(), "storage location bad") {
+	for _, cfg := range []string{`{"flow": "tag", "endpoint": "x"}`, `{"flow": 3}`, `[]`,
+		`{"flow": "tag", "clean": "drop"}`, `{"flow": "move", "clean": {"url": "u", "endpoint": "x"}}`} {
+		if _, _, err := build(t, Raw{Locations: locations(map[string]string{"bad": cfg})}); err == nil ||
+			!strings.Contains(err.Error(), "storage location bad") {
 			t.Errorf("%s: error %v", cfg, err)
 		}
 	}
-}
 
-func TestValidPath(t *testing.T) {
-	seg := strings.Repeat("a", 255)
-	for p, ok := range map[string]bool{
-		"a":        true,
-		"a/b/c":    true,
-		"./a":      true,
-		"é/" + seg: true,
-		seg + "/" + seg + "/" + seg + "/" + seg[:252]:  true,  // 1,023 characters
-		seg + "/" + seg + "/" + seg + "/" + seg + "/a": false, // 1,025 characters
-		seg + "a": false,
-		"":        false,
-		"/a":      false,
-		"a/":      false,
-		"a//b":    false,
-		"../a":    false,
-		"a/..":    false,
-		"a\x00b":  false,
-		"a\nb":    false,
-		"\xff":    false,
-	} {
-		if validPath(p) != ok {
-			t.Errorf("validPath(%q) = %v", p, !ok)
+	// A decoded location is written back as it reads.
+	for name, loc := range s.Locations {
+		b, err := json.Marshal(loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := DecodeLocation(name, b)
+		if err != nil || !reflect.DeepEqual(again, loc) {
+			t.Errorf("%s: %s decodes to %+v, %v", name, b, again, err)
 		}
 	}
 }
@@ -189,10 +180,12 @@ func TestLocationSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	type object struct {
+		Properties map[string]any `json:"properties"`
+	}
 	var schema struct {
-		Properties map[string]struct {
-			Properties map[string]any `json:"properties"`
-		} `json:"properties"`
+		Properties map[string]any    `json:"properties"`
+		Defs       map[string]object `json:"$defs"`
 	}
 	if err := json.Unmarshal(b, &schema); err != nil {
 		t.Fatal(err)
@@ -208,24 +201,21 @@ func TestLocationSchema(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	keys := func(m map[string]any) []string {
-		out := make([]string, 0, len(m))
-		for k := range m {
-			out = append(out, k)
+	keys := func(maps ...map[string]any) []string {
+		var out []string
+		for _, m := range maps {
+			for k := range m {
+				out = append(out, k)
+			}
 		}
 		slices.Sort(out)
 		return out
 	}
-	var top []string
-	for k := range schema.Properties {
-		top = append(top, k)
+	if got, want := fields(reflect.TypeFor[Location]()), keys(schema.Properties); !slices.Equal(got, want) {
+		t.Errorf("Location's fields %v, the schema's %v", got, want)
 	}
-	slices.Sort(top)
-	if got := fields(reflect.TypeFor[Location]()); !slices.Equal(got, top) {
-		t.Errorf("Location's fields %v, the schema's %v", got, top)
-	}
-	op, _ := reflect.TypeFor[Location]().FieldByName("OutcomePaths")
-	if got, want := fields(op.Type.Elem()), keys(schema.Properties["outcome_paths"].Properties); !slices.Equal(got, want) {
-		t.Errorf("outcome_paths fields %v, the schema's %v", got, want)
+	got, want := fields(reflect.TypeFor[Storage]()), keys(schema.Defs["s3"].Properties, schema.Defs["volume"].Properties)
+	if !slices.Equal(got, want) {
+		t.Errorf("Storage's fields %v, the schema's %v", got, want)
 	}
 }

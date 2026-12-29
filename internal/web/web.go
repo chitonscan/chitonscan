@@ -31,6 +31,7 @@ type Identity interface {
 	CanAct(p identity.Principal, scan identity.ScanRef) bool
 	ScanGroups(ctx context.Context, p identity.Principal) ([]identity.ScanGroup, error)
 	OfferingOf(ctx context.Context, userID string) (username string, groupIDs []string, err error)
+	Administers(ctx context.Context, p identity.Principal, groupID string) (bool, error)
 
 	SignInOptions(ctx context.Context) (oidc, local bool, err error)
 	SignInLocal(ctx context.Context, username, password, source string) (identity.Session, error)

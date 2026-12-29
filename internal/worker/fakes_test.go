@@ -157,9 +157,6 @@ func (f *fake) SetPhase(_ context.Context, id string, ch queue.PhaseChange) erro
 	if s.Deferred != "" {
 		j.Deferred = s.Deferred
 	}
-	if s.Origin != "" {
-		j.Origin, j.InPlace = s.Origin, s.InPlace
-	}
 	f.calls = append(f.calls, fmt.Sprintf("SetPhase %+v", s))
 	return nil
 }
@@ -382,6 +379,9 @@ func (r recordsOf) Complete(_ context.Context, id string, c records.Completion) 
 	scan := &records.Scan{ID: id, State: "completed", Outcome: &c.Outcome, Size: c.Size, Caution: c.Caution,
 		CautionReasons: c.CautionReasons, CallbackState: &state, CallbackUntil: c.CallbackUntil, CompletedAt: &at,
 		Findings: c.Findings, Placement: cmp.Or(c.Placement, "none")}
+	if old := r.scans[id]; old != nil {
+		scan.StoredAt = old.StoredAt // completing a scan leaves it
+	}
 	for dst, src := range map[**string]string{&scan.Reason: c.Reason, &scan.SHA256: c.SHA256,
 		&scan.Coverage: c.Coverage, &scan.SignatureVersion: c.SignatureVersion} {
 		if src != "" {
@@ -776,6 +776,9 @@ func (r recordsOf) SetPlacement(_ context.Context, id string, p records.Placemen
 	}
 	s.Placement = p.State
 	s.HeldUntil = p.HeldUntil
+	if p.State == placementDone || p.State == placementDiscard {
+		s.StoredAt = p.StoredAt
+	}
 	r.calls = append(r.calls, "SetPlacement "+p.State+" "+p.Reason+" "+p.PlacedTo)
 	return nil
 }

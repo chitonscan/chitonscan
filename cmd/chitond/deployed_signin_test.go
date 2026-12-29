@@ -255,6 +255,7 @@ type idOptions struct {
 	project  string
 	settings string            // what config apply is given, with any storage locations
 	files    map[string]string // more files for the containers, by name
+	append   map[string]string // what is added to a role's deployment file, by name
 	compose  []string          // more compose files, merged with the profile
 	env      []string          // more environment for compose
 	// beforeApp runs once the services the application needs are up and before it starts: a test makes its buckets here.
@@ -291,6 +292,13 @@ func startIdentityStack(t *testing.T, o idOptions) *idStack {
 		"oidc: {issuer: \"http://dex:5556/dex\", client_id: chitonscan, client_secret_file: /etc/chitond/oidc-secret, "+
 		"groups_claim: groups}\n")
 	write(t, filepath.Join(dir, "oidc-secret"), "chitonscan-test-secret\n")
+	for name, more := range o.append {
+		have, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // the test's own path
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, name), string(have)+more)
+	}
 	names := []string{"web.yaml", "oidc-secret", "tls.crt", "tls.key", "ca.crt"}
 	for name, content := range o.files {
 		write(t, filepath.Join(dir, name), content)

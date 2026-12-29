@@ -31,7 +31,6 @@ const (
 	Expired                = "expired"
 	GroupRequired          = "group_required"
 	StorageRequired        = "storage_required"
-	StorageNotAllowed      = "storage_not_allowed"
 	NotFound               = "not_found"
 	UploadTimeout          = "upload_timeout"
 	TooLarge               = "too_large"
@@ -39,7 +38,7 @@ const (
 	AlreadyCompleted       = "already_completed"
 	NotAwaitingPassword    = "not_awaiting_password"
 	NotHeld                = "not_held"
-	StorageCapability      = "storage_capability"
+	TargetExists           = "target_exists"
 	OwnerShare             = "owner_share"
 	QueueFull              = "queue_full"
 	Uploads                = "uploads"
@@ -90,7 +89,6 @@ var codes = map[string]category{
 	Expired:                invalid(http.StatusBadRequest),
 	GroupRequired:          invalid(http.StatusBadRequest),
 	StorageRequired:        invalid(http.StatusBadRequest),
-	StorageNotAllowed:      invalid(http.StatusBadRequest),
 	NotFound:               {http.StatusNotFound, "not-found", "Not found"},
 	UploadTimeout:          invalid(http.StatusRequestTimeout),
 	TooLarge:               invalid(http.StatusRequestEntityTooLarge),
@@ -98,7 +96,7 @@ var codes = map[string]category{
 	AlreadyCompleted:       invalid(http.StatusConflict),
 	NotAwaitingPassword:    invalid(http.StatusConflict),
 	NotHeld:                invalid(http.StatusConflict),
-	StorageCapability:      invalid(http.StatusUnprocessableEntity),
+	TargetExists:           invalid(http.StatusConflict),
 	OwnerShare:             overCapacity(http.StatusTooManyRequests),
 	QueueFull:              overCapacity(http.StatusServiceUnavailable),
 	Uploads:                overCapacity(http.StatusServiceUnavailable),

@@ -42,8 +42,8 @@ func TestTaskID(t *testing.T) {
 }
 
 func TestFieldsSkipsZero(t *testing.T) {
-	got := fields(&Job{ID: "x", Owner: "o", Ref: true, Size: 3})
-	want := []any{"owner", "o", "ref", true, "size", int64(3)}
+	got := fields(&Job{ID: "x", Owner: "o", NoCache: true, Size: 3})
+	want := []any{"owner", "o", "size", int64(3), "nocache", true}
 	if !slices.Equal(got, want) {
 		t.Errorf("fields = %v, want %v", got, want)
 	}

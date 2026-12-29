@@ -29,11 +29,11 @@ func (s *Store) Insert(ctx context.Context, sc *Scan) error {
 		metadata = sc.Metadata
 	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO scans (id, group_id, via, state, user_id, token_id, submitter,
-			caller_job_id, file_name, storage, target, by_reference, received_at, metadata)
-		VALUES ($1, $2, $3, 'received', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			caller_job_id, file_name, storage, target, received_at, metadata)
+		VALUES ($1, $2, $3, 'received', $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT DO NOTHING`,
 		sc.ID, sc.GroupID, sc.Via, sc.UserID, sc.TokenID, sc.Submitter, sc.CallerJobID, sc.FileName, sc.Storage,
-		sc.Target, sc.ByReference, sc.ReceivedAt, metadata)
+		sc.Target, sc.ReceivedAt, metadata)
 	if err != nil {
 		return fmt.Errorf("records: insert %s: %w", sc.ID, err)
 	}
@@ -64,10 +64,26 @@ func (s *Store) SetRunning(ctx context.Context, id string) error {
 	return s.update(ctx, id, "SetRunning", "UPDATE scans SET state = 'running' WHERE id = $1 AND state = 'received'")
 }
 
+// SetStored records where an upload to a tag location was written.
+func (s *Store) SetStored(ctx context.Context, id string, at json.RawMessage) error {
+	return s.update(ctx, id, "SetStored", "UPDATE scans SET stored_at = $2::jsonb WHERE id = $1", jsonb(at))
+}
+
+// jsonb is at as a parameter for a jsonb column: NULL for none.
+func jsonb(at json.RawMessage) *string {
+	if len(at) == 0 {
+		return nil
+	}
+	s := string(at)
+	return &s
+}
+
 // SetPlacement records what became of an upload given a storage location.
 func (s *Store) SetPlacement(ctx context.Context, id string, p Placement) error {
 	return s.update(ctx, id, "SetPlacement", `UPDATE scans SET placement = $2, placement_reason = NULLIF($3, ''),
-		placed_to = NULLIF($4, ''), held_until = $5 WHERE id = $1`, p.State, p.Reason, p.PlacedTo, p.HeldUntil)
+		placed_to = NULLIF($4, ''), held_until = $5,
+		stored_at = CASE WHEN $2 IN ('done', 'discarded') THEN $6::jsonb ELSE stored_at END
+		WHERE id = $1`, p.State, p.Reason, p.PlacedTo, p.HeldUntil, jsonb(p.StoredAt))
 }
 
 // SetCallback records how the callback stands. A callback that is delivered or has failed is settled, and the row no
