@@ -83,12 +83,12 @@ groups:
           description: The storage location {{ $labels.location }} has not answered its probe for 5 minutes.
 
       - alert: ChitonScanPlacementsFailing
-        expr: sum by (kind, result) (increase(chitond_placements_total{result=~"failed|held"}[1h])) > 0
+        expr: sum by (kind, result) (increase(chitond_placements_total{result="held"}[1h])) > 0
         labels:
           severity: warning
         annotations:
-          summary: Deliveries to storage locations fail or are held
-          description: Deliveries of kind {{ $labels.kind }} ended {{ $labels.result }} in the last hour.
+          summary: Uploads to storage locations are held
+          description: Placements of kind {{ $labels.kind }} ended {{ $labels.result }} in the last hour.
 
       - alert: ChitonScanScansLost
         expr: sum by (via) (increase(chitond_scans_lost_total[1h])) > 0

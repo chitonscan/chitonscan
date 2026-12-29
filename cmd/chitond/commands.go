@@ -75,7 +75,7 @@ func configApply(ctx context.Context, e env, args []string) error {
 		return err
 	}
 	defer pool.Close()
-	n, err := apply(ctx, pool, dep, crypt.New(dep.Encryption.KeyFile), file, *overwrite, log)
+	n, err := apply(ctx, pool, dep, file, *overwrite, log)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func configApply(ctx context.Context, e env, args []string) error {
 // apply merges file into the stored configuration, only what is unset unless overwrite, checks the result against the
 // rules and writes what changed, with its audit rows, in one transaction. It returns how many settings and locations
 // it wrote.
-func apply(ctx context.Context, pool *pgxpool.Pool, dep *config.Deployment, keys *crypt.Crypt, file *config.ApplyFile,
+func apply(ctx context.Context, pool *pgxpool.Pool, dep *config.Deployment, file *config.ApplyFile,
 	overwrite bool, log *slog.Logger) (int, error) {
 	if len(file.Locations) > 0 && dep.S3.URL == "" {
 		return 0, errors.New(
@@ -139,11 +139,11 @@ func apply(ctx context.Context, pool *pgxpool.Pool, dep *config.Deployment, keys
 			if set && !overwrite {
 				continue
 			}
-			loc, same, err := location(file.Locations[name], have, keys)
+			loc, err := json.Marshal(file.Locations[name])
 			if err != nil {
 				return fmt.Errorf("storage location %s: %w", name, err)
 			}
-			if set && same {
+			if set && sameJSON(have, loc) {
 				continue
 			}
 			raw.Locations[name] = loc
@@ -178,14 +178,12 @@ func apply(ctx context.Context, pool *pgxpool.Pool, dep *config.Deployment, keys
 		}
 		for _, name := range setNames {
 			loc := raw.Locations[name]
-			if _, err := tx.Exec(ctx, `INSERT INTO storage_locations (name, config, credentials) VALUES ($1, $2, $3)
-				ON CONFLICT (name) DO UPDATE SET config = EXCLUDED.config, credentials = EXCLUDED.credentials, updated_at = now()`,
-				name, loc.Config, loc.Credentials); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO storage_locations (name, config) VALUES ($1, $2)
+				ON CONFLICT (name) DO UPDATE SET config = EXCLUDED.config, updated_at = now()`, name, loc); err != nil {
 				return fmt.Errorf("writing storage location %s: %w", name, err)
 			}
-			// The configuration holds no secret: the credentials are a column of their own.
 			if err := audit.Write(ctx, tx, audit.Entry{ActorName: "system", Action: audit.StorageSet,
-				Target: "storage:" + name, Detail: map[string]any{"config": loc.Config}}); err != nil {
+				Target: "storage:" + name, Detail: map[string]any{"config": loc}}); err != nil {
 				return err
 			}
 		}
@@ -194,40 +192,6 @@ func apply(ctx context.Context, pool *pgxpool.Pool, dep *config.Deployment, keys
 		return err
 	})
 	return changed, err
-}
-
-// location is a file's storage location as its row holds it, and whether that is what have already holds. Credentials
-// the file does not give are kept.
-func location(in map[string]any, have config.RawLocation, keys *crypt.Crypt) (config.RawLocation, bool, error) {
-	fields := maps.Clone(in)
-	credentials, given := fields["credentials"]
-	delete(fields, "credentials")
-	stored, err := json.Marshal(fields)
-	if err != nil {
-		return config.RawLocation{}, false, err
-	}
-	out := config.RawLocation{Config: stored, Credentials: have.Credentials}
-	same := have.Config != nil && sameJSON(have.Config, stored)
-	if !given {
-		return out, same, nil
-	}
-	plain, err := json.Marshal(credentials)
-	if err != nil {
-		return config.RawLocation{}, false, err
-	}
-	if have.Credentials != nil {
-		old, err := keys.Decrypt(have.Credentials)
-		if err != nil {
-			return config.RawLocation{}, false, err
-		}
-		if sameJSON(old, plain) {
-			return out, same, nil
-		}
-	}
-	if out.Credentials, err = keys.Encrypt(plain); err != nil {
-		return config.RawLocation{}, false, err
-	}
-	return out, false, nil
 }
 
 // sameJSON reports whether two JSON texts hold the same value.
@@ -248,7 +212,7 @@ func sameJSON(a, b []byte) bool {
 	return bytes.Equal(canonical(a), canonical(b))
 }
 
-// configGet is chitond config get: the configuration in the shape config apply reads, without credentials.
+// configGet is chitond config get: the configuration in the shape config apply reads.
 func configGet(ctx context.Context, e env, args []string) error {
 	if _, err := e.parse(flag.NewFlagSet("config get", flag.ContinueOnError), args, "config get", 0); err != nil {
 		return err
@@ -266,16 +230,12 @@ func configGet(ctx context.Context, e env, args []string) error {
 	if err != nil {
 		return err
 	}
-	locations := map[string]json.RawMessage{}
-	for name, l := range raw.Locations {
-		locations[name] = l.Config
-	}
 	out := json.NewEncoder(e.stdout)
 	out.SetIndent("", "  ")
 	return out.Encode(struct {
 		Settings  config.Settings            `json:"settings"`
 		Locations map[string]json.RawMessage `json:"storage_locations"`
-	}{snapshot.Settings, locations})
+	}{snapshot.Settings, raw.Locations})
 }
 
 // rekey is chitond rekey.

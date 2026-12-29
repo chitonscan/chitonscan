@@ -7,12 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"path/filepath"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 // Snapshot is one consistent application configuration, built from one read of the database. It is never changed
@@ -26,31 +22,6 @@ type Snapshot struct {
 	LoadedAt         time.Time
 }
 
-// Location is a storage location, decoded from its row's config column; its fields are defined by
-// schemas/storage-location.schema.json.
-type Location struct {
-	Name         string   `json:"-"`      // the row's name
-	Type         string   `json:"type"`   // s3 or volume
-	URL          string   `json:"url"`    // s3: in s3.url's form
-	Path         string   `json:"path"`   // volume: absolute
-	Groups       []string `json:"groups"` // group ids
-	Users        []string `json:"users"`  // usernames
-	Deliver      bool     `json:"deliver"`
-	Unsure       string   `json:"unsure"`   // a location name or "delete"
-	Infected     string   `json:"infected"` // a location name or "delete"
-	Reference    bool     `json:"reference"`
-	Record       string   `json:"record"` // tag or move
-	OutcomePaths *struct {
-		Clean    string `json:"clean"`
-		PUA      string `json:"pua"`
-		Infected string `json:"infected"`
-		Unsure   string `json:"unsure"`
-	} `json:"outcome_paths"`
-
-	S3          S3URL  `json:"-"` // URL, parsed
-	Credentials []byte `json:"-"` // encrypted; nil for ingress and for a volume
-}
-
 // GroupMapping is one row of the OIDC group map.
 type GroupMapping struct {
 	ClaimValue string
@@ -60,16 +31,10 @@ type GroupMapping struct {
 
 // Raw is what the database returns.
 type Raw struct {
-	Settings         json.RawMessage        // one object: key → value; null or empty when there are no rows
-	Locations        map[string]RawLocation // name → the config column and the encrypted credentials
+	Settings         json.RawMessage            // one object: key → value; null or empty when there are no rows
+	Locations        map[string]json.RawMessage // name → the config column
 	GroupMap         []GroupMapping
 	BlocklistVersion int64
-}
-
-// RawLocation is one storage_locations row.
-type RawLocation struct {
-	Config      json.RawMessage
-	Credentials []byte // encrypted; nil when not read or not set
 }
 
 // Violation is a broken application rule.
@@ -91,8 +56,8 @@ func Build(raw Raw, dep *Deployment, log *slog.Logger) (*Snapshot, []Violation, 
 		GroupMap:         raw.GroupMap,
 		BlocklistVersion: raw.BlocklistVersion,
 	}
-	for name, rl := range raw.Locations {
-		loc, err := decodeLocation(name, rl)
+	for name, cfg := range raw.Locations {
+		loc, err := DecodeLocation(name, cfg)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -128,32 +93,6 @@ func decodeSettings(raw json.RawMessage) (Settings, error) {
 		return Settings{}, fmt.Errorf("config: the settings: %w", err)
 	}
 	return s, nil
-}
-
-func decodeLocation(name string, rl RawLocation) (Location, error) {
-	var loc Location
-	dec := json.NewDecoder(bytes.NewReader(rl.Config))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&loc); err != nil {
-		return Location{}, fmt.Errorf("config: storage location %s: %w", name, err)
-	}
-	loc.Name = name
-	loc.Credentials = rl.Credentials
-	if loc.Unsure == "" {
-		loc.Unsure = "delete"
-	}
-	if loc.Infected == "" {
-		loc.Infected = "delete"
-	}
-	if loc.Record == "" {
-		switch loc.Type {
-		case "s3":
-			loc.Record = "tag"
-		case "volume":
-			loc.Record = "move"
-		}
-	}
-	return loc, nil
 }
 
 // rules applies the application rules.
@@ -202,84 +141,6 @@ func rules(s *Snapshot, dep *Deployment) []Violation {
 		add("bomb_probe", "archive.bomb_probe is larger than archive.size")
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(s.Locations)) {
-		loc := s.Locations[name]
-		switch loc.Type {
-		case "s3":
-			u, err := ParseS3URL(loc.URL)
-			switch {
-			case loc.URL == "" || loc.Path != "":
-				add("location_type", "storage location %s: an s3 location needs url and has no path", name)
-			case err != nil:
-				add("location_type", "storage location %s: url: %v", name, err)
-			default:
-				loc.S3 = u
-				s.Locations[name] = loc
-				w := dep.S3Target
-				if strings.EqualFold(u.Host, w.Host) && u.port() == w.port() && u.Bucket == w.Bucket {
-					add("location_not_working_bucket", "storage location %s is on the working bucket", name)
-				}
-			}
-		case "volume":
-			if loc.Path == "" || !filepath.IsAbs(loc.Path) || loc.URL != "" {
-				add("location_type", "storage location %s: a volume location needs an absolute path and has no url", name)
-			}
-		default:
-			add("location_type", "storage location %s: type must be s3 or volume", name)
-		}
-		if loc.Type == "s3" || loc.Type == "volume" {
-			if loc.Record != "tag" && loc.Record != "move" {
-				add("location_type", "storage location %s: record must be tag or move", name)
-			} else if loc.Record == "move" && loc.Type != "volume" {
-				add("location_type", "storage location %s: record move is only for a volume location", name)
-			} else if loc.Record == "move" && loc.OutcomePaths == nil {
-				add("location_type", "storage location %s: record move needs outcome_paths clean, pua, infected and unsure", name)
-			}
-		}
-		if op := loc.OutcomePaths; op != nil {
-			for _, p := range []struct{ field, path string }{
-				{"clean", op.Clean}, {"pua", op.PUA}, {"infected", op.Infected}, {"unsure", op.Unsure},
-			} {
-				if !validPath(p.path) {
-					add(
-						"location_type",
-						"storage location %s: outcome_paths.%s must be a relative path with no empty or .. segment, "+
-							"no control characters, at most 255 characters a segment and 1024 in all",
-						name,
-						p.field,
-					)
-				}
-			}
-		}
-		if loc.Deliver {
-			for _, target := range []struct{ field, name string }{{"unsure", loc.Unsure}, {"infected", loc.Infected}} {
-				if target.name == "delete" {
-					continue
-				}
-				if t, ok := s.Locations[target.name]; !ok || !t.Deliver {
-					add(
-						"location_targets",
-						"storage location %s: %s names a location that does not exist or does not have deliver",
-						name,
-						target.field,
-					)
-				}
-			}
-		}
-	}
+	locationRules(s.Locations, dep, add)
 	return v
-}
-
-// validPath applies the path rules of delivery: relative, no empty or .. segment, no control characters, at most 255
-// characters a segment and 1,024 in all.
-func validPath(p string) bool {
-	if p == "" || utf8.RuneCountInString(p) > 1024 || strings.HasPrefix(p, "/") || !utf8.ValidString(p) {
-		return false
-	}
-	for seg := range strings.SplitSeq(p, "/") {
-		if seg == "" || seg == ".." || utf8.RuneCountInString(seg) > 255 || strings.ContainsFunc(seg, unicode.IsControl) {
-			return false
-		}
-	}
-	return true
 }

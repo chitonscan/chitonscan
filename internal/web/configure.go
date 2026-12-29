@@ -227,15 +227,13 @@ func sameJSON(a, b []byte) bool {
 }
 
 func (s *Server) listStorage(w http.ResponseWriter, r *http.Request, _ identity.Principal) error {
-	rows, err := s.Pool.Query(r.Context(),
-		"SELECT name, config, credentials IS NOT NULL FROM storage_locations ORDER BY name")
+	rows, err := s.Pool.Query(r.Context(), "SELECT name, config FROM storage_locations ORDER BY name")
 	if err != nil {
 		return problem.Down(problem.DepDatabase, err)
 	}
 	type row struct {
 		Name   string
 		Config json.RawMessage
-		Has    bool
 	}
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
 	if err != nil {
@@ -247,12 +245,14 @@ func (s *Server) listStorage(w http.ResponseWriter, r *http.Request, _ identity.
 		if err := json.Unmarshal(l.Config, &cfg); err != nil {
 			return err
 		}
-		out = append(out, StorageLocation{Name: l.Name, Config: cfg, HasCredentials: l.Has})
+		out = append(out, StorageLocation{Name: l.Name, Config: cfg})
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
 }
 
+// putStorage creates or changes a location, for an administrator on either route, and for a group's administrator what
+// mayChange allows.
 func (s *Server) putStorage(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
 	name := r.PathValue("name")
 	if !blocklistName.MatchString(name) {
@@ -266,31 +266,22 @@ func (s *Server) putStorage(w http.ResponseWriter, r *http.Request, p identity.P
 	if err != nil {
 		return problem.Wrap(problem.InvalidJSON, err)
 	}
-	var loc config.RawLocation
-	credentialsGiven := in.Credentials != nil
 	err = s.change(r, func(_ pgx.Tx, raw *config.Raw) error {
-		loc = config.RawLocation{Config: cfg, Credentials: raw.Locations[name].Credentials}
-		if credentialsGiven {
-			plain, err := json.Marshal(*in.Credentials)
-			if err != nil {
-				return err
-			}
-			if loc.Credentials, err = s.Crypt.Encrypt(plain); err != nil {
+		if !p.IsAdmin {
+			if err := s.mayChange(r.Context(), p, name, raw.Locations[name], cfg); err != nil {
 				return err
 			}
 		}
-		raw.Locations[name] = loc
+		raw.Locations[name] = cfg
 		return nil
 	}, func(tx pgx.Tx, _ config.Raw) error {
 		ctx := r.Context()
-		if _, err := tx.Exec(ctx, `INSERT INTO storage_locations (name, config, credentials) VALUES ($1, $2, $3)
-			ON CONFLICT (name) DO UPDATE SET config = EXCLUDED.config, credentials = EXCLUDED.credentials,
-			updated_at = now()`, name, loc.Config, loc.Credentials); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO storage_locations (name, config) VALUES ($1, $2)
+			ON CONFLICT (name) DO UPDATE SET config = EXCLUDED.config, updated_at = now()`, name, cfg); err != nil {
 			return err
 		}
-		// The configuration holds no secret; the credentials are a column of their own and are never in the row.
 		return audit.Write(ctx, tx, entry(r, p, audit.StorageSet, "storage:"+name,
-			map[string]any{"config": loc.Config, "credentialsChanged": credentialsGiven}))
+			map[string]any{"config": json.RawMessage(cfg)}))
 	})
 	if err != nil {
 		return err

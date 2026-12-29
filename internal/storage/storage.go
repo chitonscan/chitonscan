@@ -1,9 +1,9 @@
-// Package storage is the operator's storage locations: which of them a caller is offered, delivering an upload to one,
-// reading a referenced artefact from one and recording the outcome there, and probing each.
+// Package storage is the storage locations: which of them a caller is offered, writing an upload to a tag location and
+// reading, tagging and deleting it there, moving an upload by its result, and probing each.
 //
-// The working bucket is not here: it is store's. A location is an S3 bucket or a directory of a volume mounted in every
-// worker. Volumes are reached only through os.Root, so nothing outside the location can be touched, by ".." or by a
-// symbolic link.
+// The working bucket is not here: it is store's. A location's storage is an S3 bucket, with the keys in a file of
+// storage.credentials_dir, or a directory of a mounted volume. Volumes are reached only through os.Root, so nothing
+// outside the directory can be touched, by ".." or by a symbolic link.
 package storage
 
 import (
@@ -12,20 +12,19 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 )
 
-// Reasons a placement or a recording fails, the system design's names.
+// Reasons a placement fails, the system design's names.
 const (
 	ReasonOriginChanged      = "origin_changed"
-	ReasonTargetExists       = "target_exists"
 	ReasonStorageUnavailable = "storage_unavailable"
 	ReasonVerifyFailed       = "verify_failed"
 	ReasonRecordFailed       = "record_failed"
@@ -41,12 +40,11 @@ const (
 var (
 	// ErrNotOffered is a location that does not exist or is not offered to the caller (403 storage_not_offered).
 	ErrNotOffered = errors.New("storage: location not offered")
-	// ErrCapability is a location that does not allow what is asked (422 storage_capability).
-	ErrCapability = errors.New("storage: location does not allow this")
-	// ErrBadPath is a path or a name that is not allowed.
+	// ErrBadPath is a name that is not allowed.
 	ErrBadPath = errors.New("storage: bad path")
-	// ErrGone is a referenced object that is not there, is not a regular file, or is no longer the one that was
-	// scanned.
+	// ErrTargetExists is an upload whose name, with and without the scan id, is taken (409 target_exists).
+	ErrTargetExists = errors.New("storage: the name is taken")
+	// ErrGone is a kept upload that is not there, or is no longer the one that was stored.
 	ErrGone = errors.New("storage: the object is gone")
 )
 
@@ -60,6 +58,8 @@ func (e *Error) Error() string { return e.Reason + ": " + e.Err.Error() }
 func (e *Error) Unwrap() error { return e.Err }
 
 func fail(reason string, err error) *Error { return &Error{Reason: reason, Err: err} }
+
+func unavailable(err error) *Error { return fail(ReasonStorageUnavailable, err) }
 
 // ReasonOf is the reason of err, if it is an *Error.
 func ReasonOf(err error) (string, bool) {
@@ -76,23 +76,25 @@ func Retryable(err error) bool {
 	return ok && r == ReasonStorageUnavailable
 }
 
-// Capability is what a request asks a location to allow.
-type Capability int
-
-// The capabilities.
-const (
-	Deliver   Capability = iota // an upload delivered to it
-	Reference                   // a reference to an artefact in it
-)
-
-// Subject is who a location is offered to: a user by name and by the groups they belong to, or a group token by its
-// group. The caller reads it from identity.
+// Subject is who a location is offered to: a user's username and the ids of the groups in which they can submit, or a
+// group token's group. The caller reads it from identity.
 type Subject struct {
 	Username string
 	GroupIDs []string
 }
 
-// Hashes are what delivery verifies against: the scan's recorded SHA-256 (hex) and size.
+// At is a kept upload's address, the column scans.stored_at. An upload is found by its At, never by the location's
+// present settings.
+type At struct {
+	URL         string `json:"url,omitempty"`         // S3, in the form of s3.url
+	Credentials string `json:"credentials,omitempty"` // S3
+	Path        string `json:"path,omitempty"`        // volume
+	Name        string `json:"name"`                  // the name it is kept under
+	ETag        string `json:"etag,omitempty"`        // S3
+	VersionID   string `json:"versionId,omitempty"`   // S3, on a versioned bucket
+}
+
+// Hashes are what a move verifies against: the scan's recorded SHA-256 (hex) and size.
 type Hashes struct {
 	SHA256 string
 	Size   int64
@@ -101,51 +103,26 @@ type Hashes struct {
 // Source opens the working copy, from its first byte, each time it is called.
 type Source func(ctx context.Context) (io.ReadCloser, error)
 
-// Reader reads one artefact at the place it was scanned from, whole or in ranges; it satisfies pipeline.Reader.
+// Reader reads one kept upload, whole or in ranges; it satisfies pipeline.Reader.
 type Reader interface {
 	Open(ctx context.Context) (io.ReadCloser, error)
 	OpenRange(ctx context.Context, off, n int64) (io.ReadCloser, error)
 	Size() int64
 }
 
-// Origin is the object as it was when it was read: what the recording is made against. VersionID is set when the
-// object was read in place, from a versioned bucket.
-type Origin struct {
-	VersionID string `json:"versionId,omitempty"`
-	ETag      string `json:"etag,omitempty"`
-	Size      int64  `json:"size"`
-	ModTime   int64  `json:"modTime,omitempty"` // a volume file's modified time, Unix nanoseconds
-	Inode     uint64 `json:"inode,omitempty"`
-}
-
-// InPlace is whether the artefact is read from its source, pinned to a version, with no working copy.
-func (o Origin) InPlace() bool { return o.VersionID != "" }
-
-// Outcome is what a reference's recording says: the result, and what it was found by.
-type Outcome struct {
-	Result     string // clean, pua or infected
-	ScanID     string
-	Signatures string
-	SHA256     string
-}
-
 // Deps is what New needs.
 type Deps struct {
 	Config func() *config.Snapshot
-	// Decrypt opens a location's stored credentials; nil where they are not needed (ingress, web).
-	Decrypt func(stored []byte) ([]byte, error)
-	Log     *slog.Logger
-	// Now is the clock; time.Now when nil.
-	Now func() time.Time
+	// CredentialsDir is storage.credentials_dir; empty when it is not set, and then no S3 storage can be reached.
+	CredentialsDir string
+	Log            *slog.Logger
 }
 
-// Locations is the operator's locations, as the current configuration has them. Clients are made on first use and
-// dropped when a reload changes the location.
+// Locations is the storage locations, as the current configuration has them. Clients are made on first use.
 type Locations struct {
 	Deps
-	mu        sync.Mutex
-	clients   map[string]*s3Client
-	versioned map[string]versionCheck
+	mu      sync.Mutex
+	clients map[config.Storage]*s3Client
 }
 
 // New returns Locations.
@@ -153,20 +130,10 @@ func New(d Deps) *Locations {
 	if d.Log == nil {
 		d.Log = slog.New(slog.DiscardHandler)
 	}
-	if d.Now == nil {
-		d.Now = time.Now
-	}
-	return &Locations{Deps: d, clients: map[string]*s3Client{}, versioned: map[string]versionCheck{}}
+	return &Locations{Deps: d, clients: map[config.Storage]*s3Client{}}
 }
 
-// Location is the current configuration's location of that name.
-func (l *Locations) Location(name string) (config.Location, bool) {
-	loc, ok := l.Config().Locations[name]
-	return loc, ok
-}
-
-// Offered is the locations offered to s, by name. A location is offered to a user listed in its users, and to anyone
-// in any group in its groups: whatever group, if any, a scan is assigned to.
+// Offered is the locations offered to s, by name: a user's own, and those of the groups given.
 func (l *Locations) Offered(s Subject) []config.Location {
 	var out []config.Location
 	for _, loc := range l.Config().Locations {
@@ -179,29 +146,23 @@ func (l *Locations) Offered(s Subject) []config.Location {
 }
 
 func offered(loc config.Location, s Subject) bool {
-	if s.Username != "" && slices.Contains(loc.Users, s.Username) {
-		return true
-	}
-	return slices.ContainsFunc(s.GroupIDs, func(g string) bool { return slices.Contains(loc.Groups, g) })
+	return s.Username != "" && loc.User == s.Username || loc.Group != "" && slices.Contains(s.GroupIDs, loc.Group)
 }
 
-// Check is what ingress runs at admission: the location exists, is offered to s, allows need, and path (an upload's
-// name, or a reference's path; empty for no name) is allowed.
-func (l *Locations) Check(name, path string, need Capability, s Subject) error {
-	loc, ok := l.Location(name)
+// Check is what ingress runs at admission: the location exists and is offered to s, and the upload's name, when it has
+// one, is allowed.
+func (l *Locations) Check(location, name string, s Subject) (config.Location, error) {
+	loc, ok := l.Config().Locations[location]
 	if !ok || !offered(loc, s) {
-		return ErrNotOffered
+		return config.Location{}, ErrNotOffered
 	}
-	if (need == Deliver && !loc.Deliver) || (need == Reference && !loc.Reference) {
-		return ErrCapability
+	if name == "" {
+		return loc, nil // kept under the scan id
 	}
-	if path == "" && need == Deliver {
-		return nil // delivered under the scan id
-	}
-	return ValidPath(path)
+	return loc, ValidPath(name)
 }
 
-// ValidPath is the rule for a path, checked on the string before anything is opened: relative, no empty or ".."
+// ValidPath is the rule for a name, checked on the string before anything is opened: relative, no empty or ".."
 // segment (a "." one is refused too, since it names nothing), no control character, at most 255 bytes a segment and
 // 1,024 in all.
 func ValidPath(p string) error {
@@ -227,4 +188,25 @@ func ValidPath(p string) error {
 		}
 	}
 	return nil
+}
+
+// withID is name with the scan id before its extension, or appended where it has none or is only one.
+func withID(name, scanID string) string {
+	ext := path.Ext(name)
+	if ext == path.Base(name) {
+		ext = ""
+	}
+	return strings.TrimSuffix(name, ext) + "-" + scanID + ext
+}
+
+// names are those an upload may be kept under, in order: its own, or the scan id when it has none, and that with the
+// scan id added.
+func names(name, scanID string) ([]string, error) {
+	if name == "" {
+		name = scanID
+	}
+	if err := ValidPath(name); err != nil {
+		return nil, err
+	}
+	return []string{name, withID(name, scanID)}, nil
 }

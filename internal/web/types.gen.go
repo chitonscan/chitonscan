@@ -7,6 +7,24 @@ import (
 	"time"
 )
 
+// Defines values for DestinationTo.
+const (
+	DestinationToDelete DestinationTo = "delete"
+	DestinationToKeep   DestinationTo = "keep"
+)
+
+// Valid indicates whether the value is a known member of the DestinationTo enum.
+func (e DestinationTo) Valid() bool {
+	switch e {
+	case DestinationToDelete:
+		return true
+	case DestinationToKeep:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MemberSource.
 const (
 	Local MemberSource = "local"
@@ -19,6 +37,96 @@ func (e MemberSource) Valid() bool {
 	case Local:
 		return true
 	case Oidc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OfferedLocationClean.
+const (
+	OfferedLocationCleanDelete OfferedLocationClean = "delete"
+	OfferedLocationCleanKeep   OfferedLocationClean = "keep"
+)
+
+// Valid indicates whether the value is a known member of the OfferedLocationClean enum.
+func (e OfferedLocationClean) Valid() bool {
+	switch e {
+	case OfferedLocationCleanDelete:
+		return true
+	case OfferedLocationCleanKeep:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OfferedLocationFlow.
+const (
+	Move OfferedLocationFlow = "move"
+	Tag  OfferedLocationFlow = "tag"
+)
+
+// Valid indicates whether the value is a known member of the OfferedLocationFlow enum.
+func (e OfferedLocationFlow) Valid() bool {
+	switch e {
+	case Move:
+		return true
+	case Tag:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OfferedLocationInfected.
+const (
+	OfferedLocationInfectedDelete OfferedLocationInfected = "delete"
+	OfferedLocationInfectedKeep   OfferedLocationInfected = "keep"
+)
+
+// Valid indicates whether the value is a known member of the OfferedLocationInfected enum.
+func (e OfferedLocationInfected) Valid() bool {
+	switch e {
+	case OfferedLocationInfectedDelete:
+		return true
+	case OfferedLocationInfectedKeep:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OfferedLocationPua.
+const (
+	OfferedLocationPuaDelete OfferedLocationPua = "delete"
+	OfferedLocationPuaKeep   OfferedLocationPua = "keep"
+)
+
+// Valid indicates whether the value is a known member of the OfferedLocationPua enum.
+func (e OfferedLocationPua) Valid() bool {
+	switch e {
+	case OfferedLocationPuaDelete:
+		return true
+	case OfferedLocationPuaKeep:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OfferedLocationUnsure.
+const (
+	OfferedLocationUnsureDelete OfferedLocationUnsure = "delete"
+	OfferedLocationUnsureKeep   OfferedLocationUnsure = "keep"
+)
+
+// Valid indicates whether the value is a known member of the OfferedLocationUnsure enum.
+func (e OfferedLocationUnsure) Valid() bool {
+	switch e {
+	case OfferedLocationUnsureDelete:
+		return true
+	case OfferedLocationUnsureKeep:
 		return true
 	default:
 		return false
@@ -60,10 +168,9 @@ const (
 	ProviderOwned          ProblemCode = "provider_owned"
 	QueueFull              ProblemCode = "queue_full"
 	Schema                 ProblemCode = "schema"
-	StorageCapability      ProblemCode = "storage_capability"
-	StorageNotAllowed      ProblemCode = "storage_not_allowed"
 	StorageNotOffered      ProblemCode = "storage_not_offered"
 	StorageRequired        ProblemCode = "storage_required"
+	TargetExists           ProblemCode = "target_exists"
 	TooLarge               ProblemCode = "too_large"
 	TooManyAttempts        ProblemCode = "too_many_attempts"
 	UnsupportedMediaType   ProblemCode = "unsupported_media_type"
@@ -140,13 +247,11 @@ func (e ProblemCode) Valid() bool {
 		return true
 	case Schema:
 		return true
-	case StorageCapability:
-		return true
-	case StorageNotAllowed:
-		return true
 	case StorageNotOffered:
 		return true
 	case StorageRequired:
+		return true
+	case TargetExists:
 		return true
 	case TooLarge:
 		return true
@@ -243,11 +348,14 @@ type Credentials struct {
 	Username string `json:"username"`
 }
 
-// Destination Where a held upload would land if moved to the location named, which is a location, or delete.
+// Destination A move location a held upload can be placed at, and whether it would be kept or deleted there.
 type Destination struct {
-	Storage string `json:"storage"`
-	To      string `json:"to"`
+	Storage string        `json:"storage"`
+	To      DestinationTo `json:"to"`
 }
+
+// DestinationTo defines model for Destination.To.
+type DestinationTo string
 
 // Enrolment defines model for Enrolment.
 type Enrolment struct {
@@ -333,12 +441,33 @@ type OIDCMapRow struct {
 	Permission string `json:"permission"`
 }
 
-// OfferedLocation A location an upload may be delivered to. An unsure or infected result goes to the location of that name, or is deleted when it is delete.
+// OfferedLocation A location an upload may be given to, and whether each result is kept or deleted there. A caller who can configure it also gets its settings.
 type OfferedLocation struct {
-	Infected string `json:"infected"`
-	Name     string `json:"name"`
-	Unsure   string `json:"unsure"`
+	Clean OfferedLocationClean `json:"clean"`
+
+	// Config The location's full settings, for an administrator and an administrator of its group
+	Config   *map[string]any         `json:"config,omitempty"`
+	Flow     OfferedLocationFlow     `json:"flow"`
+	Infected OfferedLocationInfected `json:"infected"`
+	Name     string                  `json:"name"`
+	Pua      OfferedLocationPua      `json:"pua"`
+	Unsure   OfferedLocationUnsure   `json:"unsure"`
 }
+
+// OfferedLocationClean defines model for OfferedLocation.Clean.
+type OfferedLocationClean string
+
+// OfferedLocationFlow defines model for OfferedLocation.Flow.
+type OfferedLocationFlow string
+
+// OfferedLocationInfected defines model for OfferedLocation.Infected.
+type OfferedLocationInfected string
+
+// OfferedLocationPua defines model for OfferedLocation.Pua.
+type OfferedLocationPua string
+
+// OfferedLocationUnsure defines model for OfferedLocation.Unsure.
+type OfferedLocationUnsure string
 
 // OpsQueue defines model for OpsQueue.
 type OpsQueue struct {
@@ -372,12 +501,12 @@ type PasswordReset struct {
 	Password string `json:"password"`
 }
 
-// PlaceRequest defines model for PlaceRequest.
+// PlaceRequest For an upload held in a tag location there is no body.
 type PlaceRequest struct {
-	// Name The name to deliver under: the upload's own name, else the scan id
+	// Name The name to keep it under: the upload's own name, else the scan id
 	Name *string `json:"name,omitempty"`
 
-	// Storage A location the user is offered that takes deliveries
+	// Storage A move location the user is offered
 	Storage string `json:"storage"`
 }
 
@@ -530,17 +659,13 @@ type StatusSample struct {
 
 // StorageLocation defines model for StorageLocation.
 type StorageLocation struct {
-	Config         map[string]any `json:"config"`
-	HasCredentials bool           `json:"hasCredentials"`
-	Name           string         `json:"name"`
+	Config map[string]any `json:"config"`
+	Name   string         `json:"name"`
 }
 
 // StoragePut defines model for StoragePut.
 type StoragePut struct {
 	Config map[string]any `json:"config"`
-
-	// Credentials Set when given; never returned
-	Credentials *map[string]any `json:"credentials,omitempty"`
 }
 
 // TimelineEvent defines model for TimelineEvent.
@@ -739,6 +864,9 @@ type ChangePasswordJSONRequestBody = PasswordChange
 
 // PlaceScanJSONRequestBody defines body for PlaceScan for application/json ContentType.
 type PlaceScanJSONRequestBody = PlaceRequest
+
+// ChangeStorageJSONRequestBody defines body for ChangeStorage for application/json ContentType.
+type ChangeStorageJSONRequestBody = StoragePut
 
 // CreateTokenJSONRequestBody defines body for CreateToken for application/json ContentType.
 type CreateTokenJSONRequestBody = TokenCreate

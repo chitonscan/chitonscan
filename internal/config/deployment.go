@@ -45,6 +45,9 @@ type Deployment struct {
 		URL             string `json:"url"`
 		CredentialsFile string `json:"credentials_file"`
 	} `json:"s3"`
+	Storage struct {
+		CredentialsDir string `json:"credentials_dir"` // optional: the S3 keys of storage locations
+	} `json:"storage"`
 	TLS struct {
 		CertFile string `json:"cert_file"`
 		KeyFile  string `json:"key_file"`
@@ -356,7 +359,7 @@ func parsePrefixes(key string, list []string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// S3URL is an S3 address, as s3.url and an s3 storage location give it:
+// S3URL is an S3 address, as s3.url and the url of a storage location give it:
 // http(s)://host[:port]/bucket[/prefix], with optional region, addressing and ca parameters.
 type S3URL struct {
 	TLS        bool   // https

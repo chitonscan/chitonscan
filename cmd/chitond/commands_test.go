@@ -95,33 +95,22 @@ func TestCommands(t *testing.T) {
 	first := apply(`settings: {audit.retention_days: 90, api.sync_max: 1M}
 storage_locations:
   archive:
-    type: s3
-    url: https://s3.example/archive
-    deliver: true
-    credentials: {accessKey: a, secretKey: the-secret-key}
+    user: someone
+    flow: tag
+    store: {url: https://s3.example/archive, credentials: keys}
 `)
 	refused(1, "s3.url", "migrate", migrateCfg, "config", "apply", first)
 	ok("migrate", withS3, "config", "apply", first)
 	p, out := get()
-	if p.Settings["audit.retention_days"] != float64(90) || p.Settings["api.sync_max"] != "1M" || p.Locations["archive"]["url"] != "https://s3.example/archive" {
+	if p.Settings["audit.retention_days"] != float64(90) || p.Settings["api.sync_max"] != "1M" || p.Locations["archive"]["flow"] != "tag" {
 		t.Errorf("config get after apply:\n%s", out)
 	}
 	if p.Settings["records.retention"] == nil {
 		t.Error("config get leaves out a setting that has its default")
 	}
-	if strings.Contains(out, "the-secret-key") || p.Locations["archive"]["credentials"] != nil {
-		t.Errorf("config get prints credentials:\n%s", out)
-	}
-	if n := count("SELECT count(*) FROM storage_locations WHERE position('the-secret-key'::bytea IN credentials) = 0"); n != 1 {
-		t.Error("the credentials are not stored encrypted")
-	}
 	if n := count("SELECT count(*) FROM audit_log WHERE actor_name = 'system' AND action IN ('setting.set', 'storage.set')"); n != 3 {
 		t.Errorf("%d audit rows for two settings and a location", n)
 	}
-	if n := count("SELECT count(*) FROM audit_log WHERE detail::text LIKE '%the-secret-key%'"); n != 0 {
-		t.Error("the audit log holds the credentials")
-	}
-
 	// Only what is unset, unless --overwrite; and what does not change is not written again.
 	second := apply(`settings: {audit.retention_days: 60, scan.timeout: 1h}`)
 	ok("migrate", migrateCfg, "config", "apply", second)
@@ -136,10 +125,9 @@ storage_locations:
 	ok("migrate", withS3, "config", "apply", "--overwrite", apply(`settings: {audit.retention_days: 60}
 storage_locations:
   archive:
-    type: s3
-    url: https://s3.example/archive
-    deliver: true
-    credentials: {accessKey: a, secretKey: the-secret-key}
+    user: someone
+    flow: tag
+    store: {url: https://s3.example/archive, credentials: keys}
 `))
 	if n := count("SELECT count(*) FROM audit_log"); n != rows {
 		t.Errorf("applying what is stored wrote %d audit rows", n-rows)
@@ -150,6 +138,14 @@ storage_locations:
 		apply(`settings: {audit.retention_days: 0, scan.timeout: 2h}`))
 	refused(1, "unknown setting", "migrate", migrateCfg, "config", "apply", "--overwrite",
 		apply(`settings: {scan.timeout: 2h, scan.timout: 3h}`))
+	// Keys are files of storage.credentials_dir: a location that gives its own is refused.
+	refused(1, "credentials", "migrate", withS3, "config", "apply", "--overwrite", apply(`storage_locations:
+  archive:
+    user: someone
+    flow: tag
+    store: {url: https://s3.example/archive, credentials: keys}
+    credentials: {accessKey: a, secretKey: the-secret-key}
+`))
 	if p, _ := get(); p.Settings["scan.timeout"] != "1h" {
 		t.Errorf("a refused file changed scan.timeout to %v", p.Settings["scan.timeout"])
 	}

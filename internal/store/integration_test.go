@@ -505,3 +505,41 @@ func TestUnavailable5xx(t *testing.T) {
 		t.Errorf("NoSuchKey: %v, want ErrNotFound", err)
 	}
 }
+
+// PutNew writes an untagged object where nothing is, and never over one that is there; IfMatch refuses a read of an
+// object that has changed.
+func TestPutNewAndIfMatch(t *testing.T) {
+	s, _ := testStore(t, "pre")
+	ctx := t.Context()
+	for name, size := range map[string]int{"small": 1000, "parts": minPartSize + 10} {
+		first := bytes.Repeat([]byte("a"), size)
+		h, etag, _, err := s.PutNew(ctx, name, bytes.NewReader(first), int64(size))
+		if err != nil || etag == "" || h.Size != int64(size) {
+			t.Fatalf("%s: %v %q %d", name, err, etag, h.Size)
+		}
+		client, bucket, key := s.API(name)
+		tags, err := client.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: &bucket, Key: &key})
+		if err != nil || len(tags.TagSet) != 0 {
+			t.Errorf("%s: tags %v %v", name, tags, err)
+		}
+		if _, _, _, err := s.PutNew(ctx, name, bytes.NewReader([]byte("b")), 10); !errors.Is(err, ErrExists) {
+			t.Errorf("%s: over an existing object: %v", name, err)
+		}
+		pinned := s.IfMatch(etag)
+		if _, _, err := pinned.Head(ctx, name); err != nil {
+			t.Errorf("%s: head: %v", name, err)
+		}
+		if _, err := s.Put(ctx, name, bytes.NewReader([]byte("other")), 10); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pinned.Get(ctx, name); !errors.Is(err, ErrChanged) {
+			t.Errorf("%s: a changed object was read: %v", name, err)
+		}
+		if _, err := pinned.GetRange(ctx, name, 0, 1); !errors.Is(err, ErrChanged) {
+			t.Errorf("%s: a changed object was read in a range: %v", name, err)
+		}
+	}
+	if n := openUploads(t, s); n != 0 {
+		t.Errorf("%d multipart uploads left open", n)
+	}
+}

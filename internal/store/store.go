@@ -35,6 +35,10 @@ import (
 var (
 	ErrNotFound = errors.New("store: not found")
 	ErrTooLarge = errors.New("store: too large")
+	// ErrExists is a conditional write that found an object at its key.
+	ErrExists = errors.New("store: an object is there")
+	// ErrChanged is a read that found another object than the one IfMatch named.
+	ErrChanged = errors.New("store: the object has changed")
 )
 
 const (
@@ -48,16 +52,28 @@ const (
 	abortTimeout = 30 * time.Second
 )
 
-// Store is the working bucket.
+// Store is a bucket in S3, under a prefix: the working bucket, or the S3 storage of a location.
 type Store struct {
-	c      *s3.Client
-	bucket string
-	prefix string // with a trailing slash; empty for none
+	c       *s3.Client
+	bucket  string
+	prefix  string // with a trailing slash; empty for none
+	ifMatch string // the ETag every read requires; empty for none
+	working bool   // the working bucket, whose calls report to dependency_up{s3}
 }
 
 // New is the working bucket of s3.url, with the credentials of s3.credentials_file.
 func New(dep *config.Deployment) (*Store, error) {
-	u := dep.S3Target
+	s, err := Open(dep.S3Target, dep.S3.CredentialsFile)
+	if err != nil {
+		return nil, fmt.Errorf("s3.url's %w", err)
+	}
+	s.working = true
+	return s, nil
+}
+
+// Open is the bucket at u, with the keys in credentialsFile, which is read for each request. No other source of
+// credentials is consulted.
+func Open(u config.S3URL, credentialsFile string) (*Store, error) {
 	scheme := "http"
 	if u.TLS {
 		scheme = "https"
@@ -70,17 +86,16 @@ func New(dep *config.Deployment) (*Store, error) {
 	if u.CA != "" {
 		pem, err := os.ReadFile(u.CA)
 		if err != nil {
-			return nil, fmt.Errorf("s3.url's ca: %w", err)
+			return nil, fmt.Errorf("ca: %w", err)
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("s3.url's ca: no certificate found")
+			return nil, errors.New("ca: no certificate found")
 		}
 		client = client.WithTransportOptions(func(tr *http.Transport) {
 			tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 		})
 	}
-	file := dep.S3.CredentialsFile
 	c := s3.New(s3.Options{
 		BaseEndpoint: aws.String(endpoint),
 		Region:       u.Region,
@@ -91,7 +106,7 @@ func New(dep *config.Deployment) (*Store, error) {
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 		// Credentials that expire at once, so the SDK's cache reads the file again for the next request.
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-			return readCredentials(file)
+			return readCredentials(credentialsFile)
 		}),
 	})
 	s := &Store{c: c, bucket: u.Bucket}
@@ -118,6 +133,23 @@ func readCredentials(file string) (aws.Credentials, error) {
 }
 
 func (s *Store) key(k string) string { return s.prefix + k }
+
+// API is the client, the bucket and the key of k under the prefix, for a caller that makes its own calls of the bucket.
+func (s *Store) API(k string) (client *s3.Client, bucket, key string) { return s.c, s.bucket, s.key(k) }
+
+// IfMatch is s with every read requiring the ETag: another object is ErrChanged.
+func (s *Store) IfMatch(etag string) *Store {
+	c := *s
+	c.ifMatch = etag
+	return &c
+}
+
+func (s *Store) match() *string {
+	if s.ifMatch == "" {
+		return nil
+	}
+	return &s.ifMatch
+}
 
 // Hashes are an object's hashes and size, computed as it was written.
 type Hashes struct {
@@ -153,6 +185,19 @@ func Hash(r io.Reader, max int64) (Hashes, error) {
 // fails with ErrTooLarge, and the upload is aborted. A body that fits in one part is a single PutObject; a larger one
 // is a multipart upload, one part at a time from one buffer, aborted on any error.
 func (s *Store) Put(ctx context.Context, key string, r io.Reader, max int64) (Hashes, error) {
+	h, _, _, err := s.put(ctx, key, r, max, aws.String(tagWorking), false)
+	return h, err
+}
+
+// PutNew is Put with no tag, and only where nothing is: an object at key is ErrExists. A store that rejects the
+// condition is written to without it. It returns the new object's ETag, and its version on a versioned bucket.
+func (s *Store) PutNew(ctx context.Context, key string, r io.Reader, max int64) (h Hashes, etag, version string,
+	err error) {
+	return s.put(ctx, key, r, max, nil, true)
+}
+
+func (s *Store) put(ctx context.Context, key string, r io.Reader, max int64, tagging *string, once bool) (Hashes,
+	string, string, error) {
 	h256, h1, h5 := sha256.New(), sha1.New(), md5.New() //nolint:gosec // reported hashes
 	var n int64
 	var meter inspect.Meter
@@ -160,68 +205,104 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader, max int64) (Ha
 	sum := func() Hashes {
 		return Hashes{SHA256: h256.Sum(nil), SHA1: h1.Sum(nil), MD5: h5.Sum(nil), Size: n, Entropy: meter.Highest()}
 	}
+	failed := func(err error) (Hashes, string, string, error) {
+		return Hashes{}, "", "", fmt.Errorf("store: put %s: %w", key, err)
+	}
+	var condition *string
+	if once {
+		condition = aws.String("*")
+	}
 
 	buf := make([]byte, partSize(max))
 	k := s.key(key)
 	got, eof, err := fill(in, buf)
 	if err != nil {
-		return Hashes{}, fmt.Errorf("store: put %s: %w", key, err)
+		return failed(err)
 	}
 	if n > max {
-		return Hashes{}, ErrTooLarge
+		return Hashes{}, "", "", ErrTooLarge
 	}
 	if eof {
-		_, err := s.c.PutObject(ctx, &s3.PutObjectInput{Bucket: &s.bucket, Key: &k, Body: bytes.NewReader(buf[:got]),
-			ContentLength: aws.Int64(int64(got)), Tagging: aws.String(tagWorking)})
-		if err := s.done(err); err != nil {
-			return Hashes{}, fmt.Errorf("store: put %s: %w", key, err)
+		write := func(condition *string) (*s3.PutObjectOutput, error) {
+			return s.c.PutObject(ctx, &s3.PutObjectInput{Bucket: &s.bucket, Key: &k, Body: bytes.NewReader(buf[:got]),
+				ContentLength: aws.Int64(int64(got)), Tagging: tagging, IfNoneMatch: condition})
 		}
-		return sum(), nil
+		out, err := write(condition)
+		if once && rejected(err) {
+			out, err = write(nil)
+		}
+		if err := s.done(err); err != nil {
+			return failed(err)
+		}
+		return sum(), aws.ToString(out.ETag), aws.ToString(out.VersionId), nil
 	}
 
 	up, err := s.c.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: &s.bucket, Key: &k,
-		Tagging: aws.String(tagWorking)})
+		Tagging: tagging})
 	if err := s.done(err); err != nil {
-		return Hashes{}, fmt.Errorf("store: put %s: %w", key, err)
+		return failed(err)
 	}
-	if err := s.parts(ctx, k, up.UploadId, in, buf, got, eof, &n, max); err != nil {
+	out, err := s.parts(ctx, k, up.UploadId, in, buf, got, eof, &n, max, condition)
+	if err != nil {
 		s.abort(ctx, k, up.UploadId)
 		if errors.Is(err, ErrTooLarge) {
-			return Hashes{}, ErrTooLarge
+			return Hashes{}, "", "", ErrTooLarge
 		}
-		return Hashes{}, fmt.Errorf("store: put %s: %w", key, err)
+		return failed(err)
 	}
-	return sum(), nil
+	return sum(), aws.ToString(out.ETag), aws.ToString(out.VersionId), nil
 }
 
 // parts uploads buf[:got] as the first part, then fills and uploads buf again until in ends, and completes the
 // upload.
 func (s *Store) parts(ctx context.Context, k string, id *string, in io.Reader, buf []byte, got int, eof bool,
-	n *int64, max int64) error {
+	n *int64, max int64, condition *string) (*s3.CompleteMultipartUploadOutput, error) {
 	var done []types.CompletedPart
 	for num := int32(1); ; num++ {
 		out, err := s.c.UploadPart(ctx, &s3.UploadPartInput{Bucket: &s.bucket, Key: &k, UploadId: id,
 			PartNumber: aws.Int32(num), Body: bytes.NewReader(buf[:got]), ContentLength: aws.Int64(int64(got))})
 		if err := s.done(err); err != nil {
-			return err
+			return nil, err
 		}
 		done = append(done, types.CompletedPart{ETag: out.ETag, PartNumber: aws.Int32(num)})
 		if eof {
 			break
 		}
 		if got, eof, err = fill(in, buf); err != nil {
-			return err
+			return nil, err
 		}
 		if *n > max {
-			return ErrTooLarge
+			return nil, ErrTooLarge
 		}
 		if got == 0 { // the body ended exactly at a part boundary
 			break
 		}
 	}
-	_, err := s.c.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{Bucket: &s.bucket, Key: &k,
-		UploadId: id, MultipartUpload: &types.CompletedMultipartUpload{Parts: done}})
-	return s.done(err)
+	complete := func(condition *string) (*s3.CompleteMultipartUploadOutput, error) {
+		return s.c.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{Bucket: &s.bucket, Key: &k,
+			UploadId: id, MultipartUpload: &types.CompletedMultipartUpload{Parts: done}, IfNoneMatch: condition})
+	}
+	out, err := complete(condition)
+	if condition != nil && rejected(err) {
+		out, err = complete(nil)
+	}
+	return out, s.done(err)
+}
+
+// rejected is a store that does not take a condition on a write.
+func rejected(err error) bool { return statusOf(err) == http.StatusNotImplemented }
+
+// statusOf is the HTTP status of err's response, or 0.
+func statusOf(err error) int {
+	var resp *awshttp.ResponseError
+	if errors.As(err, &resp) {
+		return resp.HTTPStatusCode()
+	}
+	var api smithy.APIError
+	if errors.As(err, &api) && api.ErrorCode() == "NotImplemented" {
+		return http.StatusNotImplemented
+	}
+	return 0
 }
 
 // abort aborts a multipart upload on a context of its own, so it goes out even when ctx has been cancelled.
@@ -254,7 +335,7 @@ func (c *counter) Write(p []byte) (int, error) {
 // Get reads key.
 func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	k := s.key(key)
-	out, err := s.c.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &k})
+	out, err := s.c.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &k, IfMatch: s.match()})
 	if err := s.done(err); err != nil {
 		return nil, fmt.Errorf("store: get %s: %w", key, err)
 	}
@@ -266,7 +347,7 @@ func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 func (s *Store) GetRange(ctx context.Context, key string, off, n int64) (io.ReadCloser, error) {
 	k := s.key(key)
 	rng := fmt.Sprintf("bytes=%d-%d", off, off+n-1)
-	out, err := s.c.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &k, Range: &rng})
+	out, err := s.c.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &k, Range: &rng, IfMatch: s.match()})
 	if err := s.done(err); err != nil {
 		return nil, fmt.Errorf("store: get %s %s: %w", key, rng, err)
 	}
@@ -276,7 +357,7 @@ func (s *Store) GetRange(ctx context.Context, key string, off, n int64) (io.Read
 // Head is key's size, and when the bucket's lifecycle rules will remove it, if the store says (zero otherwise).
 func (s *Store) Head(ctx context.Context, key string) (size int64, expires time.Time, err error) {
 	k := s.key(key)
-	out, err := s.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.bucket, Key: &k})
+	out, err := s.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.bucket, Key: &k, IfMatch: s.match()})
 	if err := s.done(err); err != nil {
 		return 0, time.Time{}, fmt.Errorf("store: head %s: %w", key, err)
 	}
@@ -346,9 +427,18 @@ func (s *Store) DeleteScan(ctx context.Context, scanID string, keepOriginal bool
 
 // done reports err to dependency_up{s3} and maps a missing object to ErrNotFound.
 func (s *Store) done(err error) error {
-	obs.Observe("s3", err)
+	if s.working {
+		obs.Observe("s3", err)
+	}
 	if err == nil {
 		return nil
+	}
+	switch statusOf(err) {
+	case http.StatusPreconditionFailed:
+		if s.ifMatch != "" {
+			return fmt.Errorf("%w: %w", ErrChanged, err)
+		}
+		return fmt.Errorf("%w: %w", ErrExists, err)
 	}
 	var api smithy.APIError
 	if errors.As(err, &api) && (api.ErrorCode() == "NoSuchKey" || api.ErrorCode() == "NotFound") {

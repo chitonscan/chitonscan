@@ -81,10 +81,9 @@ const (
 	ProblemCodeProviderOwned          ProblemCode = "provider_owned"
 	ProblemCodeQueueFull              ProblemCode = "queue_full"
 	ProblemCodeSchema                 ProblemCode = "schema"
-	ProblemCodeStorageCapability      ProblemCode = "storage_capability"
-	ProblemCodeStorageNotAllowed      ProblemCode = "storage_not_allowed"
 	ProblemCodeStorageNotOffered      ProblemCode = "storage_not_offered"
 	ProblemCodeStorageRequired        ProblemCode = "storage_required"
+	ProblemCodeTargetExists           ProblemCode = "target_exists"
 	ProblemCodeTooLarge               ProblemCode = "too_large"
 	ProblemCodeTooManyAttempts        ProblemCode = "too_many_attempts"
 	ProblemCodeUnsupportedMediaType   ProblemCode = "unsupported_media_type"
@@ -161,13 +160,11 @@ func (e ProblemCode) Valid() bool {
 		return true
 	case ProblemCodeSchema:
 		return true
-	case ProblemCodeStorageCapability:
-		return true
-	case ProblemCodeStorageNotAllowed:
-		return true
 	case ProblemCodeStorageNotOffered:
 		return true
 	case ProblemCodeStorageRequired:
+		return true
+	case ProblemCodeTargetExists:
 		return true
 	case ProblemCodeTooLarge:
 		return true
@@ -246,7 +243,6 @@ const (
 	ScanResultPlacementDiscarded ScanResultPlacement = "discarded"
 	ScanResultPlacementDone      ScanResultPlacement = "done"
 	ScanResultPlacementExpired   ScanResultPlacement = "expired"
-	ScanResultPlacementFailed    ScanResultPlacement = "failed"
 	ScanResultPlacementHeld      ScanResultPlacement = "held"
 	ScanResultPlacementNone      ScanResultPlacement = "none"
 	ScanResultPlacementPending   ScanResultPlacement = "pending"
@@ -260,8 +256,6 @@ func (e ScanResultPlacement) Valid() bool {
 	case ScanResultPlacementDone:
 		return true
 	case ScanResultPlacementExpired:
-		return true
-	case ScanResultPlacementFailed:
 		return true
 	case ScanResultPlacementHeld:
 		return true
@@ -407,17 +401,6 @@ type Problem struct {
 // ProblemCode defines model for Problem.Code.
 type ProblemCode string
 
-// ScanRequest See schemas/scan-request.schema.json, which holds the rules this summarises.
-type ScanRequest struct {
-	ArchivePassword *string `json:"archivePassword"`
-	Group           *string `json:"group"`
-
-	// Metadata What the file belongs to; see the metadata header.
-	Metadata *map[string]string `json:"metadata"`
-	Path     string             `json:"path"`
-	Storage  string             `json:"storage"`
-}
-
 // ScanResult defines model for ScanResult.
 type ScanResult struct {
 	Caution        bool                `json:"caution"`
@@ -468,8 +451,6 @@ type WebhookRequest struct {
 	ExpiresAt       time.Time `json:"expiresAt"`
 	Group           *string   `json:"group"`
 	JobId           *string   `json:"jobId"`
-	Path            *string   `json:"path"`
-	Storage         *string   `json:"storage"`
 	Token           *string   `json:"token"`
 }
 
@@ -491,8 +472,8 @@ type NotFound = Problem
 // OwnerShare defines model for OwnerShare.
 type OwnerShare = Problem
 
-// StorageCapability defines model for StorageCapability.
-type StorageCapability = Problem
+// TargetExists defines model for TargetExists.
+type TargetExists = Problem
 
 // TooLarge defines model for TooLarge.
 type TooLarge = Problem
@@ -527,15 +508,12 @@ type CreateScanParams struct {
 	// Name The file name; a multipart upload's is taken from its file part when this is absent.
 	Name *string `form:"name,omitempty" json:"name,omitempty"`
 
-	// Storage The storage location a session's upload is delivered to, one that is offered to the user and accepts deliveries. A token's upload that names one is refused.
+	// Storage The storage location the upload is given to, one that is offered to the caller. A session's upload must name one.
 	Storage *string `form:"storage,omitempty" json:"storage,omitempty"`
 
-	// Metadata What the file belongs to, for an upload or a stream (a scan by reference gives it in its body). One JSON object of strings, at most 256 keys (1 to 256 printable characters), each value at most 8,192 characters with no control or format character, at most 64 KiB of JSON. A gateway's header limit, often about 8 KiB, may refuse a larger one first. A value that starts with a brace is the JSON as it is; any other is URL-decoded first.
+	// Metadata What the file belongs to, One JSON object of strings, at most 256 keys (1 to 256 printable characters), each value at most 8,192 characters with no control or format character, at most 64 KiB of JSON. A gateway's header limit, often about 8 KiB, may refuse a larger one first. A value that starts with a brace is the JSON as it is; any other is URL-decoded first.
 	Metadata *string `json:"metadata,omitempty"`
 }
-
-// CreateScanJSONRequestBody defines body for CreateScan for application/json ContentType.
-type CreateScanJSONRequestBody = ScanRequest
 
 // CreateScanMultipartRequestBody defines body for CreateScan for multipart/form-data ContentType.
 type CreateScanMultipartRequestBody CreateScanMultipartBody
