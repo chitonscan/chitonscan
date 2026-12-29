@@ -70,7 +70,7 @@ var (
 	otherQueues    = map[string]int{"callback": 1, "maintenance": 1}
 )
 
-// Server runs the worker's two task servers on the same Valkey.
+// Server runs the worker's two task servers, or the copy worker's one, on the same Valkey.
 type Server struct {
 	c                   *Client
 	h                   Handlers
@@ -80,6 +80,7 @@ type Server struct {
 	stopCheck           time.Duration // config.StopCheck; shorter in tests
 	retryDelay          time.Duration // config.RetryDelay; shorter in tests
 	busy                atomic.Int64  // scanning tasks running now
+	copies              bool          // the copy worker's: `copy` alone
 }
 
 // Busy is how many scanning tasks run now, of the slots.
@@ -96,6 +97,13 @@ func NewServer(
 ) *Server {
 	return &Server{c: NewClient(rdb), h: h, slots: slots, callbackConc: callbackConcurrency, grace: grace, log: log,
 		stopCheck: config.StopCheck, retryDelay: config.RetryDelay}
+}
+
+// NewCopyServer is the copy worker's one task server: `copy` alone, slots tasks at once.
+func NewCopyServer(rdb *redis.Client, h Handlers, slots int, grace time.Duration, log *slog.Logger) *Server {
+	s := NewServer(rdb, h, slots, 0, grace, log)
+	s.copies = true
+	return s
 }
 
 // Run takes tasks until ctx ends, then stops taking them and lets running ones finish for up to grace. Handlers still
@@ -116,23 +124,37 @@ func (s *Server) Run(ctx context.Context) error {
 			LogLevel:          asynq.WarnLevel,
 		}
 	}
-	scanning := asynq.NewServerFromRedisClient(s.c.rdb, cfg(s.slots, scanningQueues))
-	other := asynq.NewServerFromRedisClient(s.c.rdb, cfg(s.callbackConc, otherQueues))
-	handler := asynq.HandlerFunc(s.process)
-	if err := scanning.Start(handler); err != nil {
-		return fmt.Errorf("queue: start: %w", err)
+	servers := []*asynq.Server{}
+	start := func(concurrency int, queues map[string]int) error {
+		srv := asynq.NewServerFromRedisClient(s.c.rdb, cfg(concurrency, queues))
+		if err := srv.Start(asynq.HandlerFunc(s.process)); err != nil {
+			for _, started := range servers {
+				started.Shutdown()
+			}
+			return fmt.Errorf("queue: start: %w", err)
+		}
+		servers = append(servers, srv)
+		return nil
 	}
-	if err := other.Start(handler); err != nil {
-		scanning.Shutdown()
-		return fmt.Errorf("queue: start: %w", err)
-	}
-	obs.WorkerSlots.Set(float64(s.slots))
-
 	var wg sync.WaitGroup
-	wg.Go(func() { s.queueMetrics(ctx) })
+	if s.copies {
+		if err := start(s.slots, map[string]int{queueCopy: 1}); err != nil {
+			return err
+		}
+	} else {
+		if err := start(s.slots, scanningQueues); err != nil {
+			return err
+		}
+		if err := start(s.callbackConc, otherQueues); err != nil {
+			return err
+		}
+		obs.WorkerSlots.Set(float64(s.slots))
+		wg.Go(func() { s.queueMetrics(ctx) })
+	}
 	<-ctx.Done()
-	wg.Go(scanning.Shutdown)
-	wg.Go(other.Shutdown)
+	for _, srv := range servers {
+		wg.Go(srv.Shutdown)
+	}
 	wg.Wait()
 	return nil
 }
@@ -173,7 +195,7 @@ func (s *Server) process(ctx context.Context, at *asynq.Task) error {
 
 // handle keeps the task metrics around run.
 func (s *Server) handle(ctx context.Context, env envelope, retried int) error {
-	q := queueOf[env.Task.Kind]
+	q, _ := env.Task.queue()
 	if retried == 0 {
 		obs.QueueWait.WithLabelValues(q).Observe(time.Since(time.UnixMilli(env.Queued)).Seconds())
 	}
@@ -369,7 +391,7 @@ func refreshQueueMetrics(in *asynq.Inspector) {
 	for _, q := range existing {
 		have[q] = true
 	}
-	for _, queues := range []map[string]int{scanningQueues, otherQueues} {
+	for _, queues := range []map[string]int{scanningQueues, otherQueues, {queueCopy: 1}} {
 		for q := range queues {
 			depth, age := 0.0, 0.0
 			if have[q] {

@@ -11,30 +11,88 @@ import (
 )
 
 // TaskQueued reports whether the task of that kind for the scan is still to run: pending, active, scheduled, retrying
-// or aggregating. One completed or set aside is not, nor is one that is not there.
+// or aggregating. One completed or set aside is not, nor is one that is not there. A place task is looked for on both
+// `transfer` and `copy`. It only asks.
 func (c *Client) TaskQueued(ctx context.Context, kind, scanID string) (bool, error) {
 	t := Task{Kind: kind, ScanID: scanID}
-	q, ok := queueOf[kind]
+	q, ok := t.queue()
 	if !ok {
 		return false, fmt.Errorf("queue: unknown task kind %q", kind)
+	}
+	queues := []string{q}
+	if kind == KindPlace {
+		queues = append(queues, queueCopy)
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	info, err := c.in.GetTaskInfo(q, t.id())
-	switch {
-	case errors.Is(err, asynq.ErrTaskNotFound), errors.Is(err, asynq.ErrQueueNotFound):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("queue: task %s: %w", t.id(), err)
+	for _, q := range queues {
+		info, err := c.in.GetTaskInfo(q, t.id())
+		switch {
+		case errors.Is(err, asynq.ErrTaskNotFound), errors.Is(err, asynq.ErrQueueNotFound):
+		case err != nil:
+			return false, fmt.Errorf("queue: task %s: %w", t.id(), err)
+		case info.State != asynq.TaskStateArchived && info.State != asynq.TaskStateCompleted:
+			return true, nil
+		}
 	}
-	return info.State != asynq.TaskStateArchived && info.State != asynq.TaskStateCompleted, nil
+	return false, nil
+}
+
+// DropWaitingCopy removes the scan's place task from `copy` if it is pending and its LastFailedAt is zero, and reports
+// whether it did. A retried task is pending again once its delay ends, so being pending does not show that no one has
+// taken it; asynq sets LastFailedAt on every retry, whether it counts one or not. A task that is running, waiting to be
+// retried, retried before, or not there is left.
+func (c *Client) DropWaitingCopy(ctx context.Context, scanID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	id := Task{Kind: KindPlace, ScanID: scanID}.id()
+	waiting := func() (bool, error) {
+		info, err := c.in.GetTaskInfo(queueCopy, id)
+		switch {
+		case errors.Is(err, asynq.ErrTaskNotFound), errors.Is(err, asynq.ErrQueueNotFound):
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("queue: task %s: %w", id, err)
+		}
+		return info.State == asynq.TaskStatePending && info.LastFailedAt.IsZero(), nil
+	}
+	if ok, err := waiting(); !ok || err != nil {
+		return false, err
+	}
+	err := c.in.DeleteTask(queueCopy, id)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, asynq.ErrTaskNotFound):
+		return false, nil
+	}
+	// A task taken between the look and the removal is running, which asynq does not delete.
+	if ok, again := waiting(); !ok && again == nil {
+		return false, nil
+	}
+	return false, fmt.Errorf("queue: removing task %s: %w", id, err)
+}
+
+// Copies is the tasks on `copy`: pending, active, scheduled and waiting to be retried. 0 before the first.
+func (c *Client) Copies(ctx context.Context) (int, error) {
+	stats, err := c.Stats(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, q := range stats {
+		if q.Queue == queueCopy {
+			return q.Pending + q.Active + q.Scheduled + q.Retry, nil
+		}
+	}
+	return 0, nil
 }
 
 // Requeue queues t again under its fixed id: a task of that id that is completed or set aside is removed first, since
 // the id would otherwise make queuing it do nothing. One still to run is left as it is, as with Enqueue.
 func (c *Client) Requeue(ctx context.Context, t Task) error {
-	q, ok := queueOf[t.Kind]
+	q, ok := t.queue()
 	if !ok {
 		return fmt.Errorf("queue: unknown task kind %q", t.Kind)
 	}

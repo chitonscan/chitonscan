@@ -13,11 +13,14 @@ import (
 )
 
 type fakeBacklog struct {
-	b   queue.Backlog
-	err error
+	b      queue.Backlog
+	err    error
+	copies int
 }
 
 func (f fakeBacklog) Backlog(context.Context) (queue.Backlog, error) { return f.b, f.err }
+
+func (f fakeBacklog) Copies(context.Context) (int, error) { return f.copies, f.err }
 
 type fakeRate struct {
 	n   float64
@@ -46,6 +49,9 @@ func TestIngressFigures(t *testing.T) {
 	if got := asJSON(t, demandFigure(src, 2, quiet())()); got != "8" {
 		t.Errorf("demand: %s, want 8", got)
 	}
+	if got := asJSON(t, copiesFigure(fakeBacklog{copies: 1}, quiet())()); got != "1" {
+		t.Errorf("copies: %s, want 1", got)
+	}
 	if got := asJSON(t, rateFigure(fakeRate{n: 41.5}, quiet())()); got != "41.5" {
 		t.Errorf("requestsPerSecond: %s, want 41.5", got)
 	}
@@ -56,6 +62,7 @@ func TestIngressFiguresAreNullWhenTheyCannotBeRead(t *testing.T) {
 	for name, got := range map[string]any{
 		"queue":             queueFigure(fakeBacklog{err: down}, quiet())(),
 		"demand":            demandFigure(fakeBacklog{err: down}, 2, quiet())(),
+		"copies":            copiesFigure(fakeBacklog{err: down}, quiet())(),
 		"requestsPerSecond": rateFigure(fakeRate{err: down}, quiet())(),
 	} {
 		if s := asJSON(t, got); s != "null" {

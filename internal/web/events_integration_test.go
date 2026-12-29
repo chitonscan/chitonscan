@@ -281,7 +281,7 @@ func TestOps(t *testing.T) {
 
 	var q OpsQueue
 	h.do(&boss, "GET", "/ui/api/ops/queue", nil).into(t, &q)
-	if len(q.Queues) != 7 || q.Queues[0].Queue != "callback" {
+	if len(q.Queues) != 8 || q.Queues[0].Queue != "callback" {
 		t.Errorf("queues %+v", q.Queues)
 	}
 	if !q.Ingress.Configured || q.Ingress.Reachable == nil || *q.Ingress.Reachable || q.Ingress.Error == nil {

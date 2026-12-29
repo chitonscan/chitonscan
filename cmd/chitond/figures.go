@@ -20,11 +20,18 @@ type rateSource interface {
 	PerSecond(ctx context.Context) (float64, error)
 }
 
-// addIngressFigures adds the sections of /status that the workers' and ingress's autoscaling reads: queue, demand
-// and requestsPerSecond. A figure that cannot be read is null, and the error is logged.
-func addIngressFigures(server *obs.Server, backlog backlogSource, rate rateSource, slots int, log *slog.Logger) {
+// copiesSource is how many tasks the copy queue holds.
+type copiesSource interface {
+	Copies(ctx context.Context) (int, error)
+}
+
+// addIngressFigures adds the sections of /status that autoscaling reads: queue, demand, copies and
+// requestsPerSecond. A figure that cannot be read is null, and the error is logged.
+func addIngressFigures(server *obs.Server, backlog backlogSource, copies copiesSource, rate rateSource, slots int,
+	log *slog.Logger) {
 	server.AddStatus("queue", queueFigure(backlog, log))
 	server.AddStatus("demand", demandFigure(backlog, slots, log))
+	server.AddStatus("copies", copiesFigure(copies, log))
 	server.AddStatus("requestsPerSecond", rateFigure(rate, log))
 }
 
@@ -55,6 +62,19 @@ func demandFigure(src backlogSource, slots int, log *slog.Logger) func() any {
 			return nil
 		}
 		return b.Demand(slots)
+	}
+}
+
+func copiesFigure(src copiesSource, log *slog.Logger) func() any {
+	return func() any {
+		ctx, cancel := context.WithTimeout(context.Background(), figureTimeout)
+		defer cancel()
+		n, err := src.Copies(ctx)
+		if err != nil {
+			log.Error("status: reading the copy queue", "err", err)
+			return nil
+		}
+		return n
 	}
 }
 

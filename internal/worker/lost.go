@@ -11,6 +11,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 	"github.com/chitonscan/chitonscan/internal/store"
 )
 
@@ -58,7 +59,7 @@ func (w *Worker) Lost(ctx context.Context) error {
 		return w.fromDB(ctx, err)
 	}
 	for i := range placing {
-		if err := w.lostPlacement(ctx, &placing[i]); err != nil {
+		if err := w.lostPlacement(ctx, &placing[i], now); err != nil {
 			if down := w.down(ctx, err); down != nil {
 				return down
 			}
@@ -208,12 +209,23 @@ func (w *Worker) holdLost(ctx context.Context, row *records.Scan) (held bool, er
 	return true, w.hold(ctx, row, queue.ReasonLost)
 }
 
-// lostPlacement ends a placement whose task is gone. An upload still in S3 is held for its user, with the reason lost;
-// one that is not is expired.
-func (w *Worker) lostPlacement(ctx context.Context, row *records.Scan) error {
+// lostPlacement ends a placement whose task is gone, or a copy to a volume that no one has taken in copy_wait, which is
+// removed and its upload held. A lost upload still in S3 is held for its user, with the reason lost; one that is not is
+// expired.
+func (w *Worker) lostPlacement(ctx context.Context, row *records.Scan, now time.Time) error {
 	queued, err := w.Queue.TaskQueued(ctx, queue.KindPlace, row.ID)
-	if err != nil || queued {
+	if err != nil {
 		return err
+	}
+	if queued {
+		if row.PlacementAt == nil || now.Sub(*row.PlacementAt) <= config.CopyWait {
+			return nil
+		}
+		dropped, err := w.Queue.DropWaitingCopy(ctx, row.ID)
+		if err != nil || !dropped {
+			return err
+		}
+		return w.hold(ctx, row, storage.ReasonStorageUnavailable)
 	}
 	if held, err := w.holdLost(ctx, row); held || err != nil {
 		return err

@@ -1,5 +1,7 @@
 # The storage test (cmd/chitond/deployed_storage_test.go) merges this file with the profile: ingress and the worker get the
-# directory of S3 keys that storage.credentials_dir names. The other deployed tests do not use it.
+# directory of S3 keys that storage.credentials_dir names, and there is a copy worker, with that directory and a volume
+# that no other service of ChitonScan mounts. It always runs, there being no autoscaling in compose. The other deployed
+# tests do not use this file.
 services:
   ingress:
     volumes:
@@ -7,3 +9,24 @@ services:
   worker:
     volumes:
       - ${DEPLOYED_CREDENTIALS:?the test sets the directory}:/etc/chitond-storage:ro
+  # Gives the volume to the service's user, as a pod's volume would be.
+  kept-init:
+    image: postgres:19
+    user: root
+    entrypoint: ["chown", "65532:65532", "/kept"]
+    volumes: ["kept:/kept"]
+  copy:
+    image: chitonscan-deployed/chitond
+    # A copy worker's deployment keys are a worker's, and it connects to the database as one.
+    environment: {CHITOND_ROLE: copy, CHITOND_CONFIG: /etc/chitond/worker.yaml}
+    volumes:
+      - ${DEPLOYED_DIR:-./run}:/etc/chitond:ro
+      - ${DEPLOYED_CREDENTIALS:?the test sets the directory}:/etc/chitond-storage:ro
+      - kept:/srv/kept
+    ports: ["127.0.0.1:9095:9090"]
+    depends_on:
+      kept-init: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      seaweedfs: {condition: service_healthy}
+volumes:
+  kept:

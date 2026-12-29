@@ -51,6 +51,7 @@ type Queue interface {
 	Release(ctx context.Context, scanID string) error
 	TaskQueued(ctx context.Context, kind, scanID string) (bool, error)
 	Requeue(ctx context.Context, t queue.Task) error
+	DropWaitingCopy(ctx context.Context, scanID string) (bool, error)
 	Admitted(ctx context.Context) ([]queue.Admission, error)
 	Unadmit(ctx context.Context, scanID, owner string) error
 }
