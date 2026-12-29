@@ -10,7 +10,7 @@ import (
 // ApplyFile is the file chitond config apply reads: settings and storage locations, YAML or JSON.
 type ApplyFile struct {
 	Settings  map[string]any            `json:"settings"`
-	Locations map[string]map[string]any `json:"storage_locations"` // credentials under the key "credentials"
+	Locations map[string]map[string]any `json:"storage_locations"` // each as the config column
 }
 
 // ParseApplyFile decodes the file strictly: an unknown top-level key is an error.

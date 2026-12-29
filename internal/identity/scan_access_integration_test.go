@@ -71,8 +71,8 @@ func TestOfferingOf(t *testing.T) {
 	name := uniq("gone")
 	u := e.user(t, name, "disabled_at = now()")
 	live, retired := e.group(t, uniq("g")), e.group(t, uniq("g"), "deleted_at = now()")
-	e.member(t, u, live, "view")
-	e.member(t, u, retired, "view")
+	e.member(t, u, live, "submit")
+	e.member(t, u, retired, "submit")
 
 	username, groups, err := e.web.OfferingOf(ctx, u)
 	must(t, err)

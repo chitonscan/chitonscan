@@ -1,10 +1,10 @@
 //go:build deployed
 
-// Storage locations as deployed. An interactive upload is delivered to a location by its result; a delivery that
-// fails is held and its user moves it; encrypted archives wait for a password, and a wrong one ends the scan Rejected
-// and sends it to the unsure location; a reference in a versioned bucket is scanned in place and tagged, and one on a
-// volume is moved with its record; and a scan that waits for a password ends Failed when its user loses the group. It
-// runs the sign-in project (startIdentityStack) with the buckets, the locations and the volume of its own, in a
+// Storage locations as deployed (M5's exit test, docs/lld/main.md). An upload is moved or tagged in place by its
+// result; an API upload may name a location; encrypted archives wait for a password, and a wrong one ends the scan
+// Rejected, which goes to the unsure destination; a cancelled upload is held until its user places it; a group's
+// administrator may not change where a location is; and a scan that waits for a password ends Failed when its user
+// loses the group. It runs the sign-in project (startIdentityStack) with a bucket, locations and keys of its own, in a
 // compose project of its own, so none of the deployed tests may run together.
 //
 //	go test -tags deployed -timeout 30m -run '^TestDeployedStorage$' ./cmd/chitond
@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -31,49 +32,27 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 const (
 	archivePassword = "password" // the password of the archives
-	// storageSettings is the corpus's limits, a password wait of 30 minutes, well above removalDeadline, so that a user's removal is the
-	// only way the scan of check 5 ends, and the storage locations. All are offered to both directory users by username
-	// (the label the service gives an OIDC user: the provider's name and its host), since the group's id is not known
-	// before the project starts.
+	// storageSettings is the corpus's limits and a password wait of 30 minutes, well above removalDeadline, so that a
+	// user's removal is the only way the scan of check 6 ends.
 	storageSettings = corpusSettings + `  scan.password_wait: 30m
-storage_locations:
-  drop: &drop
-    type: s3
-    url: http://seaweedfs:8333/places/drop
-    deliver: true
-    users: ["tester@dex:5556", "other@dex:5556"]
-    unsure: review
-    infected: quarantine
-    credentials: &creds {accessKey: chitonscan, secretKey: chitonscan-test-secret}
-  review:
-    type: s3
-    url: http://seaweedfs:8333/places/review
-    deliver: true
-    credentials: *creds
-  quarantine:
-    type: s3
-    url: http://seaweedfs:8333/places/quarantine
-    deliver: true
-    credentials: *creds
-  refs:
-    type: s3
-    url: http://seaweedfs:8333/refs
-    reference: true
-    record: tag
-    users: ["tester@dex:5556"]
-    credentials: *creds
-  vol:
-    type: volume
-    path: /srv/vol
-    reference: true
-    record: move
-    users: ["tester@dex:5556"]
-    outcome_paths: {clean: clean, pua: pua, infected: infected, unsure: unsure}
+`
+	// storageLocations is applied once the project is up, since the group's id is not known before.
+	storageLocations = `storage_locations:
+  drop:
+    group: %[1]s
+    flow: move
+    clean: &clean {url: "http://seaweedfs:8333/places/drop", credentials: keys}
+    pua: *clean
+    unsure: {url: "http://seaweedfs:8333/places/review", credentials: keys}
+    infected: {url: "http://seaweedfs:8333/places/quarantine", credentials: keys}
+  tagged:
+    group: %[1]s
+    flow: tag
+    store: {url: "http://seaweedfs:8333/places/tagged", credentials: keys}
 `
 )
 
@@ -85,36 +64,17 @@ func s3Client() *s3.Client {
 		})})
 }
 
-// bucket makes a bucket, with versioning when asked: versioning is a bucket's, so a location read in place has one of
-// its own.
-func bucket(t *testing.T, name string, versioned bool) {
+// bucket makes a bucket.
+func bucket(t *testing.T, name string) {
 	t.Helper()
 	c := s3Client()
 	var err error
 	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
 		if _, err = c.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: aws.String(name)}); err == nil {
-			break
+			return
 		}
 	}
-	if err != nil {
-		t.Fatalf("creating the bucket %s: %v", name, err)
-	}
-	if versioned {
-		if _, err := c.PutBucketVersioning(t.Context(), &s3.PutBucketVersioningInput{Bucket: aws.String(name),
-			VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled}}); err != nil {
-			t.Fatalf("versioning the bucket %s: %v", name, err)
-		}
-	}
-}
-
-// put stores an object and returns its version, which is empty in a bucket that is not versioned.
-func put(t *testing.T, bucket, key string, body []byte) string {
-	t.Helper()
-	out, err := s3Client().PutObject(t.Context(), &s3.PutObjectInput{Bucket: &bucket, Key: &key, Body: bytes.NewReader(body)})
-	if err != nil {
-		t.Fatalf("putting %s/%s: %v", bucket, key, err)
-	}
-	return aws.ToString(out.VersionId)
+	t.Fatalf("creating the bucket %s: %v", name, err)
 }
 
 // object returns what an object holds, and whether it exists.
@@ -143,14 +103,10 @@ func keys(t *testing.T, bucket, prefix string) []string {
 	return names
 }
 
-// tags returns the tags of an object version.
-func tags(t *testing.T, bucket, key, version string) map[string]string {
+// tags returns the tags of an object.
+func tags(t *testing.T, bucket, key string) map[string]string {
 	t.Helper()
-	in := &s3.GetObjectTaggingInput{Bucket: &bucket, Key: &key}
-	if version != "" {
-		in.VersionId = &version
-	}
-	out, err := s3Client().GetObjectTagging(t.Context(), in)
+	out, err := s3Client().GetObjectTagging(t.Context(), &s3.GetObjectTaggingInput{Bucket: &bucket, Key: &key})
 	if err != nil {
 		t.Fatalf("tags of %s/%s: %v", bucket, key, err)
 	}
@@ -183,13 +139,15 @@ type shown struct {
 		Reason    string `json:"reason"`
 		Placement string `json:"placement"`
 	} `json:"scan"`
-	PlacedTo        string `json:"placedTo"`
-	PlacementReason string `json:"placementReason"`
-	CanAct          bool   `json:"canAct"`
-	Destinations    []struct {
-		Storage string `json:"storage"`
-		To      string `json:"to"`
-	} `json:"destinations"`
+	PlacedTo        string        `json:"placedTo"`
+	PlacementReason string        `json:"placementReason"`
+	CanAct          bool          `json:"canAct"`
+	Destinations    []destination `json:"destinations"`
+}
+
+type destination struct {
+	Storage string `json:"storage"`
+	To      string `json:"to"`
 }
 
 // show reads a scan as the user sees it.
@@ -215,33 +173,25 @@ func (m *gatewayClient) scanUntil(output func() string, id, what string, d time.
 	return last
 }
 
-// upload sends a file as the dashboard does, delivered to a location, and returns the scan's id.
+// upload sends a file as the dashboard does, to a location, and returns the scan's id.
 func (m *gatewayClient) upload(location, name string, content []byte) string {
 	m.t.Helper()
-	status, body := m.do(m.user, http.MethodPost, "/v1/scans?async=true&group="+directoryGroup+"&storage="+location+"&name="+name,
-		content, map[string]string{"Content-Type": "application/octet-stream"})
+	return m.submitted(m.user, "async=true&group="+directoryGroup+"&storage="+location+"&name="+name, content, nil)
+}
+
+// submitted posts an upload that is accepted, and returns the scan's id.
+func (m *gatewayClient) submitted(c *http.Client, query string, content []byte, header map[string]string) string {
+	m.t.Helper()
+	all := map[string]string{"Content-Type": "application/octet-stream"}
+	maps.Copy(all, header)
+	status, body := m.do(c, http.MethodPost, "/v1/scans?"+query, content, all)
 	var out struct {
 		ScanID string `json:"scanId"`
 	}
 	if status != http.StatusAccepted || json.Unmarshal(body, &out) != nil || out.ScanID == "" {
-		m.t.Fatalf("uploading %s: %d %s", name, status, body)
+		m.t.Fatalf("uploading %s: %d %s", query, status, body)
 	}
 	return out.ScanID
-}
-
-// reference submits a reference to an artefact in a location, with the token.
-func (m *gatewayClient) reference(token, location, path string) string {
-	m.t.Helper()
-	body, _ := json.Marshal(map[string]string{"group": directoryGroup, "storage": location, "path": path})
-	status, out := m.do(m.plain, http.MethodPost, "/v1/scans", body,
-		map[string]string{"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-	var r struct {
-		ScanID string `json:"scanId"`
-	}
-	if status != http.StatusAccepted || json.Unmarshal(out, &r) != nil || r.ScanID == "" {
-		m.t.Fatalf("the reference to %s/%s: %d %s", location, path, status, out)
-	}
-	return r.ScanID
 }
 
 // password gives a scan its password, as its submitter's session.
@@ -304,30 +254,46 @@ func (m *gatewayClient) stream(cancel context.Context) *events {
 	return e
 }
 
-func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
-
 func TestDeployedStorage(t *testing.T) {
-	vol := t.TempDir()
-	for _, d := range []string{"", "inbox", "clean", "pua", "infected", "unsure"} {
-		if err := os.MkdirAll(filepath.Join(vol, d), 0o777); err != nil { //nolint:gosec // the containers run as another user
-			t.Fatal(err)
-		}
-		if err := os.Chmod(filepath.Join(vol, d), 0o777); err != nil { //nolint:gosec // as above
+	credentials := t.TempDir()
+	write(t, filepath.Join(credentials, "keys"), `{"accessKey":"chitonscan","secretKey":"chitonscan-test-secret"}`)
+	for path, mode := range map[string]os.FileMode{credentials: 0o755, filepath.Join(credentials, "keys"): 0o644} {
+		if err := os.Chmod(path, mode); err != nil { //nolint:gosec // the containers run as another user
 			t.Fatal(err)
 		}
 	}
+	const dir = "storage: {credentials_dir: /etc/chitond-storage}\n"
 	st := startIdentityStack(t, idOptions{project: "chitonscan-deployed-storage", settings: storageSettings,
 		// config apply checks storage locations against s3.url, so the migrate role's file names the working bucket too.
 		files: map[string]string{"migrate.yaml": "database: {url_file: /etc/chitond/migrate.url}\n" +
 			"encryption: {key_file: /etc/chitond/key}\n" +
 			"s3: {url: \"http://seaweedfs:8333/work\", credentials_file: /etc/chitond/s3}\n"},
-		compose: []string{"../../deploy/compose/compose.storage.yaml"}, env: []string{"DEPLOYED_VOL=" + vol},
+		append:  map[string]string{"ingress.yaml": dir, "worker.yaml": dir},
+		compose: []string{"../../deploy/compose/compose.storage.yaml"},
+		env:     []string{"DEPLOYED_CREDENTIALS=" + credentials},
 		beforeApp: func(t *testing.T) {
-			bucket(t, "places", false)
-			bucket(t, "refs", true)
+			bucket(t, "places")
 		}})
 	s, output := st.s, st.output
 	const deadline = 3 * time.Minute
+
+	// The locations, all the group's.
+	var group string
+	if err := st.web.QueryRow(t.Context(), "SELECT id FROM groups WHERE name = $1", directoryGroup).Scan(&group); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(st.dir, "locations.yaml"), fmt.Sprintf(storageLocations, group))
+	if err := os.Chmod(filepath.Join(st.dir, "locations.yaml"), 0o644); err != nil { //nolint:gosec // as above
+		t.Fatal(err)
+	}
+	applied := time.Now()
+	s.run(t, "run", "--rm", "-T", "config-apply", "config", "apply", "/etc/chitond/locations.yaml")
+	for name, base := range map[string]string{"ingress": ingressHealth, "worker": workerHealth, "web-a": webHealthA,
+		"web-b": webHealthB} {
+		within(t, time.Minute, name+" reloaded the locations", output(name), func() bool {
+			return readStatus(t, st.health, base).Config.LoadedAt.After(applied)
+		})
+	}
 
 	tester, other := st.newGatewayClient(t), st.newGatewayClient(t)
 	within(t, 2*time.Minute, "Dex answers", output("deployed-dex"), func() bool {
@@ -356,7 +322,8 @@ func TestDeployedStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, text := range map[string]string{"a.txt": "the first archive's secret\n", "b.txt": "the second archive's secret\n",
-		"c.txt": "the third archive's secret\n", "d.txt": "the revoked archive's secret\n"} {
+		"c.txt": "the third archive's secret\n", "d.txt": "the revoked archive's secret\n",
+		"e.txt": "the cancelled archive's secret\n"} {
 		if err := os.WriteFile(filepath.Join(arch, name), []byte(text), 0o644); err != nil { //nolint:gosec // test data
 			t.Fatal(err)
 		}
@@ -365,6 +332,7 @@ func TestDeployedStorage(t *testing.T) {
 	sevenZip(t, s, arch, "a", "-t7z", "-mhe=on", "-p"+archivePassword, "second.7z", "b.txt")
 	sevenZip(t, s, arch, "a", "-tzip", "-mem=AES256", "-p"+archivePassword, "third.zip", "c.txt")
 	sevenZip(t, s, arch, "a", "-tzip", "-mem=AES256", "-p"+archivePassword, "revoked.zip", "d.txt")
+	sevenZip(t, s, arch, "a", "-tzip", "-mem=AES256", "-p"+archivePassword, "cancel.zip", "e.txt")
 	read := func(name string) []byte {
 		b, err := os.ReadFile(filepath.Join(arch, name)) //nolint:gosec // the test's own path
 		if err != nil {
@@ -373,8 +341,8 @@ func TestDeployedStorage(t *testing.T) {
 		return b
 	}
 
-	// 5, begun first. `other` uploads an encrypted archive and, once it waits for its password, is removed from the
-	// directory group. The provider shows it, and the recheck acts on it, within removalDeadline, while checks 1 to 4 run.
+	// 6, begun first. `other` uploads an encrypted archive and, once it waits for its password, is removed from the
+	// directory group. The provider shows it, and the recheck acts on it, within removalDeadline, while checks 1 to 5 run.
 	revokedID := other.upload("drop", "revoked.zip", read("revoked.zip"))
 	other.scanUntil(output("worker"), revokedID, "other's scan waits for its password", deadline,
 		func(d shown) bool { return d.Scan.State == "awaiting_password" })
@@ -382,75 +350,78 @@ func TestDeployedStorage(t *testing.T) {
 	tester.ldapmodify("dn: cn=" + directoryGroup + ",ou=groups,dc=example,dc=org\nchangetype: modify\ndelete: member\n" +
 		"member: uid=other,ou=people,dc=example,dc=org\n")
 
-	// 1. Delivery follows the result.
-	clean := []byte("a clean file for the clean location\n")
-	cleanID := tester.upload("drop", "clean-1.txt", clean)
-	d := tester.scanUntil(output("worker"), cleanID, "the clean upload is delivered", deadline,
-		func(d shown) bool { return d.Scan.Placement == "done" })
-	if got, ok := object(t, "places", "drop/clean-1.txt"); !ok || !bytes.Equal(got, clean) || d.Scan.Outcome != "clean" ||
-		d.PlacedTo != "drop" {
-		t.Errorf("the clean upload: outcome %q placed to %q, object %q (%v)", d.Scan.Outcome, d.PlacedTo, got, ok)
+	done := func(id, what string) shown {
+		t.Helper()
+		return tester.scanUntil(output("worker"), id, what, deadline, func(d shown) bool { return d.Scan.Placement == "done" })
 	}
-	eicarID := tester.upload("drop", "eicar-1.txt", []byte(eicarText))
-	d = tester.scanUntil(output("worker"), eicarID, "the infected upload is delivered", deadline,
-		func(d shown) bool { return d.Scan.Placement == "done" })
-	if got, ok := object(t, "places", "quarantine/eicar-1.txt"); !ok || string(got) != eicarText || d.Scan.Outcome != "infected" ||
-		d.PlacedTo != "quarantine" {
-		t.Errorf("the infected upload: outcome %q placed to %q, object %q (%v)", d.Scan.Outcome, d.PlacedTo, got, ok)
-	}
-	if _, ok := object(t, "places", "drop/eicar-1.txt"); ok {
-		t.Error("the infected upload is in the clean location too")
-	}
-	for _, id := range []string{cleanID, eicarID} {
+	empty := func(id string) {
+		t.Helper()
 		if left := keys(t, "work", "artefacts/"+id+"/"); len(left) != 0 {
-			t.Errorf("the working bucket holds %v for a delivered scan", left)
+			t.Errorf("the working bucket holds %v for scan %s", left, id)
+		}
+	}
+	at := func(key string, want []byte) {
+		t.Helper()
+		if got, ok := object(t, "places", key); !ok || !bytes.Equal(got, want) {
+			t.Errorf("places/%s: %q (%v)", key, got, ok)
+		}
+	}
+	absent := func(key string) {
+		t.Helper()
+		if _, ok := object(t, "places", key); ok {
+			t.Errorf("places/%s is there", key)
 		}
 	}
 
-	// 2. A failed delivery is held, and its user moves it.
-	put(t, "places", "drop/held.txt", []byte("something else is already here\n"))
-	heldContent := []byte("a clean file that cannot be delivered under its name\n")
-	heldID := tester.upload("drop", "held.txt", heldContent)
-	d = tester.scanUntil(output("worker"), heldID, "the upload is held", deadline,
-		func(d shown) bool { return d.Scan.Placement == "held" })
-	if d.Scan.Outcome != "clean" || d.PlacementReason != "target_exists" || !d.CanAct {
-		t.Errorf("the held upload: outcome %q, reason %q, canAct %v", d.Scan.Outcome, d.PlacementReason, d.CanAct)
+	// 1. Move follows the result, and a name that is taken gets the scan id.
+	clean, second := []byte("a clean file for the clean destination\n"), []byte("another one of the same name\n")
+	cleanID := tester.upload("drop", "clean-1.txt", clean)
+	d := done(cleanID, "the clean upload is moved")
+	if d.Scan.Outcome != "clean" || d.PlacedTo != "drop" {
+		t.Errorf("the clean upload: outcome %q placed to %q", d.Scan.Outcome, d.PlacedTo)
 	}
-	if !slices.ContainsFunc(d.Destinations, func(x struct {
-		Storage string `json:"storage"`
-		To      string `json:"to"`
-	}) bool {
-		return x.Storage == "drop" && x.To == "drop"
-	}) {
-		t.Errorf("destinations %+v, want drop to land in drop", d.Destinations)
+	at("drop/clean-1.txt", clean)
+	againID := tester.upload("drop", "clean-1.txt", second)
+	done(againID, "the second of the name is moved")
+	at("drop/clean-1.txt", clean)
+	at("drop/clean-1-"+againID+".txt", second)
+	eicarID := tester.upload("drop", "eicar-1.txt", []byte(eicarText))
+	if d = done(eicarID, "the infected upload is moved"); d.Scan.Outcome != "infected" {
+		t.Errorf("the infected upload: outcome %q", d.Scan.Outcome)
 	}
-	if len(keys(t, "work", "artefacts/"+heldID+"/original")) != 1 {
-		t.Error("a held upload keeps its original in the working bucket")
-	}
-	place, _ := json.Marshal(map[string]string{"storage": "drop", "name": "moved.txt"})
-	status, out := tester.do(tester.user, http.MethodPost, "/ui/api/scans/"+heldID+"/place", place,
-		map[string]string{"Content-Type": "application/json"})
-	if status != http.StatusAccepted {
-		t.Fatalf("the move: %d %s", status, out)
-	}
-	d = tester.scanUntil(output("worker"), heldID, "the move is made", deadline,
-		func(d shown) bool { return d.Scan.Placement == "done" })
-	if got, ok := object(t, "places", "drop/moved.txt"); !ok || digest(got) != digest(heldContent) || d.PlacedTo != "drop" {
-		t.Errorf("the moved upload: placed to %q, object %q (%v)", d.PlacedTo, got, ok)
-	}
-	if got, _ := object(t, "places", "drop/held.txt"); string(got) != "something else is already here\n" {
-		t.Errorf("the object that was already there was changed: %q", got)
-	}
-	if left := keys(t, "work", "artefacts/"+heldID+"/"); len(left) != 0 {
-		t.Errorf("the working bucket holds %v after the move", left)
-	}
-	status, out = tester.do(tester.user, http.MethodPost, "/ui/api/scans/"+heldID+"/place", place,
-		map[string]string{"Content-Type": "application/json"})
-	if status != http.StatusConflict || !strings.Contains(string(out), "not_held") {
-		t.Errorf("a second move: %d %s", status, out)
+	at("quarantine/eicar-1.txt", []byte(eicarText))
+	absent("drop/eicar-1.txt")
+	for _, id := range []string{cleanID, againID, eicarID} {
+		empty(id)
 	}
 
-	// 3. Encrypted archives wait for their password, and a wrong one ends the scan Rejected, to the unsure location.
+	// 2. Tag in place: a clean file stays with its four tags, and EICAR is deleted.
+	tagged := []byte("a clean file kept where it was written\n")
+	taggedID := tester.upload("tagged", "kept.txt", tagged)
+	done(taggedID, "the upload is tagged")
+	at("tagged/kept.txt", tagged)
+	if got := tags(t, "places", "tagged/kept.txt"); len(got) != 4 || got["chitonscan:outcome"] != "clean" ||
+		got["chitonscan:scan"] != taggedID || got["chitonscan:sha256"] != digest(tagged) || got["chitonscan:signatures"] != "" {
+		t.Errorf("tags %v", got)
+	}
+	eicarID = tester.upload("tagged", "eicar-2.txt", []byte(eicarText))
+	if d = done(eicarID, "the infected upload is deleted"); d.Scan.Outcome != "infected" || d.PlacedTo != "" {
+		t.Errorf("the infected upload: outcome %q placed to %q", d.Scan.Outcome, d.PlacedTo)
+	}
+	absent("tagged/eicar-2.txt")
+
+	// 3. An API upload: one that names a location is placed, and one that names none is only scanned.
+	bearer := map[string]string{"Authorization": "Bearer " + created.Token}
+	api := []byte("a clean file sent with a token\n")
+	apiID := tester.submitted(tester.plain, "async=true&group="+directoryGroup+"&storage=drop&name=api.txt", api, bearer)
+	done(apiID, "the API upload is moved")
+	at("drop/api.txt", api)
+	plainID := tester.submitted(tester.plain, "async=true&group="+directoryGroup+"&name=plain.txt",
+		[]byte("a clean file that names no location\n"), bearer)
+	tester.scanUntil(output("worker"), plainID, "the upload with no location is scanned", deadline,
+		func(d shown) bool { return d.Scan.State == "completed" && d.Scan.Placement == "none" })
+
+	// 4. Encrypted archives wait for their password, and a wrong one ends the scan Rejected, to the unsure destination.
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	seen := tester.stream(ctx)
@@ -467,77 +438,63 @@ func TestDeployedStorage(t *testing.T) {
 		if status, code := tester.password(ids[name], archivePassword); status != http.StatusAccepted {
 			t.Fatalf("the password for %s: %d %s", name, status, code)
 		}
-		d = tester.scanUntil(output("worker"), ids[name], name+" is scanned", deadline,
-			func(d shown) bool { return d.Scan.Placement == "done" })
-		if got, ok := object(t, "places", "drop/"+name); !ok || !bytes.Equal(got, read(name)) || d.Scan.Outcome != "clean" {
-			t.Errorf("%s: outcome %q, object found %v", name, d.Scan.Outcome, ok)
+		if d = done(ids[name], name+" is scanned"); d.Scan.Outcome != "clean" {
+			t.Errorf("%s: outcome %q", name, d.Scan.Outcome)
 		}
+		at("drop/"+name, read(name))
 	}
 	if status, code := tester.password(ids["third.zip"], "not-the-password"); status != http.StatusAccepted {
 		t.Fatalf("the wrong password: %d %s", status, code)
 	}
-	d = tester.scanUntil(output("worker"), ids["third.zip"], "the wrong password ends the scan", deadline,
-		func(d shown) bool { return d.Scan.Placement == "done" })
-	if d.Scan.Outcome != "rejected" || d.Scan.Reason != "encrypted_wrong_password" || d.PlacedTo != "review" {
-		t.Errorf("the wrong password: outcome %q reason %q placed to %q", d.Scan.Outcome, d.Scan.Reason, d.PlacedTo)
+	d = done(ids["third.zip"], "the wrong password ends the scan")
+	if d.Scan.Outcome != "rejected" || d.Scan.Reason != "encrypted_wrong_password" {
+		t.Errorf("the wrong password: outcome %q reason %q", d.Scan.Outcome, d.Scan.Reason)
 	}
-	if got, ok := object(t, "places", "review/third.zip"); !ok || !bytes.Equal(got, read("third.zip")) {
-		t.Errorf("the rejected archive is not in the unsure location (found %v)", ok)
+	at("review/third.zip", read("third.zip"))
+	absent("drop/third.zip")
+
+	// 5. A cancelled upload is held, and its user places it.
+	heldID := tester.upload("drop", "cancel.zip", read("cancel.zip"))
+	tester.scanUntil(output("worker"), heldID, "the upload waits for its password", deadline,
+		func(d shown) bool { return d.Scan.State == "awaiting_password" })
+	if status, out := tester.do(tester.user, http.MethodPost, "/v1/scans/"+heldID+"/cancel", nil, nil); status != http.StatusAccepted {
+		t.Fatalf("the cancel: %d %s", status, out)
 	}
-	if _, ok := object(t, "places", "drop/third.zip"); ok {
-		t.Error("the rejected archive is in the clean location")
+	d = tester.scanUntil(output("worker"), heldID, "the upload is held", deadline,
+		func(d shown) bool { return d.Scan.Placement == "held" })
+	keeps := slices.ContainsFunc(d.Destinations, func(x destination) bool { return x.Storage == "drop" && x.To == "keep" })
+	if !d.CanAct || !keeps || len(d.Destinations) != 1 {
+		t.Errorf("the held upload: canAct %v, destinations %+v", d.CanAct, d.Destinations)
+	}
+	if len(keys(t, "work", "artefacts/"+heldID+"/original")) != 1 {
+		t.Error("a held upload keeps its original in the working bucket")
+	}
+	place, _ := json.Marshal(map[string]string{"storage": "drop"})
+	asJSON := map[string]string{"Content-Type": "application/json"}
+	if status, out := tester.do(tester.user, http.MethodPost, "/ui/api/scans/"+heldID+"/place", place, asJSON); status != http.StatusAccepted {
+		t.Fatalf("the placing: %d %s", status, out)
+	}
+	done(heldID, "the held upload is placed")
+	at("review/cancel.zip", read("cancel.zip"))
+	empty(heldID)
+	status, out := tester.do(tester.user, http.MethodPost, "/ui/api/scans/"+heldID+"/place", place, asJSON)
+	if status != http.StatusConflict || !strings.Contains(string(out), "not_held") {
+		t.Errorf("a second placing: %d %s", status, out)
 	}
 
-	// 4. References: in a versioned bucket, scanned in place and tagged; on a volume, moved with the record.
-	cleanVersion := put(t, "refs", "ref-clean.txt", []byte("a clean object in the versioned bucket\n"))
-	eicarVersion := put(t, "refs", "ref-eicar.txt", []byte(eicarText))
-	if cleanVersion == "" || eicarVersion == "" {
-		t.Fatal("the bucket refs is not versioned")
+	// A group's administrator may not change where a location is.
+	if _, err := st.web.Exec(t.Context(), `UPDATE memberships SET permission = 'admin' WHERE group_id = $1
+		AND user_id = (SELECT id FROM users WHERE username = 'tester@dex:5556')`, group); err != nil {
+		t.Fatal(err)
 	}
-	for _, c := range []struct{ key, version, outcome string }{
-		{"ref-clean.txt", cleanVersion, "clean"}, {"ref-eicar.txt", eicarVersion, "infected"}} {
-		id := tester.reference(created.Token, "refs", c.key)
-		d = tester.scanUntil(output("worker"), id, c.key+" is scanned", deadline, func(d shown) bool { return d.Scan.Placement == "done" })
-		got := tags(t, "refs", c.key, c.version)
-		if d.Scan.Outcome != c.outcome || got["chitonscan:outcome"] != c.outcome || got["chitonscan:scan"] != id {
-			t.Errorf("%s: outcome %q, tags %v, want %s", c.key, d.Scan.Outcome, got, c.outcome)
-		}
-		if left := keys(t, "work", "artefacts/"+id+"/"); len(left) != 0 {
-			t.Errorf("%s: the working bucket holds %v for a scan in place", c.key, left)
-		}
-	}
-	for name, content := range map[string]string{"clean.txt": "a clean file on the volume\n", "eicar.txt": eicarText} {
-		// The worker links the file, and the kernel allows a link to a file another user owns only to someone who may
-		// write it, so it is made writable by anyone (a mode in WriteFile is cut by the umask).
-		file := filepath.Join(vol, "inbox", name)
-		if err := os.WriteFile(file, []byte(content), 0o666); err != nil { //nolint:gosec // the worker moves it
-			t.Fatal(err)
-		}
-		if err := os.Chmod(file, 0o666); err != nil { //nolint:gosec // as above
-			t.Fatal(err)
-		}
-	}
-	for _, c := range []struct{ name, dir, outcome string }{{"clean.txt", "clean", "clean"}, {"eicar.txt", "infected", "infected"}} {
-		id := tester.reference(created.Token, "vol", "inbox/"+c.name)
-		d = tester.scanUntil(output("worker"), id, c.name+" is scanned", deadline, func(d shown) bool { return d.Scan.Placement == "done" })
-		moved, err := os.ReadFile(filepath.Join(vol, c.dir, c.name)) //nolint:gosec // the test's own path
-		if err != nil || d.Scan.Outcome != c.outcome {
-			t.Errorf("%s: outcome %q, moved file: %v", c.name, d.Scan.Outcome, err)
-		}
-		if _, err := os.Stat(filepath.Join(vol, "inbox", c.name)); err == nil {
-			t.Errorf("%s is still where it was", c.name)
-		}
-		var record struct{ Outcome, Scan string }
-		raw, err := os.ReadFile(filepath.Join(vol, c.dir, c.name+".chitonscan.json")) //nolint:gosec // the test's own path
-		if err != nil || json.Unmarshal(raw, &record) != nil || record.Outcome != c.outcome || record.Scan != id {
-			t.Errorf("%s: record %s (%v)", c.name, raw, err)
-		}
-		if c.name == "eicar.txt" && string(moved) != eicarText {
-			t.Errorf("the moved file's content changed: %q", moved)
-		}
+	moved, _ := json.Marshal(map[string]any{"config": map[string]any{"group": group, "flow": "tag",
+		"store": map[string]any{"url": "http://seaweedfs:8333/places/elsewhere", "credentials": "keys"}}})
+	status, out = tester.do(tester.user, http.MethodPut, "/ui/api/storage/tagged", moved, asJSON)
+	if status != http.StatusForbidden || !strings.Contains(string(out), "permission_insufficient") {
+		t.Errorf("a group administrator changing a URL: %d %s", status, out)
 	}
 
-	// 5. The scan of the user who was removed ends Failed, permission_revoked, and its password is refused.
+	// 6. The scan of the user who was removed ends Failed, permission_revoked, and its password is refused.
 	var last shown
 	until(t, max(removalDeadline-time.Since(removed), time.Minute), "other's scan ends",
 		func() string { return fmt.Sprintf("the scan was %+v\n%s", last, s.logs("web-a", "web-b", "worker")) }, func() bool {
@@ -547,12 +504,11 @@ func TestDeployedStorage(t *testing.T) {
 	if status, code := other.password(revokedID, archivePassword); status != http.StatusConflict || code != "not_awaiting_password" {
 		t.Errorf("a password for the revoked scan: %d %q, want 409 not_awaiting_password", status, code)
 	}
-	if got := tester.groups(); len(got) != 1 || got[0] != directoryGroup+":submit" {
-		t.Errorf("tester's groups after other's removal: %v", got)
-	}
 
 	for _, role := range []string{"web-a", "web-b", "worker", "ingress"} {
 		code := s.stop(t, role)
 		checkStopped(t, role, code, s.logs(role))
 	}
 }
+
+func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }

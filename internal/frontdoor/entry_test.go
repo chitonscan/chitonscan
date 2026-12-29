@@ -71,8 +71,6 @@ func TestSubmitRefusals(t *testing.T) {
 		"a password too long": {
 			Submission{Body: body(), Length: 1, Passwords: []string{strings.Repeat("p", maxPassword+1)}}, problem.Schema},
 		"a body above the limit": {Submission{Body: body(), Length: testMax + 1}, problem.TooLarge},
-		"a reference to a location that delivers only": {
-			Submission{Reference: true, Storage: "drop", Target: "a"}, problem.StorageCapability},
 	} {
 		if _, err := e.s.Submit(ctx, alice, c.sub); codeOf(t, err) != c.code {
 			t.Errorf("%s: %v", name, err)
@@ -92,10 +90,6 @@ func TestSubmitRefusals(t *testing.T) {
 		code string
 	}{
 		"a session's upload that names no storage": {"session", Submission{Body: body(), Length: 1}, problem.StorageRequired},
-		"a token's upload that names a storage location": {"alice",
-			Submission{Body: body(), Length: 1, Storage: "builds", Target: "a"}, problem.StorageNotAllowed},
-		"a session's reference": {"session",
-			Submission{Reference: true, Storage: "builds", Target: "a.zip"}, problem.PermissionInsufficient},
 	} {
 		if _, err := e.s.Submit(ctx, e.principals[c.who], c.sub); codeOf(t, err) != c.code {
 			t.Errorf("%s: %v", name, err)
@@ -107,7 +101,7 @@ func TestSubmitRefusals(t *testing.T) {
 	for who, p := range map[string]identity.Principal{"a session": e.principals["session"], "a caller with no token": noToken} {
 		for what, sub := range map[string]Submission{
 			"a webhook":          {Via: viaWebhook, Webhook: hook},
-			"a callback address": {Reference: true, Storage: "builds", Target: "a.zip", Resume: "https://a.example/cb"},
+			"a callback address": {Body: body(), Length: 1, Storage: "builds", Resume: "https://a.example/cb"},
 		} {
 			if _, err := e.s.Submit(ctx, p, sub); codeOf(t, err) != problem.PermissionInsufficient {
 				t.Errorf("%s from %s: %v", what, who, err)
@@ -137,21 +131,16 @@ func TestSubmitARepeatedJobIsTheScanThatHasIt(t *testing.T) {
 // A scan the caller has sent whole is carried through, whether or not the caller stays.
 func TestAdmissionOutlivesTheCaller(t *testing.T) {
 	alice := newEnv(t).principals["alice"]
-	// A request that has gone before its artefact is fetched or its reference read.
+	// A request that has gone before its artefact is fetched.
 	e := newEnv(t)
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
 	hook := &Hook{JobID: "job-1", ExpiresAt: time.Now().Add(time.Hour), Record: `{"url":"https://a.example/x"}`}
-	for name, sub := range map[string]Submission{
-		"a webhook":   {Via: viaWebhook, Webhook: hook},
-		"a reference": {Reference: true, Storage: "builds", Target: "a.zip"},
-	} {
-		id, err := e.s.Submit(gone, alice, sub)
-		if err != nil || e.jobs[id].Phase != queue.PhaseActive || e.rows[id] == nil {
-			t.Errorf("%s: %q %v", name, id, err)
-		}
+	id, err := e.s.Submit(gone, alice, Submission{Via: viaWebhook, Webhook: hook})
+	if err != nil || e.jobs[id].Phase != queue.PhaseActive || e.rows[id] == nil {
+		t.Errorf("a webhook: %q %v", id, err)
 	}
-	if len(e.tasks) != 2 {
+	if len(e.tasks) != 1 {
 		t.Errorf("tasks: %+v", e.tasks)
 	}
 
@@ -159,7 +148,7 @@ func TestAdmissionOutlivesTheCaller(t *testing.T) {
 	e = newEnv(t)
 	caller, leave := context.WithCancel(context.Background())
 	e.onPut = func(*fake, string) { leave() }
-	id, err := e.s.Submit(caller, alice, Submission{Body: strings.NewReader("x"), Length: 1})
+	id, err = e.s.Submit(caller, alice, Submission{Body: strings.NewReader("x"), Length: 1})
 	if err != nil || e.jobs[id].Phase != queue.PhaseActive || len(e.tasks) != 1 || !isTask(e.tasks[0], queue.KindPrepare, id) {
 		t.Errorf("an upload: %q %v, job %+v, tasks %+v", id, err, e.jobs[id], e.tasks)
 	}

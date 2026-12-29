@@ -456,20 +456,22 @@ func TestRemoveUnmapped(t *testing.T) {
 	}
 }
 
-// Offering reads who a location is offered to: the username and every live group, whatever the level; a group token's
-// group. A removed membership and a retired group are gone from the next call.
+// Offering reads who a location is offered to: the username and the live groups the user can submit in; a group
+// token's group. A removed membership and a retired group are gone from the next call.
 func TestOffering(t *testing.T) {
 	e := newEnv(t)
 	name := uniq("of")
 	u := e.user(t, name)
 	a, b := e.group(t, uniq("oa")), e.group(t, uniq("ob"))
+	c := e.group(t, uniq("oc"))
 	retired := e.group(t, uniq("or"), "deleted_at = now()")
-	e.member(t, u, a, "view")
+	e.member(t, u, a, "view") // cannot submit there, so is offered nothing of it
 	e.member(t, u, b, "submit")
+	e.member(t, u, c, "admin")
 	e.member(t, u, retired, "submit")
 	for _, p := range []Principal{asSession(u), {Kind: KindPersonal, UserID: u}} {
 		got, groups, err := e.web.Offering(t.Context(), p)
-		want := []string{a, b}
+		want := []string{b, c}
 		slices.Sort(want)
 		if err != nil || got != name || !slices.Equal(groups, want) {
 			t.Errorf("%v: %q %v, %v", p.Kind, got, groups, err)
@@ -479,7 +481,7 @@ func TestOffering(t *testing.T) {
 		!slices.Equal(groups, []string{a}) {
 		t.Errorf("a group token: %q %v, %v", got, groups, err)
 	}
-	e.sql(t, fmt.Sprintf("DELETE FROM memberships WHERE user_id = '%s' AND group_id = '%s'", u, a))
+	e.sql(t, fmt.Sprintf("DELETE FROM memberships WHERE user_id = '%s' AND group_id = '%s'", u, c))
 	if _, groups, _ := e.web.Offering(t.Context(), asSession(u)); !slices.Equal(groups, []string{b}) {
 		t.Errorf("after removal: %v", groups)
 	}

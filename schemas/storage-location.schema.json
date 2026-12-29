@@ -2,40 +2,68 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://chitonscan.io/schemas/storage-location.schema.json",
   "title": "Storage location",
-  "description": "The config column of a storage_locations row. The location's name is the row's name; an s3 location's credentials are kept, encrypted, in the row's credentials column.",
+  "description": "The config column of a storage_locations row. The location's name is the row's name.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["type"],
+  "required": ["flow"],
   "properties": {
-    "type": { "enum": ["s3", "volume"] },
-    "url": {
-      "description": "s3: http(s)://host[:port]/bucket[/prefix], with optional region, addressing (path or virtual) and ca parameters, the form of s3.url.",
-      "type": "string",
-      "pattern": "^https?://"
-    },
-    "path": { "description": "volume: the absolute path where the volume is mounted in every worker.", "type": "string", "pattern": "^/" },
-    "groups": { "description": "Group ids it is offered to.", "type": "array", "items": { "type": "string" }, "uniqueItems": true },
-    "users": { "description": "Usernames it is offered to personally.", "type": "array", "items": { "type": "string" }, "uniqueItems": true },
-    "deliver": { "description": "Accepts uploads delivered to it.", "type": "boolean" },
-    "unsure": { "description": "For a deliver location: where an unsure or unscannable upload goes, another deliver location's name or delete. Default delete.", "type": "string", "minLength": 1 },
-    "infected": { "description": "For a deliver location: where an infected upload goes, another deliver location's name or delete. Default delete.", "type": "string", "minLength": 1 },
-    "reference": { "description": "Accepts references to artefacts in it.", "type": "boolean" },
-    "record": { "description": "For references: tag or move. Default tag for s3, move for volume.", "enum": ["tag", "move"] },
-    "outcome_paths": {
-      "description": "For move: the directories, inside the location, for each outcome.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["clean", "pua", "infected", "unsure"],
-      "properties": {
-        "clean": { "type": "string" },
-        "pua": { "type": "string" },
-        "infected": { "type": "string" },
-        "unsure": { "type": "string" }
+    "user": { "description": "The owner, a username. Exactly one of user and group.", "type": "string", "minLength": 1 },
+    "group": { "description": "The owner, a group id.", "type": "string", "minLength": 1 },
+    "flow": { "enum": ["tag", "move"] },
+    "store": { "description": "tag only: the S3 storage uploads are written to.", "$ref": "#/$defs/s3" },
+    "clean": { "description": "tag: keep. move: the destination.", "$ref": "#/$defs/setting" },
+    "pua": { "description": "What happens to a PUA upload. tag: keep by default.", "$ref": "#/$defs/setting" },
+    "infected": { "description": "What happens to an infected upload. delete by default.", "$ref": "#/$defs/setting" },
+    "unsure": { "description": "What happens to an unsure upload. tag: keep by default.", "$ref": "#/$defs/setting" }
+  },
+  "oneOf": [{ "required": ["user"] }, { "required": ["group"] }],
+  "allOf": [
+    {
+      "if": { "properties": { "flow": { "const": "tag" } } },
+      "then": {
+        "required": ["store"],
+        "properties": {
+          "clean": { "const": "keep" },
+          "pua": { "enum": ["keep", "delete"] },
+          "infected": { "enum": ["keep", "delete"] },
+          "unsure": { "enum": ["keep", "delete"] }
+        }
+      },
+      "else": {
+        "required": ["clean", "pua", "unsure"],
+        "not": { "required": ["store"] },
+        "properties": {
+          "clean": { "$ref": "#/$defs/storage" },
+          "pua": { "not": { "const": "keep" } },
+          "infected": { "not": { "const": "keep" } },
+          "unsure": { "not": { "const": "keep" } }
+        }
       }
     }
-  },
-  "oneOf": [
-    { "properties": { "type": { "const": "s3" } }, "required": ["url"], "not": { "required": ["path"] } },
-    { "properties": { "type": { "const": "volume" } }, "required": ["path"], "not": { "required": ["url"] } }
-  ]
+  ],
+  "$defs": {
+    "s3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "credentials"],
+      "properties": {
+        "url": {
+          "description": "http(s)://host[:port]/bucket[/prefix], with optional region, addressing (path or virtual) and ca parameters, the form of s3.url.",
+          "type": "string",
+          "pattern": "^https?://"
+        },
+        "credentials": { "description": "A file name in storage.credentials_dir.", "type": "string", "pattern": "^[^/\\\\]+$" }
+      }
+    },
+    "volume": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": { "description": "The absolute path of a directory on a mounted volume.", "type": "string", "pattern": "^/" }
+      }
+    },
+    "storage": { "oneOf": [{ "$ref": "#/$defs/s3" }, { "$ref": "#/$defs/volume" }] },
+    "setting": { "anyOf": [{ "enum": ["keep", "delete"] }, { "$ref": "#/$defs/storage" }] }
+  }
 }

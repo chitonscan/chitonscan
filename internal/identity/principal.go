@@ -193,6 +193,19 @@ func (s *Service) Level(ctx context.Context, p Principal, groupID string) (int, 
 	return rank, nil
 }
 
+// Administers is whether the principal has the admin level in the group.
+func (s *Service) Administers(ctx context.Context, p Principal, groupID string) (bool, error) {
+	admin, err := s.rankOf(ctx, "admin")
+	if err != nil {
+		return false, err
+	}
+	rank, err := s.Level(ctx, p, groupID)
+	if err != nil {
+		return false, err
+	}
+	return rank > 0 && rank >= admin, nil
+}
+
 // CanSubmit applies Scan ownership: it returns the owner and group a scan is admitted with, for the group named (empty
 // for none).
 func (s *Service) CanSubmit(ctx context.Context, p Principal, group string) (Owner, error) {

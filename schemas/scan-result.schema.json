@@ -165,7 +165,6 @@
         "none",
         "pending",
         "done",
-        "failed",
         "held",
         "discarded",
         "expired"

@@ -14,8 +14,10 @@ import (
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/netguard"
+	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
+	"github.com/chitonscan/chitonscan/internal/records"
 )
 
 const (
@@ -39,8 +41,6 @@ type webhookRequest struct {
 	ExpiresAt       *string `json:"expiresAt"`
 	Group           *string `json:"group"`
 	ArchivePassword *string `json:"archivePassword"`
-	Storage         *string `json:"storage"`
-	Path            *string `json:"path"`
 }
 
 // duplicateScan is a webhook whose jobId this owner used within 24 hours: the answer is the scan that has it.
@@ -72,9 +72,6 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request, p identity.Prin
 	sub := Submission{
 		Via: viaWebhook, Group: deref(req.Group), Passwords: passwordList(req.ArchivePassword), Resume: *req.CallbackURL,
 		Webhook: &Hook{JobID: deref(req.JobID), ExpiresAt: expires, Record: record, URL: artefact},
-	}
-	if req.Storage != nil {
-		sub.Reference, sub.Storage, sub.Target = true, *req.Storage, *req.Path
 	}
 	row, err := s.admit(r.Context(), p, sub)
 	return s.accepted202(w, r, row, err)
@@ -124,7 +121,7 @@ func (s *Server) readWebhook(w http.ResponseWriter, r *http.Request) (*webhookRe
 
 // webhookFields are the names the schema allows.
 var webhookFields = []string{"jobId", "artefactUrl", "artifactUrl", "callbackUrl", "token", "expiresAt", "group",
-	"archivePassword", "storage", "path"}
+	"archivePassword"}
 
 // checkWebhook checks a decoded request as the schema and the system design say, and returns the artefact's address
 // and when the job expires.
@@ -142,15 +139,11 @@ func (s *Server) checkWebhook(req *webhookRequest, settings config.Settings, now
 	if artefact == nil {
 		artefact = req.ArtifactURL
 	}
-	byReference := req.Storage != nil || req.Path != nil
-	switch {
-	case artefact != nil && byReference:
-		return bad("give an artefactUrl, or a storage and a path")
-	case artefact == nil && (req.Storage == nil || req.Path == nil):
-		return bad("an artefactUrl, or a storage and a path, is required")
+	if artefact == nil {
+		return bad("artefactUrl is required")
 	}
 	for _, u := range []*string{artefact, req.CallbackURL} {
-		if u != nil && (*u == "" || utf8.RuneCountInString(*u) > maxURL) {
+		if *u == "" || utf8.RuneCountInString(*u) > maxURL {
 			return bad("an address is 1 to 2,048 characters")
 		}
 	}
@@ -168,11 +161,7 @@ func (s *Server) checkWebhook(req *webhookRequest, settings config.Settings, now
 	if err != nil {
 		return bad("expiresAt is a date and time")
 	}
-	addresses := []string{*req.CallbackURL}
-	if artefact != nil {
-		addresses = append(addresses, *artefact)
-	}
-	for _, u := range addresses {
+	for _, u := range []string{*req.CallbackURL, *artefact} {
 		if _, err := s.Addresses.CheckURL(u); errors.Is(err, netguard.ErrHostNotAllowed) {
 			return "", time.Time{}, problem.New(problem.HostNotAllowed)
 		} else if err != nil {
@@ -185,7 +174,7 @@ func (s *Server) checkWebhook(req *webhookRequest, settings config.Settings, now
 	case expires.After(now.Add(time.Duration(settings.WebhookMaxExpiry))):
 		return "", time.Time{}, problem.New(problem.BadExpiry)
 	}
-	return deref(artefact), expires, nil
+	return *artefact, expires, nil
 }
 
 // passwordList is the archive passwords a request's one archivePassword gives: none when it is absent or empty.
@@ -201,4 +190,68 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// accepted202 answers a request that has no body to store, for a scan that was admitted or an error that refused
+// it: 202 with the scan, and for a job id used before, with the scan that has it. It never waits for the result.
+func (s *Server) accepted202(w http.ResponseWriter, r *http.Request, row *records.Scan, err error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
+	defer cancel()
+	var duplicate *duplicateScan
+	switch {
+	case errors.As(err, &duplicate):
+		return s.repeated(ctx, w, duplicate.id)
+	case err != nil:
+		return err
+	}
+	s.answer(ctx, w, row, false)
+	return nil
+}
+
+// admitAsync is the rest of a scan that has no body to store, a webhook's: the reservation and the row,
+// the password, the move to active, and the queuing of its preparation. Once admitted, the scan is carried through
+// whether or not the caller stays. Sub.Resume, or the callback address of the webhook, is where its callback goes.
+func (s *Server) admitAsync(ctx context.Context, p identity.Principal, owner identity.Owner, sub Submission,
+	settings config.Settings) (*records.Scan, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	row, err := s.reserve(ctx, p, owner, sub, settings)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.insert(ctx, row); err != nil {
+		s.giveUp(ctx, row)
+		return nil, err
+	}
+	if len(sub.Passwords) > 0 {
+		if err := s.Queue.StorePasswords(ctx, row.ID, sub.Passwords); err != nil {
+			s.giveUp(ctx, row)
+			return nil, problem.Down(problem.DepValkey, err)
+		}
+	}
+	err = s.Queue.SetPhase(ctx, row.ID, queue.PhaseChange{
+		From: queue.PhaseReserved, To: queue.PhaseActive, Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare},
+	})
+	decided := errors.Is(err, queue.ErrAlreadyDecided)
+	switch {
+	case err == nil || decided:
+	case errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrPhase):
+		s.discard(ctx, row) // released by the lost-scan check meanwhile
+		return nil, problem.Down(problem.DepValkey, err)
+	default:
+		s.giveUp(ctx, row)
+		return nil, problem.Down(problem.DepValkey, err)
+	}
+
+	// The scan is active: it goes on whatever happens to its row or its queuing here.
+	if err := s.Records.SetResume(ctx, row.ID, sub.Resume); err != nil {
+		s.Log.Warn("frontdoor: resume not written", "scan", row.ID, "error", err)
+	}
+	obs.ScansRequested.WithLabelValues(row.Via).Inc()
+	kind := queue.KindPrepare
+	if decided {
+		kind = queue.KindFinish
+	}
+	s.enqueue(ctx, queue.Task{Kind: kind, ScanID: row.ID})
+	return row, nil
 }

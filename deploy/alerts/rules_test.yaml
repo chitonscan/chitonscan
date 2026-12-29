@@ -262,14 +262,12 @@ tests:
         alertname: ChitonScanStorageLocationDown
         exp_alerts: []
 
-  - name: a failed delivery fires ChitonScanPlacementsFailing, and a held one too
+  - name: a held upload fires ChitonScanPlacementsFailing
     interval: 1m
     input_series:
-      - series: 'chitond_placements_total{kind="upload", result="failed", reason="s3", instance="w1"}'
+      - series: 'chitond_placements_total{kind="move", result="held", reason="storage_unavailable", instance="w1"}'
         values: '0 0 0 1 1 1'
-      - series: 'chitond_placements_total{kind="reference", result="held", reason="exists", instance="w1"}'
-        values: '0 0 0 1 1 1'
-      - series: 'chitond_placements_total{kind="upload", result="done", reason="", instance="w1"}'
+      - series: 'chitond_placements_total{kind="tag", result="done", reason="", instance="w1"}'
         values: '0+4x6'
     alert_rule_test:
       - eval_time: 5m
@@ -277,25 +275,18 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              kind: upload
-              result: failed
-            exp_annotations:
-              summary: Deliveries to storage locations fail or are held
-              description: Deliveries of kind upload ended failed in the last hour.
-          - exp_labels:
-              severity: warning
-              kind: reference
+              kind: move
               result: held
             exp_annotations:
-              summary: Deliveries to storage locations fail or are held
-              description: Deliveries of kind reference ended held in the last hour.
+              summary: Uploads to storage locations are held
+              description: Placements of kind move ended held in the last hour.
 
-  - name: deliveries that are done or moved do not fire ChitonScanPlacementsFailing
+  - name: placements that are done or moved do not fire ChitonScanPlacementsFailing
     interval: 1m
     input_series:
-      - series: 'chitond_placements_total{kind="upload", result="done", reason="", instance="w1"}'
+      - series: 'chitond_placements_total{kind="tag", result="done", reason="", instance="w1"}'
         values: '0+4x20'
-      - series: 'chitond_placements_total{kind="upload", result="moved_by_user", reason="", instance="w1"}'
+      - series: 'chitond_placements_total{kind="move", result="moved_by_user", reason="", instance="w1"}'
         values: '0+1x20'
     alert_rule_test:
       - eval_time: 15m

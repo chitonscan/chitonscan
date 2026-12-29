@@ -6,16 +6,13 @@
 
   let locations = $state<StorageLocation[]>([]);
   let config = $state<Record<string, string>>({});
-  let credentials = $state<Record<string, string>>({});
   let error = $state<unknown>(null);
   let newName = $state('');
   let newConfig = $state('{}');
-  let newCredentials = $state('');
 
   async function load() {
     locations = await get<StorageLocation[]>('/ui/api/admin/storage');
     config = Object.fromEntries(locations.map((l) => [l.name, JSON.stringify(l.config, null, 2)]));
-    credentials = {};
   }
   onMount(async () => {
     try {
@@ -25,22 +22,20 @@
     }
   });
 
-  function parse(t: string, what: string): Record<string, unknown> {
+  function parse(t: string): Record<string, unknown> {
     try {
       const v: unknown = JSON.parse(t);
       if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
     } catch {
       // Said below.
     }
-    throw new Error(`${what} must be a JSON object.`);
+    throw new Error('The configuration must be a JSON object.');
   }
 
-  async function save(name: string, cfg: string, cred: string) {
+  async function save(name: string, cfg: string) {
     error = null;
     try {
-      const body: Record<string, unknown> = { config: parse(cfg, 'The configuration') };
-      if (cred.trim()) body.credentials = parse(cred, 'The credentials');
-      await put(`/ui/api/admin/storage/${encodeURIComponent(name)}`, body);
+      await put(`/ui/api/admin/storage/${encodeURIComponent(name)}`, { config: parse(cfg) });
       await load();
     } catch (e) {
       error = e;
@@ -61,15 +56,11 @@
 <ProblemText {error} />
 
 {#each locations as l (l.name)}
-  <form class="panel stack" onsubmit={(e) => { e.preventDefault(); void save(l.name, config[l.name] ?? '{}', credentials[l.name] ?? ''); }}>
+  <form class="panel stack" onsubmit={(e) => { e.preventDefault(); void save(l.name, config[l.name] ?? '{}'); }}>
     <h2 class="mono">{l.name}</h2>
     <label>
       Configuration
       <textarea class="mono" bind:value={config[l.name]}></textarea>
-    </label>
-    <label>
-      New credentials ({l.hasCredentials ? 'some are set; leave empty to keep them' : 'none are set'})
-      <textarea class="mono" placeholder={'{"accessKey": "…", "secretKey": "…"}'} bind:value={credentials[l.name]}></textarea>
     </label>
     <div class="row">
       <button class="primary">Save</button>
@@ -80,10 +71,9 @@
   <p class="muted">No location is set up.</p>
 {/each}
 
-<form class="panel stack" onsubmit={(e) => { e.preventDefault(); void save(newName, newConfig, newCredentials); }}>
+<form class="panel stack" onsubmit={(e) => { e.preventDefault(); void save(newName, newConfig); }}>
   <h2>Add a location</h2>
   <label>Name <input bind:value={newName} required /></label>
   <label>Configuration <textarea class="mono" bind:value={newConfig}></textarea></label>
-  <label>Credentials <textarea class="mono" bind:value={newCredentials}></textarea></label>
   <div><button class="primary">Add</button></div>
 </form>

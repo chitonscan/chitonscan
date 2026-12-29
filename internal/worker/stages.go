@@ -12,6 +12,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 )
 
 // The keys under which partDone keeps what a step found that is not a numbered part.
@@ -44,10 +45,6 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 	}
 
 	switch {
-	case job.SHA256 == "" && job.Ref:
-		if done, err := w.openReference(ctx, job); done || err != nil {
-			return err
-		}
 	case job.SHA256 == "" && job.WebhookJSON != "":
 		// An artefact to fetch: a webhook's, or the address a MetaDefender request gave.
 		if done, err := w.fetch(ctx, job); done || err != nil {
@@ -354,7 +351,21 @@ func setArtefact(c *records.Completion, job *queue.Job) {
 // its row is completed with it pending, and the place task follows, which queues the callback and deletes the
 // artefact when it is done.
 func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Completion) error {
-	task, placement := w.plan(job, c)
+	var at *storage.At
+	if job.Storage != "" {
+		row, err := w.Records.Get(ctx, job.ID)
+		if err != nil {
+			return w.fromDB(ctx, err)
+		}
+		a, ok, err := stored(row)
+		if err != nil {
+			return err
+		}
+		if ok {
+			at = &a
+		}
+	}
+	task, placement := w.plan(job, c, at)
 	c.Placement = placement
 	callback, err := w.wantsCallback(ctx, job)
 	if err != nil {
@@ -378,8 +389,8 @@ func (w *Worker) complete(ctx context.Context, job *queue.Job, c records.Complet
 	}
 	w.publishCompleted(ctx, job)
 	if task != nil {
-		// A held upload keeps its original; a reference's copy is not needed to record its outcome.
-		if err := w.Store.DeleteScan(ctx, job.ID, task.Kind != placeRecord); err != nil {
+		// The original is kept until the upload is placed, or held.
+		if err := w.Store.DeleteScan(ctx, job.ID, true); err != nil {
 			return w.fromStore(ctx, err)
 		}
 		if err := w.queuePlace(ctx, job.ID, task); err != nil {

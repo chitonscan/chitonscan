@@ -5,6 +5,7 @@ import (
 	"crypto/md5"  //nolint:gosec // as the store's hashes
 	"crypto/sha1" //nolint:gosec // as the store's hashes
 	"crypto/sha256"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -13,11 +14,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/inspect"
 	"github.com/chitonscan/chitonscan/internal/netguard"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 	"github.com/chitonscan/chitonscan/internal/store"
 )
 
@@ -278,6 +281,9 @@ func (f *fake) SetPhase(ctx context.Context, id string, ch queue.PhaseChange) er
 		f.passwords[id] = ch.Passwords
 	}
 	j.SHA256, j.SHA1, j.MD5, j.Size, j.Entropy = ch.SHA256, ch.SHA1, ch.MD5, ch.Size, ch.Entropy
+	if ch.Set.ETag != "" {
+		j.Target, j.ETag = ch.Set.Target, ch.Set.ETag
+	}
 	return nil
 }
 
@@ -460,7 +466,12 @@ func (f *fake) Put(ctx context.Context, key string, r io.Reader, max int64) (sto
 	if err := f.failure("Put"); err != nil {
 		return store.Hashes{}, err
 	}
-	id := strings.Split(key, "/")[1]
+	f.stored(strings.Split(key, "/")[1], key, b)
+	return hashesOf(b), nil
+}
+
+// stored keeps a body that was read whole, and runs onPut.
+func (f *fake) stored(id, key string, b []byte) {
 	f.mu.Lock()
 	f.objects[key] = b
 	done := f.onPut
@@ -468,10 +479,59 @@ func (f *fake) Put(ctx context.Context, key string, r io.Reader, max int64) (sto
 	if done != nil {
 		done(f, id)
 	}
+}
+
+func hashesOf(b []byte) store.Hashes {
 	s256, s1, m := sha256.Sum256(b), sha1.Sum(b), md5.Sum(b) //nolint:gosec // as the store's hashes
 	var meter inspect.Meter
 	_, _ = meter.Write(b)
-	return store.Hashes{SHA256: s256[:], SHA1: s1[:], MD5: m[:], Size: int64(len(b)), Entropy: meter.Highest()}, nil
+	return store.Hashes{SHA256: s256[:], SHA1: s1[:], MD5: m[:], Size: int64(len(b)), Entropy: meter.Highest()}
+}
+
+// places is storage as the tests have it: the real rules for who is offered what, and tag locations kept in the fake's
+// objects, under "tag/".
+type places struct {
+	*storage.Locations
+	f *fake
+}
+
+func (p places) Store(ctx context.Context, _ config.Location, name, id string, body io.Reader, max int64) (
+	storage.At, store.Hashes, error) {
+	none := func(err error) (storage.At, store.Hashes, error) { return storage.At{}, store.Hashes{}, err }
+	b, err := io.ReadAll(io.LimitReader(body, max+1))
+	switch {
+	case err != nil:
+		return none(err)
+	case int64(len(b)) > max:
+		return none(store.ErrTooLarge)
+	case ctx.Err() != nil:
+		return none(ctx.Err())
+	}
+	if err := p.f.failure("Store"); err != nil {
+		return none(err)
+	}
+	if name == "" {
+		name = id
+	}
+	p.f.stored(id, "tag/"+name, b)
+	return storage.At{URL: "http://s3/tagged", Credentials: "keys", Name: name, ETag: "e1"}, hashesOf(b), nil
+}
+
+func (p places) Delete(_ context.Context, at storage.At) error {
+	p.f.mu.Lock()
+	defer p.f.mu.Unlock()
+	delete(p.f.objects, "tag/"+at.Name)
+	return nil
+}
+
+func (f *fake) SetStored(_ context.Context, id string, at json.RawMessage) error {
+	if err := f.failure("SetStored"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rows[id].StoredAt = at
+	return nil
 }
 
 func (f *fake) DeleteScan(_ context.Context, id string, _ bool) error {

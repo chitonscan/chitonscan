@@ -5,7 +5,7 @@
   import { upload } from '../lib/upload';
 
   interface Props {
-    /** The `deliver` locations offered to the user; none greys the file control out, with the reason. */
+    /** The locations offered to the user; none greys the file control out, with the reason. */
     targets: OfferedLocation[];
     groups: Membership[];
     defaultGroupId?: string | null;
@@ -27,8 +27,8 @@
   const ready = $derived(target !== '');
   const where = $derived(targets.find((t) => t.name === target));
 
-  /** What becomes of a result that is not clean: the location it goes to, or that it is deleted. */
-  const goes = (to: string) => (to === 'delete' ? 'is deleted' : `goes to ${to}`);
+  /** What becomes of a result at the chosen location. */
+  const becomes = (to: 'keep' | 'delete') => (to === 'delete' ? 'is deleted' : 'is kept');
 
   // A file dropped on the zone becomes the file of the same input, as if it had been chosen there.
   function drop(e: DragEvent) {
@@ -80,7 +80,7 @@
     </p>
   {/if}
   <label>
-    Send a clean file to
+    Send the file to
     <select bind:value={target} disabled={targets.length === 0} required>
       <option value="">Choose a destination</option>
       {#each targets as t (t.name)}<option value={t.name}>{t.name}</option>{/each}
@@ -88,8 +88,8 @@
   </label>
   {#if where}
     <p class="muted" id="where">
-      A file that is clean goes to {where.name}. A file that is infected {goes(where.infected)}, and one that cannot be
-      called clean or infected {goes(where.unsure)}.
+      At {where.name}, a file that is clean {becomes(where.clean)}. One that is infected {becomes(where.infected)}, and
+      one that cannot be called clean or infected {becomes(where.unsure)}.
     </p>
   {/if}
   <label>
