@@ -13,7 +13,6 @@ ALTER TABLE scans
   DROP COLUMN by_reference,
   ADD COLUMN stored_at jsonb,      -- where a kept upload is: storage, credentials file, final name, ETag and version
   ADD COLUMN corrected_to text CHECK (corrected_to IN ('clean', 'pua', 'infected', 'unsure'));
-CREATE INDEX scans_storage ON scans (storage, received_at DESC) WHERE storage IS NOT NULL;
 
 CREATE TABLE result_corrections (
   sha256     char(64) NOT NULL,
