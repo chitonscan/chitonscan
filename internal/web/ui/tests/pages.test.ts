@@ -9,6 +9,7 @@ import Upload from '../src/pages/Upload.svelte';
 import { route } from '../src/lib/router.svelte';
 import { refresh, reset, session } from '../src/lib/session.svelte';
 import { me, problem, scan, serve } from './helpers';
+import App from '../src/App.svelte';
 
 beforeEach(() => {
   reset();
@@ -763,5 +764,20 @@ describe('Upload', () => {
     serve({ 'GET /ui/api/storage': problem(503, 'dependency_unavailable') });
     render(Upload);
     expect(await screen.findByRole('alert')).toBeInTheDocument();
+  });
+});
+
+describe('the version', () => {
+  it('is shown by the shell of a signed-in page', async () => {
+    serve({ 'GET /ui/api/me': { body: me() }, 'GET /ui/api/scans': { body: { scans: [] } } });
+    render(App);
+    expect(await screen.findByText('ChitonScan v1.2.3')).toBeInTheDocument();
+  });
+
+  it('is not on the sign-in page', async () => {
+    serve({ 'GET /ui/api/me': problem(401, 'missing_credentials'), 'GET /auth/options': { body: { local: true, oidc: false } } });
+    render(App);
+    await screen.findByLabelText(/password/i);
+    expect(screen.queryByText(/ChitonScan v/)).not.toBeInTheDocument();
   });
 });

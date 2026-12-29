@@ -55,6 +55,18 @@ test('a user who owes a new password must choose one, then comes to the scans', 
   await expect(page.getByRole('heading', { name: 'Scans' })).toBeVisible();
 });
 
+test('the version is shown when signed in, also at phone width, and not on the sign-in page', async ({ page }) => {
+  const version = page.getByText(/^ChitonScan (v\d|\(devel\))/);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Sign in to ChitonScan' })).toBeVisible();
+  await expect(version).toHaveCount(0);
+  await signIn(page, seed.bob);
+  await expect(version).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(version).toBeVisible();
+  await signOut(page);
+});
+
 test('a wrong password is refused and nothing else is shown', async ({ page }) => {
   await signIn(page, { Username: seed.bob.Username, Password: 'not the password' });
   await expect(page.getByRole('alert')).toBeVisible();

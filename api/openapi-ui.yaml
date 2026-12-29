@@ -659,7 +659,7 @@ components:
     Me:
       type: object
       additionalProperties: false
-      required: [id, username, displayName, isAdmin, isAccountAdmin, groups, mfaEnrolled, mfaRequired, passwordChange, local]
+      required: [id, username, displayName, isAdmin, isAccountAdmin, groups, mfaEnrolled, mfaRequired, passwordChange, local, version]
       properties:
         id: {type: string}
         username: {type: string}
@@ -673,6 +673,7 @@ components:
         mfaRequired: {type: boolean}
         passwordChange: {type: boolean}
         local: {type: boolean}
+        version: {type: string, description: The running version of the service}
     Session:
       type: object
       additionalProperties: false

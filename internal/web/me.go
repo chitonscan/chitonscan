@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/obs"
 )
 
 func (s *Server) selfRoutes(handle routeFunc) {
@@ -29,7 +30,8 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, p identity.Principal
 	}
 	writeJSON(w, http.StatusOK, Me{Id: m.ID, Username: m.Username, DisplayName: m.DisplayName, Email: m.Email,
 		IsAdmin: m.IsAdmin, IsAccountAdmin: m.IsAccountAdmin, DefaultGroupId: m.DefaultGroupID, Groups: groups,
-		MfaEnrolled: m.MFAEnrolled, MfaRequired: m.MFARequired, PasswordChange: m.PasswordChange, Local: m.Local})
+		MfaEnrolled: m.MFAEnrolled, MfaRequired: m.MFARequired, PasswordChange: m.PasswordChange, Local: m.Local,
+		Version: obs.Version()})
 	return nil
 }
 

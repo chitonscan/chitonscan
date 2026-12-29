@@ -109,6 +109,7 @@ header.top nav a[aria-current='page'] { background: var(--current); color: var(-
 header.top .who { display: flex; align-items: center; gap: 12px; }
 .avatar { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--avatar); color: var(--accent-hover); font-size: 13px; font-weight: 600; }
 main { max-width: 1360px; margin: 0 auto; padding: 40px 32px 64px; }
+footer.version { max-width: 1360px; margin: 0 auto; padding: 0 32px 16px; font-size: 12px; }
 .banner { background: var(--pua-fill); border-bottom: 1px solid var(--pua-line); color: var(--pua); padding: 10px 16px; text-align: center; }
 
 /* Cards and layout */
@@ -287,6 +288,7 @@ details.raw pre { margin: 8px 0 0; padding: 16px; overflow-x: auto; border: 1px 
 
 @media (max-width: 760px) {
   main { padding: 24px 16px 48px; }
+  footer.version { padding: 0 16px 16px; }
   header.top { padding: 8px 16px; }
   h1 { font-size: 30px; }
   .result-banner { padding: 20px; }

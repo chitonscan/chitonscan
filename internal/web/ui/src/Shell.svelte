@@ -88,3 +88,5 @@
     <p>There is no page here. <a href="/">Back to your scans</a>.</p>
   {/if}
 </main>
+
+<footer class="version muted">ChitonScan {me?.version}</footer>
