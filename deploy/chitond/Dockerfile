@@ -3,14 +3,14 @@
 #   docker build --build-arg VERSION="$(deploy/version.sh)" -f deploy/chitond/Dockerfile .
 
 # The dashboard, built to static files that the binary embeds.
-FROM docker.io/library/node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS ui
+FROM docker.io/library/node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS ui
 WORKDIR /ui
 COPY internal/web/ui/package.json internal/web/ui/package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY internal/web/ui/ ./
 RUN npm run build
 
-FROM docker.io/library/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
+FROM docker.io/library/golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

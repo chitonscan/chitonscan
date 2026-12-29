@@ -4,7 +4,7 @@
 #   docker build --build-arg VERSION="$(deploy/version.sh)" -f deploy/inspector/Dockerfile .
 # The entry point is chitond, as in its own image: the pod runs it with the argument `inspect`.
 
-FROM docker.io/library/rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build
+FROM docker.io/library/rust:1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS build
 RUN apt-get update && apt-get install -y --no-install-recommends libfontconfig1-dev liblzma-dev
 COPY deploy/inspector/binwalk-pipe /src/binwalk-pipe
 RUN cargo build --release --locked --manifest-path /src/binwalk-pipe/Cargo.toml \
@@ -13,7 +13,7 @@ COPY deploy/inspector/magika-pipe /src/magika-pipe
 RUN cargo build --release --locked --manifest-path /src/magika-pipe/Cargo.toml \
     && install -D /src/magika-pipe/target/release/magika-pipe /out/bin/magika-pipe
 
-FROM docker.io/library/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS chitond
+FROM docker.io/library/golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS chitond
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/chitonscan/chitonsc
     -o /out/chitond ./cmd/chitond \
     && CGO_ENABLED=0 go build -trimpath -o /out/inspect-exec ./cmd/inspect-exec
 
-FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update && apt-get install -y --no-install-recommends libfontconfig1 liblzma5 7zip && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/bin/binwalk-pipe /out/bin/magika-pipe /usr/local/bin/
 COPY --from=chitond /out/chitond /out/inspect-exec /usr/local/bin/
