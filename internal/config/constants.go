@@ -17,6 +17,8 @@ const (
 	RetryDelay = 30 * time.Second
 	// CallbackConcurrency is the callback tasks a worker runs at once.
 	CallbackConcurrency = 16
+	// CopyWait is the longest a copy to a volume waits to be taken before its upload is held.
+	CopyWait = 15 * time.Minute
 	// TaskCheck is how often an idle task server looks for work.
 	TaskCheck = 100 * time.Millisecond
 	// CostCheck is how often a worker looks at its running tasks for its pod-deletion cost, and CostInterval the

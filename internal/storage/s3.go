@@ -573,22 +573,26 @@ func (l *Locations) probeS3(ctx context.Context, to config.Storage) bool {
 	return err == nil
 }
 
-// Probe is whether each location is up: every storage of it answers.
-func (l *Locations) Probe(ctx context.Context) map[string]bool {
+// Probe says which locations are up: of their volumes when volumes is true, and otherwise of their S3 storages, each
+// prober asking about what it can see. A location with no storage of that kind is not in the answer. An S3 storage is
+// up when its credentials file can be read and its bucket answers; a volume when its directory is there.
+func (l *Locations) Probe(ctx context.Context, volumes bool) map[string]bool {
 	out := map[string]bool{}
 	for name, loc := range l.Config().Locations {
-		storages := []*config.Storage{loc.Store, loc.Clean.To, loc.PUA.To, loc.Infected.To, loc.Unsure.To}
-		up := true
-		for _, s := range storages {
-			switch {
-			case s == nil:
-			case s.Path != "":
-				up = up && probeVolume(*s)
-			default:
-				up = up && l.probeS3(ctx, *s)
+		for _, s := range []*config.Storage{loc.Store, loc.Clean.To, loc.PUA.To, loc.Infected.To, loc.Unsure.To} {
+			if s == nil || (s.Path != "") != volumes {
+				continue
+			}
+			up, seen := out[name]
+			if !seen {
+				up = true
+			}
+			if volumes {
+				out[name] = up && probeVolume(*s)
+			} else {
+				out[name] = up && l.probeS3(ctx, *s)
 			}
 		}
-		out[name] = up
 	}
 	return out
 }

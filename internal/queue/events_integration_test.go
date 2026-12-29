@@ -192,7 +192,7 @@ func TestStats(t *testing.T) {
 			t.Errorf("%s: %+v", q.Queue, q)
 		}
 	}
-	if want := []string{"callback", "finish", "maintenance", "part", "prepare", "scan", "transfer"}; !slices.Equal(names, want) {
+	if want := []string{"callback", "copy", "finish", "maintenance", "part", "prepare", "scan", "transfer"}; !slices.Equal(names, want) {
 		t.Errorf("queues %v, want %v", names, want)
 	}
 }

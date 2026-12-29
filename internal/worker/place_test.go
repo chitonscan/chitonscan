@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ type places struct {
 	data    []byte // what an upload kept in a tag location holds
 	readErr error  // what reading it fails with
 	up      map[string]bool
+	probed  []bool // what each probe asked about
 }
 
 func (p *places) Move(ctx context.Context, src storage.Source, to config.Storage, name, _ string, h storage.Hashes) (
@@ -70,7 +72,10 @@ func (p *places) Reader(storage.At, int64) storage.Reader {
 	return keptReader{memReader(p.data), p}
 }
 
-func (p *places) Probe(context.Context) map[string]bool { return p.up }
+func (p *places) Probe(_ context.Context, volumes bool) map[string]bool {
+	p.probed = append(p.probed, volumes)
+	return p.up
+}
 
 type memReader []byte
 
@@ -495,6 +500,9 @@ func TestStorageProbe(t *testing.T) {
 	if err := e.w.Storage(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if !slices.Equal(p.probed, []bool{false}) {
+		t.Errorf("a worker probes S3 storages only: %v", p.probed)
+	}
 	if _, ok := e.w.Handlers().Periodic[queue.KindStorage]; !ok {
 		t.Error("the storage task is periodic")
 	}
@@ -753,5 +761,84 @@ func TestGoneUploadExpiresOnlyFromPending(t *testing.T) {
 	}
 	if got := e.f.scans["s"].Placement; got != placementDone {
 		t.Errorf("placement %q, want done", got)
+	}
+}
+
+func TestLostCopies(t *testing.T) {
+	now := time.Now()
+	long, short := now.Add(-config.CopyWait-time.Minute), now.Add(-config.CopyWait+time.Minute)
+	for _, tc := range []struct {
+		name            string
+		placed          time.Time
+		queued, waiting bool
+		want, reason    string
+	}{
+		{"not taken after copy_wait", long, true, true, placementHeld, storage.ReasonStorageUnavailable},
+		{"younger than copy_wait", short, true, true, placementPending, ""},
+		{"could not be removed", long, true, false, placementPending, ""},
+		{"no task", short, false, false, placementHeld, queue.ReasonLost},
+	} {
+		e := newEnv(t)
+		e.withLocations()
+		e.w.now = func() time.Time { return now }
+		e.f.scans["s"] = &records.Scan{ID: "s", Via: viaUI, Storage: ptr("builds"), Placement: placementPending,
+			CompletedAt: &tc.placed, PlacementAt: &tc.placed}
+		e.f.objects[originalKey("s")] = []byte("x")
+		if tc.queued {
+			e.f.tasks = []string{queue.KindPlace + ":s"}
+		}
+		e.f.waiting = map[string]bool{"s": tc.waiting}
+		if err := e.w.Lost(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.f.scans["s"].Placement; got != tc.want {
+			t.Errorf("%s: placement %s, want %s", tc.name, got, tc.want)
+		}
+		var reasons []string
+		for _, p := range e.f.placements {
+			reasons = append(reasons, p.Reason)
+		}
+		if tc.reason != "" && !slices.Equal(reasons, []string{tc.reason}) {
+			t.Errorf("%s: reasons %v, want %s", tc.name, reasons, tc.reason)
+		}
+		if tc.name == "younger than copy_wait" && !e.f.waiting["s"] {
+			t.Errorf("%s: the copy was removed", tc.name)
+		}
+	}
+}
+
+func TestVolumeTasks(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome, location string
+		cancelled, volume       bool
+	}{
+		{name: "a move to a volume", outcome: queue.OutcomeClean, location: "builds", volume: true},
+		{name: "a tag", outcome: queue.OutcomeClean, location: "tagged"},
+		{name: "a delete", outcome: queue.OutcomeInfected, location: "tagged"},
+		{name: "a hold", outcome: queue.OutcomeClean, location: "builds", cancelled: true},
+		{name: "a move to S3", outcome: queue.OutcomeClean, location: "objects"},
+	} {
+		e := newEnv(t)
+		e.withLocations()
+		s3 := config.Setting{To: &config.Storage{URL: "http://s3/b", Credentials: "keys"}}
+		e.w.Config().Locations["objects"] = config.Location{Name: "objects", Flow: config.FlowMove, Clean: s3, PUA: s3,
+			Unsure: s3, Infected: s3}
+		job := e.storing(tc.outcome, tc.location, "", false)
+		if tc.location == "tagged" {
+			e.kept(job)
+		}
+		if tc.cancelled {
+			e.decided(job, queue.OutcomeFailed, queue.ReasonCancelled)
+		}
+		if err := e.w.Finish(t.Context(), job); err != nil {
+			t.Fatal(err)
+		}
+		key := queue.KindPlace + ":s"
+		if !e.f.queued(queue.KindPlace, "s") {
+			t.Fatalf("%s: no place task", tc.name)
+		}
+		if got := e.f.volume[key]; got != tc.volume {
+			t.Errorf("%s: Volume %v, want %v", tc.name, got, tc.volume)
+		}
 	}
 }

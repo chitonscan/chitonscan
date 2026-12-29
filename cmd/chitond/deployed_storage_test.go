@@ -4,8 +4,9 @@
 // result; an API upload may name a location; encrypted archives wait for a password, and a wrong one ends the scan
 // Rejected, which goes to the unsure destination; a cancelled upload is held until its user places it; a group's
 // administrator may not change where a location is; and a scan that waits for a password ends Failed when its user
-// loses the group. It runs the sign-in project (startIdentityStack) with a bucket, locations and keys of its own, in a
-// compose project of its own, so none of the deployed tests may run together.
+// loses the group. A move to a volume is made by the copy worker. It runs the sign-in project (startIdentityStack) with a
+// bucket, locations and keys of its own, in a compose project of its own, so none of the deployed tests may run
+// together.
 //
 //	go test -tags deployed -timeout 30m -run '^TestDeployedStorage$' ./cmd/chitond
 package main_test
@@ -53,7 +54,15 @@ const (
     group: %[1]s
     flow: tag
     store: {url: "http://seaweedfs:8333/places/tagged", credentials: keys}
+  kept:
+    group: %[1]s
+    flow: move
+    clean: &volume {path: /srv/kept}
+    pua: *volume
+    unsure: *volume
+    infected: delete
 `
+	copyHealth = "https://127.0.0.1:9095"
 )
 
 // s3Client is a client of the compose stack's S3 service, as its one identity.
@@ -268,13 +277,15 @@ func TestDeployedStorage(t *testing.T) {
 		files: map[string]string{"migrate.yaml": "database: {url_file: /etc/chitond/migrate.url}\n" +
 			"encryption: {key_file: /etc/chitond/key}\n" +
 			"s3: {url: \"http://seaweedfs:8333/work\", credentials_file: /etc/chitond/s3}\n"},
-		append:  map[string]string{"ingress.yaml": dir, "worker.yaml": dir},
-		compose: []string{"../../deploy/compose/compose.storage.yaml"},
-		env:     []string{"DEPLOYED_CREDENTIALS=" + credentials},
+		append:   map[string]string{"ingress.yaml": dir, "worker.yaml": dir},
+		compose:  []string{"../../deploy/compose/compose.storage.yaml"},
+		env:      []string{"DEPLOYED_CREDENTIALS=" + credentials},
+		services: []string{"copy"},
 		beforeApp: func(t *testing.T) {
 			bucket(t, "places")
 		}})
 	s, output := st.s, st.output
+	checkRole(t, st.health, copyHealth, "copy", "chitonscan", time.Minute, output("copy"))
 	const deadline = 3 * time.Minute
 
 	// The locations, all the group's.
@@ -289,7 +300,7 @@ func TestDeployedStorage(t *testing.T) {
 	applied := time.Now()
 	s.run(t, "run", "--rm", "-T", "config-apply", "config", "apply", "/etc/chitond/locations.yaml")
 	for name, base := range map[string]string{"ingress": ingressHealth, "worker": workerHealth, "web-a": webHealthA,
-		"web-b": webHealthB} {
+		"web-b": webHealthB, "copy": copyHealth} {
 		within(t, time.Minute, name+" reloaded the locations", output(name), func() bool {
 			return readStatus(t, st.health, base).Config.LoadedAt.After(applied)
 		})
@@ -462,8 +473,9 @@ func TestDeployedStorage(t *testing.T) {
 	}
 	d = tester.scanUntil(output("worker"), heldID, "the upload is held", deadline,
 		func(d shown) bool { return d.Scan.Placement == "held" })
-	keeps := slices.ContainsFunc(d.Destinations, func(x destination) bool { return x.Storage == "drop" && x.To == "keep" })
-	if !d.CanAct || !keeps || len(d.Destinations) != 1 {
+	offers := slices.Contains(d.Destinations, destination{Storage: "drop", To: "keep"}) &&
+		slices.Contains(d.Destinations, destination{Storage: "kept", To: "keep"})
+	if !d.CanAct || !offers || len(d.Destinations) != 2 {
 		t.Errorf("the held upload: canAct %v, destinations %+v", d.CanAct, d.Destinations)
 	}
 	if len(keys(t, "work", "artefacts/"+heldID+"/original")) != 1 {
@@ -494,6 +506,28 @@ func TestDeployedStorage(t *testing.T) {
 		t.Errorf("a group administrator changing a URL: %d %s", status, out)
 	}
 
+	// 7. A move to a volume. The worker does not mount the volume, so only the copy worker can have written there.
+	onVolume := func(name string, want []byte) {
+		t.Helper()
+		to := filepath.Join(t.TempDir(), "copied")
+		s.run(t, "cp", "copy:/srv/kept/"+name, to)
+		if got, err := os.ReadFile(to); err != nil || !bytes.Equal(got, want) { //nolint:gosec // the test's own path
+			t.Errorf("%s on the volume: %q (%v)", name, got, err)
+		}
+	}
+	for i, content := range [][]byte{[]byte("a clean file for the volume\n"), []byte("another of its name\n")} {
+		id := tester.upload("kept", "vol-1.txt", content)
+		if d = done(id, "the upload is on the volume"); d.PlacedTo != "kept" {
+			t.Errorf("placed to %q, want kept", d.PlacedTo)
+		}
+		name := "vol-1.txt"
+		if i > 0 {
+			name = "vol-1-" + id + ".txt"
+		}
+		onVolume(name, content)
+		empty(id)
+	}
+
 	// 6. The scan of the user who was removed ends Failed, permission_revoked, and its password is refused.
 	var last shown
 	until(t, max(removalDeadline-time.Since(removed), time.Minute), "other's scan ends",
@@ -505,7 +539,7 @@ func TestDeployedStorage(t *testing.T) {
 		t.Errorf("a password for the revoked scan: %d %q, want 409 not_awaiting_password", status, code)
 	}
 
-	for _, role := range []string{"web-a", "web-b", "worker", "ingress"} {
+	for _, role := range []string{"web-a", "web-b", "worker", "ingress", "copy"} {
 		code := s.stop(t, role)
 		checkStopped(t, role, code, s.logs(role))
 	}

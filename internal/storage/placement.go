@@ -35,6 +35,9 @@ type PlaceTask struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// Volume reports whether the task touches a volume: To or At has a path.
+func (t PlaceTask) Volume() bool { return t.To.Path != "" || t.At.Path != "" }
+
 // The results a location has a setting for.
 const (
 	ResultClean    = "clean"

@@ -24,7 +24,7 @@ type Locations interface {
 	Tag(ctx context.Context, at storage.At, t storage.Tags) error
 	Delete(ctx context.Context, at storage.At) error
 	Reader(at storage.At, size int64) storage.Reader
-	Probe(ctx context.Context) map[string]bool
+	Probe(ctx context.Context, volumes bool) map[string]bool
 }
 
 type placeTask = storage.PlaceTask
@@ -119,7 +119,7 @@ func (w *Worker) queuePlace(ctx context.Context, scanID string, t *placeTask) er
 	if err != nil {
 		return fmt.Errorf("worker: the place task: %w", err)
 	}
-	return w.enqueue(ctx, queue.Task{Kind: queue.KindPlace, ScanID: scanID, Payload: payload})
+	return w.enqueue(ctx, queue.Task{Kind: queue.KindPlace, ScanID: scanID, Payload: payload, Volume: t.Volume()})
 }
 
 // Place makes the placement of a completed scan. A fault that may pass is returned, to be tried again; any other
@@ -416,9 +416,17 @@ func (w *Worker) after(ctx context.Context, row *records.Scan) error {
 	return w.queueCallback(ctx, row.ID, "", false)
 }
 
-// Storage is the periodic probe of the locations: storage_location_up for each.
+// Storage is the periodic probe of the locations' S3 storages: storage_location_up for each location that has one.
 func (w *Worker) Storage(ctx context.Context) error {
-	up := w.Locations.Probe(ctx)
+	ReportLocations(w.Locations.Probe(ctx, false))
+	if n, err := w.Records.CountHeld(ctx); err == nil {
+		obs.HeldUploads.Set(float64(n))
+	}
+	return nil
+}
+
+// ReportLocations sets storage_location_up to what a probe found.
+func ReportLocations(up map[string]bool) {
 	obs.StorageLocationUp.Reset() // a location that is gone is not left reading as it was
 	for name, ok := range up {
 		v := 0.0
@@ -427,10 +435,6 @@ func (w *Worker) Storage(ctx context.Context) error {
 		}
 		obs.StorageLocationUp.WithLabelValues(name).Set(v)
 	}
-	if n, err := w.Records.CountHeld(ctx); err == nil {
-		obs.HeldUploads.Set(float64(n))
-	}
-	return nil
 }
 
 // fromLocations sorts an error from a location: one that may pass is not yet possible, and counts for nothing.

@@ -24,6 +24,7 @@ const (
 	RoleIngress Role = "ingress"
 	RoleWorker  Role = "worker"
 	RoleWeb     Role = "web"
+	RoleCopy    Role = "copy"
 	RoleMigrate Role = "migrate"
 )
 
@@ -160,7 +161,7 @@ func LoadDeployment(path string, role Role, log *slog.Logger) (*Deployment, erro
 
 // parseDeployment is LoadDeployment without reading files.
 func parseDeployment(b []byte, role Role) (*Deployment, error) {
-	if role != RoleIngress && role != RoleWorker && role != RoleWeb && role != RoleMigrate {
+	if !slices.Contains([]Role{RoleIngress, RoleWorker, RoleWeb, RoleCopy, RoleMigrate}, role) {
 		return nil, fmt.Errorf("config: unknown role %q", role)
 	}
 	d := defaultDeployment()

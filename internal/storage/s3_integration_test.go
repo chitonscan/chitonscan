@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -393,34 +394,46 @@ func TestMoveS3StoreRejectsCondition(t *testing.T) {
 	}
 }
 
-// A location is up when its credentials file can be read and each of its storages answers.
+// A location is up when its credentials file can be read and each of its storages answers. A probe of S3 leaves volumes
+// out and a probe of volumes S3 storages; a location with both kinds is in both answers, each judging its own.
 func TestProbe(t *testing.T) {
 	e := newEnv(t)
 	to := config.Setting{To: &e.store}
 	vol := config.Setting{To: &config.Storage{Path: e.dir}}
 	del := config.Setting{Delete: true}
-	e.cfg.Locations = map[string]config.Location{
-		"tagged": e.tagLocation(),
-		"moved":  {Name: "moved", Flow: config.FlowMove, Clean: to, PUA: vol, Infected: del, Unsure: del},
+	mixed := config.Location{Name: "mixed", Flow: config.FlowMove, Clean: to, PUA: vol, Infected: del, Unsure: del}
+	disk := config.Location{Name: "disk", Flow: config.FlowMove, Clean: vol, PUA: del, Infected: del, Unsure: del}
+	e.cfg.Locations = map[string]config.Location{"tagged": e.tagLocation(), "mixed": mixed, "disk": disk}
+	probe := func(volumes bool, want map[string]bool) {
+		t.Helper()
+		if got := e.l.Probe(t.Context(), volumes); !maps.Equal(got, want) {
+			t.Errorf("probe of volumes %v: %v, want %v", volumes, got, want)
+		}
 	}
-	if got := e.l.Probe(t.Context()); !got["tagged"] || !got["moved"] {
-		t.Fatalf("probe: %v", got)
-	}
-	gone := e.store
-	gone.URL = strings.Replace(gone.URL, e.bucket, "no-such-bucket-"+e.bucket, 1)
-	e.cfg.Locations["tagged"] = config.Location{Name: "tagged", Flow: config.FlowTag, Store: &gone}
-	vol.To = &config.Storage{Path: filepath.Join(e.dir, "nowhere")}
-	e.cfg.Locations["moved"] = config.Location{Name: "moved", Flow: config.FlowMove, Clean: to, PUA: vol}
-	if got := e.l.Probe(t.Context()); got["tagged"] || got["moved"] {
-		t.Errorf("a location that is not there answered: %v", got)
-	}
+	probe(false, map[string]bool{"tagged": true, "mixed": true})
+	probe(true, map[string]bool{"mixed": true, "disk": true})
+
+	// A volume directory that is missing.
+	gone := config.Setting{To: &config.Storage{Path: filepath.Join(e.dir, "nowhere")}}
+	mixed.PUA, disk.Clean = gone, gone
+	e.cfg.Locations = map[string]config.Location{"tagged": e.tagLocation(), "mixed": mixed, "disk": disk}
+	probe(false, map[string]bool{"tagged": true, "mixed": true})
+	probe(true, map[string]bool{"mixed": false, "disk": false})
+
+	// A bucket that is missing.
+	elsewhere := e.store
+	elsewhere.URL = strings.Replace(elsewhere.URL, e.bucket, "no-such-bucket-"+e.bucket, 1)
+	mixed.PUA, mixed.Clean = vol, config.Setting{To: &elsewhere}
+	e.cfg.Locations = map[string]config.Location{"tagged": {Name: "tagged", Flow: config.FlowTag, Store: &elsewhere}, "mixed": mixed}
+	probe(false, map[string]bool{"tagged": false, "mixed": false})
+	probe(true, map[string]bool{"mixed": true})
+
+	// No credentials file.
 	if err := os.Remove(e.creds); err != nil {
 		t.Fatal(err)
 	}
-	e.cfg.Locations["tagged"] = e.tagLocation()
-	if got := e.l.Probe(t.Context()); got["tagged"] {
-		t.Error("up without its credentials file")
-	}
+	e.cfg.Locations = map[string]config.Location{"tagged": e.tagLocation()}
+	probe(false, map[string]bool{"tagged": false})
 }
 
 // The credentials file is read for each request: a changed one is used by the next, and a missing one is

@@ -435,6 +435,18 @@ var queueOf = map[string]string{
 	KindLost: "maintenance", KindRetention: "maintenance", KindStorage: "maintenance",
 }
 
+// queueCopy is the queue of the place tasks that touch a volume, which only the copy worker takes.
+const queueCopy = "copy"
+
+// queue is the queue t goes on; false for a kind that is not known.
+func (t Task) queue() (string, bool) {
+	if t.Kind == KindPlace && t.Volume {
+		return queueCopy, true
+	}
+	q, ok := queueOf[t.Kind]
+	return q, ok
+}
+
 // Task is a task to queue.
 type Task struct {
 	Kind    string // prepare, scan, scan:resume, part, finish, place, callback, lost, retention, storage
@@ -442,6 +454,7 @@ type Task struct {
 	N       int             // part number, for a part
 	Payload json.RawMessage // what a part covers; what to place; the callback's address and body
 	Period  string          // the period's start, for a periodic task
+	Volume  bool            // a place task that touches a volume
 }
 
 // envelope is asynq's payload: the task, and when it was queued, for queue_wait_seconds.
@@ -465,7 +478,7 @@ func (t Task) id() string {
 func (c *Client) Enqueue(ctx context.Context, t Task) error { return c.enqueue(ctx, t) }
 
 func (c *Client) enqueue(ctx context.Context, t Task, opts ...asynq.Option) error {
-	q, ok := queueOf[t.Kind]
+	q, ok := t.queue()
 	if !ok {
 		return fmt.Errorf("queue: unknown task kind %q", t.Kind)
 	}

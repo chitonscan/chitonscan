@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"golang.org/x/sync/errgroup"
 
@@ -26,8 +27,8 @@ type role struct {
 
 // serve starts a server role and runs it until ctx ends or one of its parts fails.
 func serve(ctx context.Context, e env) error {
-	if e.role != config.RoleIngress && e.role != config.RoleWorker && e.role != config.RoleWeb {
-		return fmt.Errorf("CHITOND_ROLE is %q: chitond with no command starts ingress, worker or web", e.role)
+	if !slices.Contains([]config.Role{config.RoleIngress, config.RoleWorker, config.RoleWeb, config.RoleCopy}, e.role) {
+		return fmt.Errorf("CHITOND_ROLE is %q: chitond with no command starts ingress, worker, web or copy", e.role)
 	}
 	dep, log, pool, err := e.open(ctx, true)
 	if err != nil {
@@ -56,6 +57,8 @@ func serve(ctx context.Context, e env) error {
 		r, err = workerRole(deps, config.ClamdConfigDir)
 	case config.RoleWeb:
 		r, err = webRole(deps)
+	case config.RoleCopy:
+		r, err = copyRole(deps)
 	}
 	if err != nil {
 		return err

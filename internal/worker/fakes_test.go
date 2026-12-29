@@ -48,6 +48,9 @@ type fake struct {
 	rows       map[string]records.Completion
 	scans      map[string]*records.Scan   // the rows as Get gives them
 	payloads   map[string]json.RawMessage // kind:scan
+	volume     map[string]bool            // kind:scan of the tasks queued with Volume
+	waiting    map[string]bool            // the scans whose copy no one has taken
+	placements []records.Placement        // what SetPlacement was given
 	admitted   []queue.Admission
 	unfinished []records.Scan
 	running    map[string]bool
@@ -169,6 +172,12 @@ func (f *fake) Enqueue(_ context.Context, t queue.Task) error {
 	defer f.mu.Unlock()
 	f.tasks = append(f.tasks, t.Kind+":"+t.ScanID)
 	f.payloads[t.Kind+":"+t.ScanID] = t.Payload
+	if t.Volume {
+		if f.volume == nil {
+			f.volume = map[string]bool{}
+		}
+		f.volume[t.Kind+":"+t.ScanID] = true
+	}
 	return nil
 }
 
@@ -516,6 +525,21 @@ func (f *fake) TaskQueued(_ context.Context, kind, id string) (bool, error) {
 	return f.queued(kind, id), nil
 }
 
+func (f *fake) DropWaitingCopy(_ context.Context, id string) (bool, error) {
+	if err := f.failure("DropWaitingCopy"); err != nil {
+		return false, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.waiting[id] {
+		return false, nil
+	}
+	delete(f.waiting, id)
+	f.tasks = slices.DeleteFunc(f.tasks, func(t string) bool { return t == queue.KindPlace+":"+id })
+	f.calls = append(f.calls, "DropWaitingCopy "+id)
+	return true, nil
+}
+
 func (f *fake) Requeue(ctx context.Context, t queue.Task) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, "Requeue "+t.Kind+":"+t.ScanID)
@@ -774,6 +798,7 @@ func (r recordsOf) SetPlacement(_ context.Context, id string, p records.Placemen
 	if s == nil {
 		return records.ErrNotFound
 	}
+	r.placements = append(r.placements, p)
 	s.Placement = p.State
 	s.HeldUntil = p.HeldUntil
 	if p.State == placementDone || p.State == placementDiscard {

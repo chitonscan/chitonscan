@@ -258,6 +258,7 @@ type idOptions struct {
 	append   map[string]string // what is added to a role's deployment file, by name
 	compose  []string          // more compose files, merged with the profile
 	env      []string          // more environment for compose
+	services []string          // more services to start with the application's
 	// beforeApp runs once the services the application needs are up and before it starts: a test makes its buckets here.
 	beforeApp func(t *testing.T)
 }
@@ -326,7 +327,7 @@ func startIdentityStack(t *testing.T, o idOptions) *idStack {
 	if o.beforeApp != nil {
 		o.beforeApp(t)
 	}
-	s.run(t, "up", "-d", "worker", "ingress", "web-a", "web-b")
+	s.run(t, append([]string{"up", "-d", "worker", "ingress", "web-a", "web-b"}, o.services...)...)
 	health := &http.Client{Timeout: 5 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
 	output := func(service string) func() string { return func() string { return s.logs(service) } }
