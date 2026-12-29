@@ -87,7 +87,7 @@ func (s *Server) DropBadMetadata(ctx context.Context, raw string) map[string]str
 	return nil
 }
 
-// metadataOf reads the JSON of metadata, from a header or from the body of a reference, and checks it.
+// metadataOf reads the JSON of metadata, from a header, and checks it.
 func metadataOf(raw []byte) (map[string]string, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) > maxMetadata {

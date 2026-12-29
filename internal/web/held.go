@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/chitonscan/chitonscan/internal/audit"
+	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/identity"
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
@@ -38,21 +40,41 @@ func (s *Server) subjectFor(ctx context.Context, p identity.Principal, ref ident
 	return storage.Subject{Username: username, GroupIDs: groups}, err
 }
 
-// destinations is, for each location the upload's owner is offered, where the held upload would land if moved there.
-// It is
-// computed by storage.Destination, which also plans a placement when a scan completes, so that the page never works
-// it out for itself.
+// keptAt is where a held upload is kept, for one in a tag location, and whether it is in one.
+func keptAt(row *records.Scan) (storage.At, bool, error) {
+	var at storage.At
+	if len(row.StoredAt) == 0 {
+		return at, false, nil
+	}
+	if err := json.Unmarshal(row.StoredAt, &at); err != nil {
+		return at, false, fmt.Errorf("web: scan %s: stored_at: %w", row.ID, err)
+	}
+	return at, true, nil
+}
+
+// destinations is, for each move location the upload's owner is offered, whether the held upload would be kept or
+// deleted there, by the function that also plans a placement when a scan completes, so that the page never works it
+// out for itself. An upload in a tag location is tagged where it is, so there is nothing to choose.
 func (s *Server) destinations(r *http.Request, p identity.Principal, row *records.Scan,
 	ref identity.ScanRef) ([]Destination, error) {
+	out := []Destination{}
+	if len(row.StoredAt) > 0 {
+		return out, nil
+	}
 	subject, err := s.subjectFor(r.Context(), p, ref)
 	if err != nil {
 		return nil, fromIdentity(err)
 	}
-	out := []Destination{}
+	result := storage.Result(outcomeOf(row), row.Caution)
 	for _, loc := range s.Locations.Offered(subject) {
-		if loc.Deliver {
-			out = append(out, Destination{Storage: loc.Name, To: storage.Destination(loc, outcomeOf(row), row.Caution)})
+		if loc.Flow != config.FlowMove {
+			continue
 		}
+		to := toKeep
+		if storage.Plan(loc, result).Kind == storage.PlaceDelete {
+			to = toDelete
+		}
+		out = append(out, Destination{Storage: loc.Name, To: DestinationTo(to)})
 	}
 	return out, nil
 }
@@ -76,13 +98,20 @@ func (s *Server) heldToAct(r *http.Request, p identity.Principal) (*records.Scan
 	return row, ref, nil
 }
 
-// placeScan moves a held upload to a location its owner is offered. Where it goes follows its result, as at
-// completion: the location is the clean target, and storage.Destination gives the rest. A destination of delete makes
-// the move a discard.
+// placeScan places a held upload, going by its result as at completion. One kept in a tag location is tagged where it
+// is; any other is moved to the move location named, which its owner is offered. A result set to delete makes it a
+// discard.
 func (s *Server) placeScan(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
 	row, ref, err := s.heldToAct(r, p)
 	if err != nil {
 		return err
+	}
+	at, kept, err := keptAt(row)
+	if err != nil {
+		return err
+	}
+	if kept {
+		return s.tagHeld(w, r, p, row, ref, at)
 	}
 	var req PlaceRequest
 	if err := decode(w, r, &req); err != nil {
@@ -93,21 +122,18 @@ func (s *Server) placeScan(w http.ResponseWriter, r *http.Request, p identity.Pr
 	if err != nil {
 		return fromIdentity(err)
 	}
-	switch err := s.Locations.Check(req.Storage, name, storage.Deliver, subject); {
-	case err == nil:
-	case errors.Is(err, storage.ErrNotOffered):
+	loc, err := s.Locations.Check(req.Storage, name, subject)
+	switch {
+	case errors.Is(err, storage.ErrNotOffered), err == nil && loc.Flow != config.FlowMove:
 		return problem.New(problem.StorageNotOffered)
-	case errors.Is(err, storage.ErrCapability):
-		return problem.New(problem.StorageCapability)
 	case errors.Is(err, storage.ErrBadPath):
 		return problem.With(problem.Schema, "the name is relative, with no empty, . or .. segment and no control "+
 			"character, at most 255 bytes a segment and 1,024 in all")
-	default:
+	case err != nil:
 		return err
 	}
-	loc, _ := s.Locations.Location(req.Storage) // Check found it
-	to := storage.Destination(loc, outcomeOf(row), row.Caution)
-	if to == "delete" {
+	t := storage.Plan(loc, storage.Result(outcomeOf(row), row.Caution))
+	if t.Kind == storage.PlaceDelete {
 		return s.claimAndQueue(w, r, p, row, ref, storage.PlaceTask{Kind: storage.PlaceDiscard},
 			audit.ScanDiscard, scanDetail{})
 	}
@@ -117,9 +143,32 @@ func (s *Server) placeScan(w http.ResponseWriter, r *http.Request, p identity.Pr
 	if name == "" {
 		name = row.ID
 	}
-	return s.claimAndQueue(w, r, p, row, ref, storage.PlaceTask{Kind: storage.PlaceDeliver, To: to, Name: name,
-		SHA256: deref(row.SHA256), Size: derefInt(row.Size), ByUser: true},
-		audit.ScanRelease, scanDetail{Storage: req.Storage, Name: name})
+	t.Name, t.SHA256, t.Size, t.ByUser = name, deref(row.SHA256), derefInt(row.Size), true
+	return s.claimAndQueue(w, r, p, row, ref, t, audit.ScanRelease, scanDetail{Storage: req.Storage, Name: name})
+}
+
+// tagHeld places a held upload that is kept in a tag location: its location, as it is now, says what its result has
+// done to it. A location that has gone, or no longer tags, is not one it can be placed at.
+func (s *Server) tagHeld(w http.ResponseWriter, r *http.Request, p identity.Principal, row *records.Scan,
+	ref identity.ScanRef, at storage.At) error {
+	loc, ok := s.Config().Locations[deref(row.Storage)]
+	if !ok || loc.Flow != config.FlowTag {
+		return problem.New(problem.StorageNotOffered)
+	}
+	result := storage.Result(outcomeOf(row), row.Caution)
+	t := storage.Plan(loc, result)
+	if t.Kind == storage.PlaceDelete {
+		return s.claimAndQueue(w, r, p, row, ref, storage.PlaceTask{Kind: storage.PlaceDiscard, At: at},
+			audit.ScanDiscard, scanDetail{})
+	}
+	signatures := make([]string, len(row.Findings))
+	for i, f := range row.Findings {
+		signatures[i] = f.Signature
+	}
+	t.At, t.ByUser = at, true
+	t.Tags = storage.Tags{Outcome: result, ScanID: row.ID, SHA256: deref(row.SHA256),
+		Signatures: storage.JoinSignatures(signatures)}
+	return s.claimAndQueue(w, r, p, row, ref, t, audit.ScanRelease, scanDetail{Storage: loc.Name, Name: at.Name})
 }
 
 // discardScan discards a held upload.
@@ -128,7 +177,11 @@ func (s *Server) discardScan(w http.ResponseWriter, r *http.Request, p identity.
 	if err != nil {
 		return err
 	}
-	return s.claimAndQueue(w, r, p, row, ref, storage.PlaceTask{Kind: storage.PlaceDiscard},
+	at, _, err := keptAt(row)
+	if err != nil {
+		return err
+	}
+	return s.claimAndQueue(w, r, p, row, ref, storage.PlaceTask{Kind: storage.PlaceDiscard, At: at},
 		audit.ScanDiscard, scanDetail{})
 }
 

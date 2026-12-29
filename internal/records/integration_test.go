@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -996,6 +998,59 @@ func TestClaimHeld(t *testing.T) {
 	}
 	if row, _ := e.worker.Get(ctx, done.ID); row.Placement != "done" {
 		t.Errorf("a row that is not pending is left as it is: %s", row.Placement)
+	}
+}
+
+// Of claims made at once, one wins: a double request, or a placing and a discard together, cannot both act.
+func TestClaimHeldOnce(t *testing.T) {
+	e := newEnv(t)
+	for range 10 {
+		held := e.placementOf(t, "held", nil)
+		var wg sync.WaitGroup
+		var won atomic.Int32
+		for range 2 {
+			wg.Go(func() {
+				ok, err := e.worker.ClaimHeld(t.Context(), held.ID, nil)
+				if err != nil {
+					t.Error(err)
+				}
+				if ok {
+					won.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if n := won.Load(); n != 1 {
+			t.Fatalf("%d claims won", n)
+		}
+	}
+}
+
+// stored_at is written by done and discarded, nil being NULL, and kept by the other states.
+func TestStoredAt(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	s := e.placementOf(t, "pending", nil)
+	at := func() string {
+		t.Helper()
+		row, err := e.worker.Get(ctx, s.ID)
+		must(t, err)
+		return string(row.StoredAt)
+	}
+	must(t, e.worker.SetStored(ctx, s.ID, []byte(`{"name": "a"}`)))
+	for _, state := range []string{"held", "pending"} {
+		must(t, e.worker.SetPlacement(ctx, s.ID, Placement{State: state}))
+		if got := at(); got != `{"name": "a"}` {
+			t.Errorf("%s: stored_at %q", state, got)
+		}
+	}
+	must(t, e.worker.SetPlacement(ctx, s.ID, Placement{State: "done", StoredAt: []byte(`{"name": "b"}`)}))
+	if got := at(); got != `{"name": "b"}` {
+		t.Errorf("done: stored_at %q", got)
+	}
+	must(t, e.worker.SetPlacement(ctx, s.ID, Placement{State: "discarded"}))
+	if got := at(); got != "" {
+		t.Errorf("discarded: stored_at %q", got)
 	}
 }
 

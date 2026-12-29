@@ -20,7 +20,6 @@ var encrypted = []struct{ table, key, column string }{
 	{"users", "id", "totp_secret"},
 	{"oidc_grants", "user_id", "refresh"},
 	{"api_tokens", "id", "callback_secret"},
-	{"storage_locations", "name", "credentials"},
 }
 
 const rekeyBatch = 500

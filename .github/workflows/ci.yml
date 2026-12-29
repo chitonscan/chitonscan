@@ -131,7 +131,7 @@ jobs:
       - name: Deployed test
         run: go test -tags deployed -timeout 30m -run '^TestDeployedSignIn$' -v -count=1 ./cmd/chitond
 
-  # Storage as deployed: the sign-in project with S3 buckets, storage locations and a volume of its own. Its last check waits for the
+  # Storage as deployed: the sign-in project with a bucket, storage locations and S3 keys of its own. Its last check waits for the
   # provider to show a user's removal, which takes up to two refresh intervals plus a margin, while the others run.
   deployed-storage:
     name: 'deployed: storage (${{ matrix.arch }})'

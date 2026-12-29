@@ -3,6 +3,7 @@ package frontdoor
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/problem"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 	"github.com/chitonscan/chitonscan/internal/store"
 )
 
@@ -44,14 +46,13 @@ type upload struct {
 	boundary string // empty for a stream
 	name     string // the name parameter
 	async    bool
-	// storage is the clean target of an interactive upload; target is the upload's name.
+	// storage is the location the upload is given to, if any; target is the upload's name.
 	storage, target string
-	reference       bool // a scan of an artefact in a storage location: JSON
 	metadata        map[string]string
 }
 
-// parse reads the query parameters and the content type, and refuses what a token may not ask for in a query.
-func parse(r *http.Request, p identity.Principal) (upload, error) {
+// parse reads the query parameters and the content type.
+func parse(r *http.Request) (upload, error) {
 	q := r.URL.Query()
 	u := upload{name: q.Get("name")}
 	switch q.Get("async") {
@@ -64,15 +65,7 @@ func parse(r *http.Request, p identity.Principal) (upload, error) {
 	if !validName(u.name) {
 		return u, problem.With(problem.Schema, "name is at most 255 characters, none of them a control character")
 	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err == nil && mediaType == "application/json" {
-		// A reference gives its metadata in its body.
-		if len(r.Header.Values("metadata")) > 0 {
-			return u, problem.With(problem.Schema, "a scan by reference gives metadata in its body, not in a header")
-		}
-		u.reference = true
-		return u, nil
-	}
+	var err error
 	switch values := r.Header.Values("metadata"); len(values) {
 	case 0:
 	case 1:
@@ -82,12 +75,9 @@ func parse(r *http.Request, p identity.Principal) (upload, error) {
 	default:
 		return u, problem.With(problem.Schema, "metadata is given once")
 	}
-	// A session's upload is delivered to a storage location, which admit requires; a token's is not.
-	switch session, loc := p.Kind == identity.KindSession, q.Get("storage"); {
-	case session:
-		u.storage, u.target = loc, u.name
-	case q.Has("storage"):
-		return u, problem.New(problem.StorageNotAllowed)
+	// A session's upload is given to a storage location, which admit requires; a token's may be.
+	if u.storage = q.Get("storage"); u.storage != "" {
+		u.target = u.name
 	}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	switch {
@@ -108,12 +98,9 @@ func validName(name string) bool {
 // submit answers POST /v1/scans with an upload or a stream: it reads the request, admits the scan as Submit does, and
 // answers with the result if it comes within api.sync_wait, and otherwise with 202.
 func (s *Server) submit(w http.ResponseWriter, r *http.Request, p identity.Principal) error {
-	u, err := parse(r, p)
+	u, err := parse(r)
 	if err != nil {
 		return err
-	}
-	if u.reference {
-		return s.reference(w, r, p)
 	}
 	sub := Submission{
 		Name: u.name, Group: r.URL.Query().Get("group"), Storage: u.storage, Target: u.target,
@@ -135,6 +122,12 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, p identity.Princ
 	return nil
 }
 
+// received is a body that has been stored: its hashes and, for one written to a tag location, where.
+type received struct {
+	store.Hashes
+	at storage.At
+}
+
 // receiveOne takes one of the pod's upload places, admits the scan and stores its body. On any failure the scan is
 // given up.
 func (s *Server) receiveOne(
@@ -142,28 +135,29 @@ func (s *Server) receiveOne(
 	p identity.Principal,
 	owner identity.Owner,
 	sub Submission,
+	loc config.Location,
 	settings config.Settings,
-) (*records.Scan, store.Hashes, error) {
+) (*records.Scan, received, error) {
 	select {
 	case s.uploads <- struct{}{}:
 		defer func() { <-s.uploads }()
 	default:
-		return nil, store.Hashes{}, problem.New(problem.Uploads)
+		return nil, received{}, problem.New(problem.Uploads)
 	}
 
 	row, err := s.reserve(ctx, p, owner, sub, settings)
 	if err != nil {
-		return nil, store.Hashes{}, err
+		return nil, received{}, err
 	}
-	hashes, inserted, err := s.receive(ctx, row, sub, int64(settings.ScanMaxTotalBytes))
+	got, inserted, err := s.receive(ctx, row, sub, loc, int64(settings.ScanMaxTotalBytes))
 	if err != nil {
-		if !s.giveUp(ctx, row.ID) && inserted {
+		if !s.giveUp(ctx, row) && inserted {
 			// Decided while it was arriving, which only a cancel does: it is finished, not given up.
 			s.accepted(ctx, row, sub.Resume)
 		}
-		return nil, store.Hashes{}, err
+		return nil, received{}, err
 	}
-	return row, hashes, nil
+	return row, got, nil
 }
 
 func nonEmpty(s string) *string {
@@ -201,7 +195,7 @@ func (s *Server) reserve(ctx context.Context, p identity.Principal, owner identi
 		ScanID: id.String(), Owner: ownerID, QueueLimit: settings.AdmissionQueueLimit,
 		OwnerShare: settings.AdmissionOwnerShare,
 		Record: queue.Job{Group: owner.Group, Submitter: submitter, Via: via, Storage: sub.Storage, Target: sub.Target,
-			Ref: sub.Reference, QueuedUntil: now.Add(time.Duration(settings.ScanMaxWait)).Unix()},
+			QueuedUntil: now.Add(time.Duration(settings.ScanMaxWait)).Unix()},
 	}
 	if hook := sub.Webhook; hook != nil {
 		res.JobID = hook.JobID
@@ -224,7 +218,7 @@ func (s *Server) reserve(ctx context.Context, p identity.Principal, owner identi
 	row := &records.Scan{
 		ID: id.String(), GroupID: nonEmpty(owner.Group), Via: via, State: "received", UserID: nonEmpty(owner.ID),
 		TokenID: nonEmpty(p.TokenID), Submitter: p.Name, FileName: nonEmpty(sub.Name), Placement: placementNone,
-		Storage: nonEmpty(sub.Storage), Target: nonEmpty(sub.Target), ByReference: sub.Reference, ReceivedAt: now.UTC(),
+		Storage: nonEmpty(sub.Storage), Target: nonEmpty(sub.Target), ReceivedAt: now.UTC(),
 		Metadata: sub.Metadata,
 	}
 	if sub.Webhook != nil {
@@ -255,16 +249,18 @@ func (b *bodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// receive inserts the scan's row and stores its artefact, within upload_timeout. A multipart upload's row is inserted
+// receive inserts the scan's row and stores its artefact, in a tag location or the working bucket, within
+// upload_timeout. A multipart upload's row is inserted
 // once the file part's header has been read, so that it has the file name. It reports whether the row was inserted.
-func (s *Server) receive(reqCtx context.Context, row *records.Scan, sub Submission, max int64) (store.Hashes,
-	bool, error) {
+func (s *Server) receive(reqCtx context.Context, row *records.Scan, sub Submission, loc config.Location,
+	max int64) (received, bool, error) {
+	none := received{}
 	ctx, cancel := context.WithTimeout(reqCtx, s.uploadTimeout)
 	defer cancel()
 	// A read that is waiting for the client does not see the context.
 	if setDeadline := sub.SetReadDeadline; setDeadline != nil {
 		if err := setDeadline(time.Now().Add(s.uploadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			return store.Hashes{}, false, fmt.Errorf("frontdoor: the upload's deadline: %w", err)
+			return none, false, fmt.Errorf("frontdoor: the upload's deadline: %w", err)
 		}
 		defer func() { _ = setDeadline(time.Time{}) }()
 	}
@@ -287,10 +283,10 @@ func (s *Server) receive(reqCtx context.Context, row *records.Scan, sub Submissi
 		parts = multipart.NewReader(body, sub.Boundary)
 		part, err := s.filePart(ctx, parts, row.ID)
 		if err != nil {
-			return store.Hashes{}, false, failed(err)
+			return none, false, failed(err)
 		}
 		if !validName(part.FileName()) {
-			return store.Hashes{}, false, problem.With(
+			return none, false, problem.With(
 				problem.Schema,
 				"the file name is at most 255 characters, with no control character",
 			)
@@ -302,35 +298,52 @@ func (s *Server) receive(reqCtx context.Context, row *records.Scan, sub Submissi
 		artefact = part
 	}
 	if err := s.insert(ctx, row); err != nil {
-		return store.Hashes{}, false, failed(err)
+		return none, false, failed(err)
 	}
 	if len(sub.Passwords) > 0 {
 		if err := s.Queue.StorePasswords(ctx, row.ID, sub.Passwords); err != nil {
-			return store.Hashes{}, true, problem.Down(problem.DepValkey, err)
+			return none, true, problem.Down(problem.DepValkey, err)
 		}
 	}
 
 	source := &bodyReader{r: artefact}
-	hashes, err := s.Store.Put(ctx, "artefacts/"+row.ID+"/original", source, max)
+	var got received
+	var err error
+	if loc.Flow == config.FlowTag {
+		got.at, got.Hashes, err = s.Locations.Store(ctx, loc, sub.Target, row.ID, source, max)
+	} else {
+		got.Hashes, err = s.Store.Put(ctx, "artefacts/"+row.ID+"/original", source, max)
+	}
 	switch {
 	case errors.Is(err, store.ErrTooLarge):
-		return store.Hashes{}, true, problem.New(problem.TooLarge)
+		return none, true, problem.New(problem.TooLarge)
+	case errors.Is(err, storage.ErrTargetExists):
+		return none, true, problem.New(problem.TargetExists)
 	case err != nil && source.err != nil && body.err == nil:
 		// The part ended badly though the body did not: the multipart framing is wrong.
-		return store.Hashes{}, true, failed(&problem.Error{Code: problem.Schema, Detail: "the multipart body is malformed",
+		return none, true, failed(&problem.Error{Code: problem.Schema, Detail: "the multipart body is malformed",
 			Err: err})
 	case err != nil:
 		if body.err == nil && ctx.Err() == nil {
-			return store.Hashes{}, true, problem.Down(problem.DepS3, err)
+			return none, true, problem.Down(problem.DepS3, err)
 		}
-		return store.Hashes{}, true, failed(err)
+		return none, true, failed(err)
+	}
+	if loc.Flow == config.FlowTag {
+		// The row has it first, so that a failure from here on deletes it from where it is.
+		if row.StoredAt, err = json.Marshal(got.at); err != nil {
+			return none, true, fmt.Errorf("frontdoor: the upload's address: %w", err)
+		}
+		if err := s.Records.SetStored(ctx, row.ID, row.StoredAt); err != nil {
+			return none, true, failed(problem.Down(problem.DepDatabase, err))
+		}
 	}
 	if parts != nil {
 		if _, err := parts.NextRawPart(); !errors.Is(err, io.EOF) {
-			return store.Hashes{}, true, failed(problem.With(problem.Schema, "the file part is the last"))
+			return none, true, failed(problem.With(problem.Schema, "the file part is the last"))
 		}
 	}
-	return hashes, true, nil
+	return got, true, nil
 }
 
 // filePart reads a multipart body up to its file, keeping the archive password given before it.
@@ -363,7 +376,8 @@ func (s *Server) filePart(ctx context.Context, parts *multipart.Reader, id strin
 
 // giveUp takes back the reservation of an upload that failed, with its row and what was stored. It returns false for a
 // scan that has been decided meanwhile, which is not given up. Whatever it cannot do, the lost-scan check does.
-func (s *Server) giveUp(ctx context.Context, id string) bool {
+func (s *Server) giveUp(ctx context.Context, row *records.Scan) bool {
+	id := row.ID
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	err := s.Queue.Release(ctx, id)
@@ -375,12 +389,23 @@ func (s *Server) giveUp(ctx context.Context, id string) bool {
 		s.Log.Warn("frontdoor: a reservation not released", "scan", id, "error", err)
 		return true
 	}
-	s.discard(ctx, id)
+	s.discard(ctx, row)
 	return true
 }
 
-// discard deletes the row and the objects of a scan that was never accepted.
-func (s *Server) discard(ctx context.Context, id string) {
+// discard deletes the row and the objects of a scan that was never accepted, from wherever they were stored.
+func (s *Server) discard(ctx context.Context, row *records.Scan) {
+	id := row.ID
+	if len(row.StoredAt) > 0 {
+		var at storage.At
+		err := json.Unmarshal(row.StoredAt, &at)
+		if err == nil {
+			err = s.Locations.Delete(ctx, at)
+		}
+		if err != nil {
+			s.Log.Warn("frontdoor: a released scan's upload not deleted", "scan", id, "error", err)
+		}
+	}
 	if err := s.Records.Delete(ctx, id); err != nil {
 		s.Log.Warn("frontdoor: a released scan's row not deleted", "scan", id, "error", err)
 	}
@@ -408,7 +433,7 @@ func (s *Server) enqueue(ctx context.Context, t queue.Task) {
 
 // finish moves a stored upload to active and queues it. It subscribes to the scan's end before it queues it when the
 // caller asked to wait and the scan is small enough, so that the end cannot be missed.
-func (s *Server) finish(ctx context.Context, sub Submission, row *records.Scan, hashes store.Hashes,
+func (s *Server) finish(ctx context.Context, sub Submission, row *records.Scan, hashes received,
 	settings config.Settings) (*records.Scan, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
@@ -417,17 +442,18 @@ func (s *Server) finish(ctx context.Context, sub Submission, row *records.Scan, 
 		From: queue.PhaseReserved, To: queue.PhaseActive,
 		SHA256: hex.EncodeToString(hashes.SHA256), SHA1: hex.EncodeToString(hashes.SHA1),
 		MD5: hex.EncodeToString(hashes.MD5), Size: hashes.Size, Entropy: hashes.Entropy,
-		Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare},
+		// Set only for an upload in a tag location: the name it is kept under, and its ETag.
+		Set: queue.Job{Stage: queue.StagePrepare, Task: queue.KindPrepare, Target: hashes.at.Name, ETag: hashes.at.ETag},
 	})
 	decided := errors.Is(err, queue.ErrAlreadyDecided)
 	switch {
 	case err == nil || decided:
 	case errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrPhase):
 		// The lost-scan check released it, which it does only after upload_timeout.
-		s.discard(ctx, row.ID)
+		s.discard(ctx, row)
 		return nil, problem.New(problem.UploadTimeout)
 	default:
-		s.giveUp(ctx, row.ID)
+		s.giveUp(ctx, row)
 		return nil, problem.Down(problem.DepValkey, err)
 	}
 

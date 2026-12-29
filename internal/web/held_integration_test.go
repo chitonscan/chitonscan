@@ -35,7 +35,7 @@ func (q *requeues) Requeue(ctx context.Context, t queue.Task) error {
 func (h *harness) held(user, group, outcome string, caution bool) string {
 	h.t.Helper()
 	id := h.scan(user, group, "ui", "completed")
-	h.sql(fmt.Sprintf(`UPDATE scans SET outcome = '%s', caution = %v, placement = 'held', placement_reason = 'target_exists',
+	h.sql(fmt.Sprintf(`UPDATE scans SET outcome = '%s', caution = %v, placement = 'held', placement_reason = 'verify_failed',
 		target = 'mine.bin', sha256 = repeat('a', 64), completed_at = now() - interval '3 days' WHERE id = '%s'`,
 		outcome, caution, id))
 	return id
@@ -59,19 +59,18 @@ func placeTaskOf(t *testing.T, q *requeues, i int) storage.PlaceTask {
 	return p
 }
 
-// A held upload goes where its result would have sent it in the location the user chose; a target of delete is a
-// discard; the page is told where it will land before the user confirms.
+// A held upload goes where its result would have sent it in the move location the user chose; a result set to delete
+// is a discard; the page is told what each location does with it before the user confirms.
 func TestPlaceHeldUploadFollowsItsResult(t *testing.T) {
 	h := newHarness(t)
 	g := h.group()
 	me, viewer := h.as(), h.as()
 	h.member(me.id, g, "submit")
 	h.member(viewer.id, g, "view")
-	h.snap.Locations = map[string]config.Location{
-		"builds": {Name: "builds", Deliver: true, Groups: []string{g}, Unsure: "review", Infected: "quarantine"},
-		"drop":   {Name: "drop", Deliver: true, Groups: []string{g}, Unsure: "delete", Infected: "delete"},
-		"refs":   {Name: "refs", Reference: true, Groups: []string{g}},
-	}
+	builds, drop := moveLocation("builds", g), moveLocation("drop", g)
+	builds.Infected = config.Setting{To: &config.Storage{Path: "/quarantine"}}
+	drop.Unsure = config.Setting{Delete: true}
+	h.snap.Locations = map[string]config.Location{"builds": builds, "drop": drop, "tagged": tagLocation("tagged", g)}
 	q := &requeues{Queue: h.queue}
 	h.deps.Queue = q
 	h.srv = New(h.deps)
@@ -80,14 +79,14 @@ func TestPlaceHeldUploadFollowsItsResult(t *testing.T) {
 		outcome string
 		caution bool
 		builds  string // where the upload goes in builds
-		drop    string
+		drop    string // what drop does with it
 	}
 	for _, tc := range []want{
-		{"clean", false, "builds", "drop"},
-		{"pua", false, "builds", "drop"},
-		{"clean", true, "review", "delete"},
-		{"infected", false, "quarantine", "delete"},
-		{"failed", false, "review", "delete"}, // a cancelled or lost scan
+		{"clean", false, "/clean", "keep"},
+		{"pua", false, "/clean", "keep"},
+		{"clean", true, "/review", "delete"},
+		{"infected", false, "/quarantine", "delete"},
+		{"failed", false, "/review", "delete"}, // a cancelled or lost scan
 	} {
 		id := h.held(me.id, g, tc.outcome, tc.caution)
 		var d ScanDetail
@@ -97,10 +96,10 @@ func TestPlaceHeldUploadFollowsItsResult(t *testing.T) {
 			t.Fatalf("%s: the submitter cannot act: %+v", tc.outcome, d)
 		}
 		for _, dest := range *d.Destinations {
-			got[dest.Storage] = dest.To
+			got[dest.Storage] = string(dest.To)
 		}
-		if len(got) != 2 || got["builds"] != tc.builds || got["drop"] != tc.drop {
-			t.Errorf("%s caution=%v: destinations %v, want builds %q drop %q", tc.outcome, tc.caution, got, tc.builds, tc.drop)
+		if len(got) != 2 || got["builds"] != "keep" || got["drop"] != tc.drop {
+			t.Errorf("%s caution=%v: destinations %v, want builds keep drop %q", tc.outcome, tc.caution, got, tc.drop)
 		}
 		var v ScanDetail
 		h.do(&viewer, "GET", "/ui/api/scans/"+id, nil).into(t, &v)
@@ -114,9 +113,9 @@ func TestPlaceHeldUploadFollowsItsResult(t *testing.T) {
 			t.Fatalf("%s: %d %s", tc.outcome, a.status, a.body)
 		}
 		task := placeTaskOf(t, q, 0)
-		if task.Kind != storage.PlaceDeliver || task.To != tc.builds || task.Name != "mine.bin" || !task.ByUser ||
-			task.SHA256 == "" {
-			t.Errorf("%s: task %+v, want a delivery to %q", tc.outcome, task, tc.builds)
+		if task.Kind != storage.PlaceMove || task.Location != "builds" || task.To != (config.Storage{Path: tc.builds}) ||
+			task.Name != "mine.bin" || !task.ByUser || task.SHA256 == "" {
+			t.Errorf("%s: task %+v, want a move to %q", tc.outcome, task, tc.builds)
 		}
 		var moved ScanDetail
 		a.into(t, &moved)
@@ -125,7 +124,7 @@ func TestPlaceHeldUploadFollowsItsResult(t *testing.T) {
 		}
 	}
 
-	// A location whose target for the result is delete is a discard.
+	// A location whose setting for the result is delete is a discard.
 	id := h.held(me.id, g, "infected", false)
 	q.got = nil
 	if a := h.do(&me, "POST", "/ui/api/scans/"+id+"/place", map[string]string{"storage": "drop"}); a.status != http.StatusAccepted {
@@ -143,9 +142,9 @@ func TestPlaceAndDiscardRefusals(t *testing.T) {
 	h.member(me.id, g, "submit")
 	h.member(viewer.id, g, "view")
 	h.snap.Locations = map[string]config.Location{
-		"builds": {Name: "builds", Deliver: true, Groups: []string{g}},
-		"refs":   {Name: "refs", Reference: true, Groups: []string{g}},
-		"theirs": {Name: "theirs", Deliver: true, Groups: []string{"nobody"}},
+		"builds": moveLocation("builds", g),
+		"tagged": tagLocation("tagged", g),
+		"theirs": moveLocation("theirs", "nobody"),
 	}
 	q := &requeues{Queue: h.queue}
 	h.deps.Queue = q
@@ -162,7 +161,7 @@ func TestPlaceAndDiscardRefusals(t *testing.T) {
 	check("a viewer discards", h.do(&viewer, "POST", "/ui/api/scans/"+id+"/discard", nil), http.StatusForbidden, problem.PermissionInsufficient)
 	check("someone who cannot see it", place(&other, map[string]string{"storage": "builds"}), http.StatusNotFound, problem.NotFound)
 	check("a location not offered", place(&me, map[string]string{"storage": "theirs"}), http.StatusForbidden, problem.StorageNotOffered)
-	check("a location that takes no deliveries", place(&me, map[string]string{"storage": "refs"}), http.StatusUnprocessableEntity, problem.StorageCapability)
+	check("a tag location", place(&me, map[string]string{"storage": "tagged"}), http.StatusForbidden, problem.StorageNotOffered)
 	check("a bad name", place(&me, map[string]string{"storage": "builds", "name": "../x"}), http.StatusBadRequest, problem.Schema)
 	if len(q.got) != 0 || h.placement(id) != "held" {
 		t.Errorf("a refused request acted: %+v %s", q.got, h.placement(id))
@@ -191,7 +190,7 @@ func TestPlaceThatCannotBeQueuedIsPutBack(t *testing.T) {
 	g := h.group()
 	me := h.as()
 	h.member(me.id, g, "submit")
-	h.snap.Locations = map[string]config.Location{"builds": {Name: "builds", Deliver: true, Groups: []string{g}}}
+	h.snap.Locations = map[string]config.Location{"builds": moveLocation("builds", g)}
 	q := &requeues{Queue: h.queue, err: errors.New("valkey is down")}
 	h.deps.Queue = q
 	h.srv = New(h.deps)
@@ -221,7 +220,7 @@ func TestPlaceTwiceAtOnce(t *testing.T) {
 	g := h.group()
 	me := h.as()
 	h.member(me.id, g, "submit")
-	h.snap.Locations = map[string]config.Location{"builds": {Name: "builds", Deliver: true, Groups: []string{g}}}
+	h.snap.Locations = map[string]config.Location{"builds": moveLocation("builds", g)}
 	id := h.held(me.id, g, "clean", false)
 	results := make(chan int, 8)
 	for range cap(results) {
@@ -240,5 +239,60 @@ func TestPlaceTwiceAtOnce(t *testing.T) {
 	}
 	if won != 1 || lost != cap(results)-1 {
 		t.Errorf("%d won, %d lost", won, lost)
+	}
+}
+
+// A held upload kept in a tag location is tagged where it is, with no body; a result set to delete, and a discard,
+// delete it there. A location that has gone leaves only the discard.
+func TestPlaceHeldTagUpload(t *testing.T) {
+	h := newHarness(t)
+	g := h.group()
+	me := h.as()
+	h.member(me.id, g, "submit")
+	h.snap.Locations = map[string]config.Location{"tagged": tagLocation("tagged", g), "builds": moveLocation("builds", g)}
+	q := &requeues{Queue: h.queue}
+	h.deps.Queue = q
+	h.srv = New(h.deps)
+	at := storage.At{URL: "https://s3.example/tagged", Credentials: "keys", Name: "mine.bin", ETag: "e1"}
+	held := func(outcome string) string {
+		id := h.held(me.id, g, outcome, false)
+		h.sql(fmt.Sprintf(`UPDATE scans SET storage = 'tagged', stored_at = '{"url": "%s", "credentials": "keys",
+			"name": "mine.bin", "etag": "e1"}' WHERE id = '%s'`, at.URL, id))
+		return id
+	}
+
+	id := held("clean")
+	var d ScanDetail
+	h.do(&me, "GET", "/ui/api/scans/"+id, nil).into(t, &d)
+	if d.CanAct == nil || !*d.CanAct || d.Destinations == nil || len(*d.Destinations) != 0 {
+		t.Errorf("there is nothing to choose: %+v", d)
+	}
+	for _, tc := range []struct{ outcome, path, kind string }{
+		{"clean", "/place", storage.PlaceTag},
+		{"infected", "/place", storage.PlaceDiscard},
+		{"clean", "/discard", storage.PlaceDiscard},
+	} {
+		id, q.got = held(tc.outcome), nil
+		if a := h.do(&me, "POST", "/ui/api/scans/"+id+tc.path, nil); a.status != http.StatusAccepted {
+			t.Fatalf("%+v: %d %s", tc, a.status, a.body)
+		}
+		task := placeTaskOf(t, q, 0)
+		if task.Kind != tc.kind || task.At != at {
+			t.Errorf("%+v: task %+v", tc, task)
+		}
+		if tc.kind == storage.PlaceTag && (task.Location != "tagged" || !task.ByUser || task.Tags.Outcome != "clean" ||
+			task.Tags.ScanID != id || task.Tags.SHA256 == "") {
+			t.Errorf("tags: %+v", task)
+		}
+	}
+
+	delete(h.snap.Locations, "tagged")
+	id, q.got = held("clean"), nil
+	if a := h.do(&me, "POST", "/ui/api/scans/"+id+"/place", nil); a.status != http.StatusForbidden ||
+		a.problem(t) != problem.StorageNotOffered || h.placement(id) != "held" || len(q.got) != 0 {
+		t.Errorf("a location that has gone: %d %s", a.status, a.body)
+	}
+	if a := h.do(&me, "POST", "/ui/api/scans/"+id+"/discard", nil); a.status != http.StatusAccepted {
+		t.Errorf("and discarded: %d %s", a.status, a.body)
 	}
 }

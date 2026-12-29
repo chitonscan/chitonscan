@@ -3,6 +3,7 @@ package frontdoor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,9 +36,12 @@ type Auth interface {
 	Offering(ctx context.Context, p identity.Principal) (username string, groupIDs []string, err error)
 }
 
-// Locations is storage: whether a caller may use a location for what is asked.
+// Locations is storage: whether a caller may use a location, and the uploads written to a tag location.
 type Locations interface {
-	Check(name, path string, need storage.Capability, who storage.Subject) error
+	Check(location, name string, who storage.Subject) (config.Location, error)
+	Store(ctx context.Context, loc config.Location, name, scanID string, body io.Reader, max int64) (
+		storage.At, store.Hashes, error)
+	Delete(ctx context.Context, at storage.At) error
 }
 
 // Queue is queue.Client.
@@ -59,6 +63,7 @@ type Records interface {
 	Insert(ctx context.Context, s *records.Scan) error
 	Delete(ctx context.Context, scanID string) error
 	SetResume(ctx context.Context, scanID, callbackURL string) error
+	SetStored(ctx context.Context, scanID string, at json.RawMessage) error
 	Get(ctx context.Context, scanID string) (*records.Scan, error)
 	LatestBySHA256(ctx context.Context, sha256, userID string, groupIDs []string) (*records.Scan, error)
 	LatestSignatureVersion(ctx context.Context) (string, error)

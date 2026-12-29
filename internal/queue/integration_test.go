@@ -106,7 +106,7 @@ func TestJobRecordRoundTrip(t *testing.T) {
 	rdb := testValkey(t)
 	c := NewClient(rdb)
 	want := Job{ID: "s1", Phase: "active", Stage: "parts", Task: "scan:resume", Group: "g", Owner: "o", Submitter: "u",
-		Via: "webhook", Storage: "loc", Target: "a/b", Ref: true, Origin: `{"etag":"x"}`, InPlace: true,
+		Via: "webhook", Storage: "loc", Target: "a/b", ETag: `"x"`,
 		SHA256: "a", SHA1: "b", MD5: "c", Size: 1 << 40, Entropy: 7.951904585977, Format: "zip", Split: `{"stride":1}`, Profile: "p",
 		WebhookJSON: `{"url":"u"}`, NoCache: true, Outcome: "clean", Reason: "r", Placed: "held", QueuedUntil: 1,
 		Deadline: 2, WaitUntil: 3, ExpiresAt: 4, JobID: "j"}

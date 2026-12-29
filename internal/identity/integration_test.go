@@ -445,9 +445,9 @@ func TestLevels(t *testing.T) {
 		t.Errorf("review member submitting: %v", err)
 	}
 	// One above the existing ones can do everything below it.
-	e.sql(t, "INSERT INTO permission_levels VALUES ('manage', 30)")
+	e.sql(t, "INSERT INTO permission_levels VALUES ('manage', 40)")
 	e.member(t, u, g, "manage")
-	if rank(p, g) != 30 {
+	if rank(p, g) != 40 {
 		t.Errorf("manage rank %d", rank(p, g))
 	}
 	must(t, e.web.CanView(ctx, p, scan))

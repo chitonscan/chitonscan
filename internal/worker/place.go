@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"strings"
-	"unicode"
 
 	"github.com/chitonscan/chitonscan/internal/config"
 	"github.com/chitonscan/chitonscan/internal/obs"
@@ -19,22 +17,15 @@ import (
 	"github.com/chitonscan/chitonscan/internal/store"
 )
 
-// Locations is storage: delivering to a location, reading and recording at one, and probing them.
+// Locations is storage: placing uploads at a location, reading one kept there, and probing them.
 type Locations interface {
-	Deliver(ctx context.Context, src storage.Source, to config.Location, name string, h storage.Hashes) error
-	Open(ctx context.Context, loc config.Location, path string) (storage.Reader, storage.Origin, error)
-	Pinned(loc config.Location, path string, o storage.Origin) (storage.Reader, error)
-	Record(ctx context.Context, loc config.Location, path string, o storage.Origin, r storage.Outcome) error
+	Move(ctx context.Context, src storage.Source, to config.Storage, name, scanID string, h storage.Hashes) (
+		storage.At, error)
+	Tag(ctx context.Context, at storage.At, t storage.Tags) error
+	Delete(ctx context.Context, at storage.At) error
+	Reader(at storage.At, size int64) storage.Reader
 	Probe(ctx context.Context) map[string]bool
 }
-
-// The kinds of a place task, and the task, which storage defines because the web role makes it too.
-const (
-	placeDeliver = storage.PlaceDeliver
-	placeRecord  = storage.PlaceRecord
-	placeHold    = storage.PlaceHold
-	placeDiscard = storage.PlaceDiscard
-)
 
 type placeTask = storage.PlaceTask
 
@@ -47,121 +38,79 @@ const (
 
 // The values of a scan's placement.
 const (
-	placementNone    = "none"
 	placementPending = "pending"
 	placementDone    = "done"
-	placementFailed  = "failed"
 	placementHeld    = "held"
 	placementDiscard = "discarded"
 	placementExpired = "expired"
 )
 
-// maxSignatures is the longest value of the signatures tag, which S3 limits.
-const maxSignatures = 256
+// stored is where a scan's upload is kept in a tag location; false for an upload in the working bucket.
+func stored(row *records.Scan) (storage.At, bool, error) {
+	var at storage.At
+	if len(row.StoredAt) == 0 {
+		return at, false, nil
+	}
+	if err := json.Unmarshal(row.StoredAt, &at); err != nil {
+		return at, false, fmt.Errorf("worker: scan %s: stored_at: %w", row.ID, err)
+	}
+	return at, true, nil
+}
 
-// signatures are the names of the signatures a result found, each once, in order, separated by a space. S3 allows a tag
-// only letters, digits and "_ . : / = + - @" (and spaces), so any other character in a name becomes "_". Where they do
-// not fit the tag they are cut at a whole signature and end with the count of those left out: "Sig.A Sig.B +12 more".
-// The tag is always written.
+// flowOf is the flow a scan's upload is in: tag while it is kept at its location, and otherwise move.
+func flowOf(row *records.Scan) string {
+	if len(row.StoredAt) > 0 {
+		return config.FlowTag
+	}
+	return config.FlowMove
+}
+
+// signatures is the value of the signatures tag for what a scan found.
 func signatures(findings []records.Finding) string {
-	var names []string
-	seen := map[string]bool{}
-	for _, f := range findings {
-		name := strings.Map(tagRune, f.Signature)
-		if !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
+	names := make([]string, len(findings))
+	for i, f := range findings {
+		names[i] = f.Signature
 	}
-	if all := strings.Join(names, " "); len(all) <= maxSignatures {
-		return all
-	}
-	// The most whole signatures that leave room for the count of the rest.
-	kept, size := 0, 0
-	for i, n := range names {
-		size += len(n)
-		if i > 0 {
-			size++
-		}
-		if size+1+len(more(len(names)-i-1)) > maxSignatures {
-			break
-		}
-		kept = i + 1
-	}
-	if kept == 0 {
-		return more(len(names))
-	}
-	return strings.Join(names[:kept], " ") + " " + more(len(names)-kept)
+	return storage.JoinSignatures(names)
 }
 
-// tagRune is r if an S3 tag value may hold it as part of a name, otherwise "_".
-func tagRune(r rune) rune {
-	if r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r)) || strings.ContainsRune("_.:/=+-@", r) {
-		return r
-	}
-	return '_'
-}
-
-// more is the tail of a cut list: how many signatures it leaves out.
-func more(n int) string { return fmt.Sprintf("+%d more", n) }
-
-// plan says what becomes of the artefact of a scan that is completing: the place task it is to have, or none, and the
-// placement the row is completed with. A scan with no storage location has neither.
-func (w *Worker) plan(job *queue.Job, c records.Completion) (*placeTask, string) {
+// plan says what becomes of the upload of a scan that is completing: the place task it is to have, or none, and the
+// placement the row is completed with. A scan with no storage location has neither. at is where the upload is kept, for
+// one that was written to a tag location, and nil for one in the working bucket.
+func (w *Worker) plan(job *queue.Job, c records.Completion, at *storage.At) (*placeTask, string) {
 	switch {
 	case job.Storage == "":
 		return nil, ""
-	case job.Ref:
-		return w.planReference(job, c)
-	case job.Via != viaUI:
-		return nil, ""
+	case c.Outcome == queue.OutcomeFailed && c.Reason == queue.ReasonCancelled:
+		return &placeTask{Kind: storage.PlaceHold, Reason: queue.ReasonCancelled}, placementPending
 	}
-	// An interactive upload goes where its result says.
-	if c.Outcome == queue.OutcomeFailed && c.Reason == queue.ReasonCancelled {
-		return &placeTask{Kind: placeHold, Reason: queue.ReasonCancelled}, placementPending
-	}
+	// A location that is gone, or whose flow has changed so that the upload cannot be placed from where it is, leaves
+	// the upload held, as a placement that cannot be made.
+	cannot := &placeTask{Kind: storage.PlaceHold, Reason: storage.ReasonStorageUnavailable}
 	loc, ok := w.Config().Locations[job.Storage]
 	if !ok {
-		// The clean target is gone, so where else it goes is not known: held, as a delivery that cannot be made.
-		return &placeTask{Kind: placeHold, Reason: storage.ReasonStorageUnavailable}, placementPending
+		return cannot, placementPending
 	}
-	target := storage.Destination(loc, c.Outcome, c.Caution)
-	if target == "delete" {
-		return nil, placementDone
-	}
-	name := job.Target
-	if name == "" {
-		name = job.ID
-	}
-	return &placeTask{Kind: placeDeliver, To: target, Name: name, SHA256: job.SHA256, Size: job.Size}, placementPending
-}
-
-// planReference is the recording of a reference's outcome at its origin: clean, pua or infected, and unsure for a
-// result that is flagged treat with caution, or Rejected, or Failed (other than cancelled) once the object was read.
-// A cancelled scan says nothing about the object and leaves it as it is.
-func (w *Worker) planReference(job *queue.Job, c records.Completion) (*placeTask, string) {
-	result := ""
+	result := storage.Result(c.Outcome, c.Caution)
+	t := storage.Plan(loc, result)
 	switch {
-	case c.Outcome == queue.OutcomeInfected:
-		result = "infected"
-	case c.Outcome == queue.OutcomeClean && !c.Caution:
-		result = "clean"
-	case c.Outcome == queue.OutcomePUA && !c.Caution:
-		result = "pua"
-	case c.Outcome == queue.OutcomeFailed && c.Reason == queue.ReasonCancelled:
+	case t.Kind == storage.PlaceDelete && at == nil:
+		return nil, placementDone // the working copy is deleted as for any finished scan
+	case t.Kind == storage.PlaceDelete:
+		t.At = *at
+	case t.Kind == storage.PlaceTag && at != nil:
+		t.At = *at
+		t.Tags = storage.Tags{Outcome: result, ScanID: job.ID, SHA256: job.SHA256, Signatures: signatures(c.Findings)}
+	case t.Kind == storage.PlaceMove && at == nil:
+		t.Name = job.Target
+		if t.Name == "" {
+			t.Name = job.ID
+		}
+		t.SHA256, t.Size = job.SHA256, job.Size
 	default:
-		result = "unsure"
+		return cannot, placementPending
 	}
-	if result == "" || job.Origin == "" {
-		return nil, ""
-	}
-	var o storage.Origin
-	if err := json.Unmarshal([]byte(job.Origin), &o); err != nil {
-		w.Log.Warn("worker: the job record's origin", "scan", job.ID, "error", err)
-		return nil, ""
-	}
-	return &placeTask{Kind: placeRecord, To: job.Storage, Name: job.Target, Origin: o, Outcome: storage.Outcome{
-		Result: result, ScanID: job.ID, Signatures: signatures(c.Findings), SHA256: job.SHA256}}, placementPending
+	return &t, placementPending
 }
 
 // queuePlace queues the place task.
@@ -174,7 +123,7 @@ func (w *Worker) queuePlace(ctx context.Context, scanID string, t *placeTask) er
 }
 
 // Place makes the placement of a completed scan. A fault that may pass is returned, to be tried again; any other
-// ends it: an upload is held for its user, and a reference is marked failed.
+// ends it, with the upload held for its user.
 func (w *Worker) Place(ctx context.Context, scanID string, payload json.RawMessage) error {
 	var t placeTask
 	if err := json.Unmarshal(payload, &t); err != nil {
@@ -189,27 +138,30 @@ func (w *Worker) Place(ctx context.Context, scanID string, payload json.RawMessa
 	case row.Placement != placementPending:
 		return w.placed(ctx, row) // done by an earlier attempt: only what follows is made sure of
 	}
-	if t.Kind == placeDiscard || t.ByUser {
-		if gone, err := w.originalGone(ctx, row); err != nil {
+	if t.Kind == storage.PlaceDiscard || t.ByUser {
+		if gone, err := w.gone(ctx, row); err != nil {
 			return err
 		} else if gone {
 			return w.expire(ctx, row, placementPending)
 		}
 	}
-	if t.Kind == placeDiscard {
-		return w.discard(ctx, row)
-	}
-	if t.ByUser && t.SHA256 == "" {
+	if t.ByUser && t.Kind == storage.PlaceMove && t.SHA256 == "" {
 		if err := w.hashOriginal(ctx, row, &t); err != nil {
 			return err
 		}
 	}
-	err = w.placeNow(ctx, row, t)
+	at, err := w.placeNow(ctx, row, t)
 	switch {
+	case err == nil && t.Kind == storage.PlaceDiscard:
+		return w.discarded(ctx, row)
 	case err == nil && t.ByUser:
-		return w.movedByUser(ctx, row, t)
+		return w.movedByUser(ctx, row, t, at)
 	case err == nil:
-		return w.end(ctx, row, placementDone, "", t.To, t.Kind)
+		placedTo := t.Location
+		if t.Kind == storage.PlaceDelete {
+			placedTo = ""
+		}
+		return w.end(ctx, row, t.Kind, placedTo, at)
 	case ctx.Err() != nil:
 		return fmt.Errorf("%w: %w", queue.ErrNotYet, err)
 	case storage.Retryable(err):
@@ -219,26 +171,29 @@ func (w *Worker) Place(ctx context.Context, scanID string, payload json.RawMessa
 	if !ok {
 		return err
 	}
-	return w.failPlacement(ctx, row, t.Kind, reason)
+	return w.hold(ctx, row, reason)
 }
 
-// placeNow does the work of a placement.
-func (w *Worker) placeNow(ctx context.Context, row *records.Scan, t placeTask) error {
-	if t.Kind == placeHold {
-		return &storage.Error{Reason: t.Reason, Err: errors.New("held for its user")}
-	}
-	loc, ok := w.Config().Locations[t.To]
-	if !ok {
-		return &storage.Error{Reason: storage.ReasonStorageUnavailable, Err: fmt.Errorf("location %q is gone", t.To)}
-	}
+// placeNow does the work of a placement, and returns where the upload then is: the zero At when it is nowhere.
+func (w *Worker) placeNow(ctx context.Context, row *records.Scan, t placeTask) (storage.At, error) {
+	var none storage.At
 	switch t.Kind {
-	case placeDeliver:
+	case storage.PlaceHold:
+		return none, &storage.Error{Reason: t.Reason, Err: errors.New("held for its user")}
+	case storage.PlaceMove:
 		src := func(ctx context.Context) (io.ReadCloser, error) { return w.Store.Get(ctx, originalKey(row.ID)) }
-		return w.Locations.Deliver(ctx, src, loc, t.Name, storage.Hashes{SHA256: t.SHA256, Size: t.Size})
-	case placeRecord:
-		return w.Locations.Record(ctx, loc, t.Name, t.Origin, t.Outcome)
+		return w.Locations.Move(ctx, src, t.To, t.Name, row.ID, storage.Hashes{SHA256: t.SHA256, Size: t.Size})
+	case storage.PlaceTag:
+		return t.At, w.Locations.Tag(ctx, t.At, t.Tags)
+	case storage.PlaceDelete:
+		return none, w.Locations.Delete(ctx, t.At)
+	case storage.PlaceDiscard:
+		if t.At == none {
+			return none, nil // the working copy goes with the scan's other objects
+		}
+		return none, w.Locations.Delete(ctx, t.At)
 	}
-	return fmt.Errorf("worker: place task kind %q", t.Kind)
+	return none, fmt.Errorf("worker: place task kind %q", t.Kind)
 }
 
 // PlaceGaveUp treats a place task that was given up as a placement that failed with storage_unavailable.
@@ -257,22 +212,37 @@ func (w *Worker) PlaceGaveUp(ctx context.Context, scanID string, payload json.Ra
 		return w.placed(ctx, row)
 	}
 	reason := storage.ReasonStorageUnavailable
-	if t.Kind == placeHold {
+	if t.Kind == storage.PlaceHold {
 		reason = t.Reason
 	}
-	return w.failPlacement(ctx, row, t.Kind, reason)
+	return w.hold(ctx, row, reason)
 }
 
-// failPlacement ends a placement that cannot be made. An upload is held for its user, with its original; a reference
-// is marked failed. Either way the scan's outcome stands.
-func (w *Worker) failPlacement(ctx context.Context, row *records.Scan, kind, reason string) error {
-	if row.ByReference || kind == placeRecord {
-		return w.end(ctx, row, placementFailed, reason, "", kind)
+// gone is whether a held upload is no longer where it was kept: at its location, or in the working bucket.
+func (w *Worker) gone(ctx context.Context, row *records.Scan) (bool, error) {
+	at, ok, err := stored(row)
+	if err != nil {
+		return false, err
 	}
-	return w.hold(ctx, row, kind, reason)
+	if !ok {
+		return w.originalGone(ctx, row)
+	}
+	size := int64(0)
+	if row.Size != nil {
+		size = *row.Size
+	}
+	body, err := w.Locations.Reader(at, size).Open(ctx)
+	switch {
+	case errors.Is(err, storage.ErrGone):
+		return true, nil
+	case err != nil:
+		return false, w.fromLocations(ctx, err)
+	}
+	_ = body.Close()
+	return false, nil
 }
 
-// originalGone is whether a held upload's original is no longer in the working bucket.
+// originalGone is whether an upload's original is no longer in the working bucket.
 func (w *Worker) originalGone(ctx context.Context, row *records.Scan) (bool, error) {
 	_, _, err := w.Store.Head(ctx, originalKey(row.ID))
 	switch {
@@ -284,9 +254,9 @@ func (w *Worker) originalGone(ctx context.Context, row *records.Scan) (bool, err
 	return false, nil
 }
 
-// expire ends a held upload that the bucket no longer has: its placement is expired, but only from the placement
-// the caller saw (held for retention, pending for a move or discard), so that a move that has completed meanwhile is
-// not overwritten.
+// expire ends a held upload that is no longer there: its placement is expired, but only from the placement the caller
+// saw (held for retention, pending for a move or discard), so that a move that has completed meanwhile is not
+// overwritten.
 func (w *Worker) expire(ctx context.Context, row *records.Scan, from string) error {
 	changed, err := w.Records.ExpirePlacement(ctx, row.ID, from)
 	if err != nil {
@@ -298,8 +268,9 @@ func (w *Worker) expire(ctx context.Context, row *records.Scan, from string) err
 	return nil
 }
 
-// discard deletes a held upload's original, at its user's request.
-func (w *Worker) discard(ctx context.Context, row *records.Scan) error {
+// discarded ends a held upload its user discarded, which has been deleted from its location or is deleted now from the
+// working bucket.
+func (w *Worker) discarded(ctx context.Context, row *records.Scan) error {
 	if err := w.Store.DeleteScan(ctx, row.ID, false); err != nil {
 		return w.fromStore(ctx, err)
 	}
@@ -310,13 +281,30 @@ func (w *Worker) discard(ctx context.Context, row *records.Scan) error {
 	return nil
 }
 
-// movedByUser ends a held upload's move: delivered, so the original goes, and the timeline says who moved it.
-func (w *Worker) movedByUser(ctx context.Context, row *records.Scan, t placeTask) error {
-	err := w.Records.SetPlacement(ctx, row.ID, records.Placement{State: placementDone, PlacedTo: t.To})
+// kept is at as the column stored_at: nil for an upload that is nowhere.
+func kept(at storage.At) (json.RawMessage, error) {
+	if at == (storage.At{}) {
+		return nil, nil
+	}
+	b, err := json.Marshal(at)
+	if err != nil {
+		return nil, fmt.Errorf("worker: stored_at: %w", err)
+	}
+	return b, nil
+}
+
+// movedByUser ends a held upload's placing: placed, so the original goes, and the timeline says who placed it.
+func (w *Worker) movedByUser(ctx context.Context, row *records.Scan, t placeTask, at storage.At) error {
+	to, err := kept(at)
+	if err != nil {
+		return err
+	}
+	err = w.Records.SetPlacement(ctx, row.ID,
+		records.Placement{State: placementDone, PlacedTo: t.Location, StoredAt: to})
 	if err != nil {
 		return w.fromDB(ctx, err)
 	}
-	w.endEvent(ctx, row, eventMovedByUser, map[string]string{"to": t.To})
+	w.endEvent(ctx, row, eventMovedByUser, map[string]string{"to": t.Location})
 	if err := w.Store.DeleteScan(ctx, row.ID, false); err != nil {
 		return w.fromStore(ctx, err)
 	}
@@ -326,7 +314,7 @@ func (w *Worker) movedByUser(ctx context.Context, row *records.Scan, t placeTask
 // endEvent writes a held upload's end into the timeline and counts it. A timeline that cannot be written does not
 // undo the end.
 func (w *Worker) endEvent(ctx context.Context, row *records.Scan, event string, detail any) {
-	obs.Placements.WithLabelValues("upload", event, "").Inc()
+	obs.Placements.WithLabelValues(flowOf(row), event, "").Inc()
 	if err := w.Records.Event(ctx, row.ID, event, detail); err != nil {
 		w.Log.Warn("worker: timeline", "scan", row.ID, "event", event, "err", err)
 	}
@@ -361,38 +349,47 @@ func (w *Worker) publishHeld(ctx context.Context, row *records.Scan) {
 	w.Queue.Publish(ctx, userID, job, queue.Event{Type: queue.EventHeld, ScanID: row.ID})
 }
 
-// hold holds an upload: its original is tagged, its other objects are deleted, and the row says so. An original that
-// is gone cannot be held, and the placement is failed.
-func (w *Worker) hold(ctx context.Context, row *records.Scan, kind, reason string) error {
-	expires, err := w.Store.Hold(ctx, originalKey(row.ID))
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return w.end(ctx, row, placementFailed, reason, "", kind)
-	case err != nil:
-		return w.fromStore(ctx, err)
+// hold holds an upload. One in a tag location stays where it is, with no tag, so readers stay refused; an original in
+// the working bucket is tagged so that the bucket keeps it longer. The scan's other objects are deleted, and the row
+// says so. An original that is gone cannot be held, and the upload is expired.
+func (w *Worker) hold(ctx context.Context, row *records.Scan, reason string) error {
+	p := records.Placement{State: placementHeld, Reason: reason}
+	if len(row.StoredAt) == 0 {
+		expires, err := w.Store.Hold(ctx, originalKey(row.ID))
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return w.expire(ctx, row, row.Placement)
+		case err != nil:
+			return w.fromStore(ctx, err)
+		}
+		if !expires.IsZero() {
+			p.HeldUntil = &expires
+		}
 	}
 	if err := w.Store.DeleteScan(ctx, row.ID, true); err != nil {
 		return w.fromStore(ctx, err)
 	}
-	p := records.Placement{State: placementHeld, Reason: reason}
-	if !expires.IsZero() {
-		p.HeldUntil = &expires
-	}
 	if err := w.Records.SetPlacement(ctx, row.ID, p); err != nil {
 		return w.fromDB(ctx, err)
 	}
-	obs.Placements.WithLabelValues(kindOf(row, kind), placementHeld, reason).Inc()
+	obs.Placements.WithLabelValues(flowOf(row), placementHeld, reason).Inc()
 	w.publishHeld(ctx, row)
 	return w.after(ctx, row)
 }
 
-// end records how a placement ended, deletes what the scan left in the working bucket and makes sure of the callback.
-func (w *Worker) end(ctx context.Context, row *records.Scan, state, reason, placedTo, kind string) error {
-	err := w.Records.SetPlacement(ctx, row.ID, records.Placement{State: state, Reason: reason, PlacedTo: placedTo})
+// end records a placement that was made, by a task of kind, deletes what the scan left in the working bucket and makes
+// sure of the callback.
+func (w *Worker) end(ctx context.Context, row *records.Scan, kind, placedTo string, at storage.At) error {
+	to, err := kept(at)
+	if err != nil {
+		return err
+	}
+	err = w.Records.SetPlacement(ctx, row.ID,
+		records.Placement{State: placementDone, PlacedTo: placedTo, StoredAt: to})
 	if err != nil {
 		return w.fromDB(ctx, err)
 	}
-	obs.Placements.WithLabelValues(kindOf(row, kind), state, reason).Inc()
+	obs.Placements.WithLabelValues(kind, placementDone, "").Inc()
 	if err := w.Store.DeleteScan(ctx, row.ID, false); err != nil {
 		return w.fromStore(ctx, err)
 	}
@@ -402,7 +399,7 @@ func (w *Worker) end(ctx context.Context, row *records.Scan, state, reason, plac
 // placed is what a task that finds the placement already made does: the working copy is gone, and the callback is
 // queued, as the earlier attempt may have stopped before either.
 func (w *Worker) placed(ctx context.Context, row *records.Scan) error {
-	if row.Placement == placementDone || row.Placement == placementFailed {
+	if row.Placement == placementDone {
 		if err := w.Store.DeleteScan(ctx, row.ID, false); err != nil {
 			return w.fromStore(ctx, err)
 		}
@@ -417,13 +414,6 @@ func (w *Worker) after(ctx context.Context, row *records.Scan) error {
 		return nil
 	}
 	return w.queueCallback(ctx, row.ID, "", false)
-}
-
-func kindOf(row *records.Scan, kind string) string {
-	if row.ByReference || kind == placeRecord {
-		return "reference"
-	}
-	return "upload"
 }
 
 // Storage is the periodic probe of the locations: storage_location_up for each.
@@ -443,84 +433,6 @@ func (w *Worker) Storage(ctx context.Context) error {
 	return nil
 }
 
-// A reference is read in its location: in place when its bucket is versioned, and otherwise into the working copy.
-
-// openReference reads the artefact a reference names, records its hashes and origin, and says whether the scan was
-// decided here (it could not be read, or is too large) or meanwhile.
-func (w *Worker) openReference(ctx context.Context, job *queue.Job) (done bool, err error) {
-	loc, ok := w.Config().Locations[job.Storage]
-	if !ok || !loc.Reference {
-		return true, w.referenceFailed(ctx, job, "the storage location is not available for references")
-	}
-	r, origin, err := w.Locations.Open(ctx, loc, job.Target)
-	switch {
-	case err == nil:
-	case errors.Is(err, storage.ErrGone):
-		return true, w.referenceFailed(ctx, job, "the artefact is not in the location, or is not a regular file")
-	default:
-		return false, w.fromLocations(ctx, err)
-	}
-	limit := int64(w.Config().Settings.ScanMaxTotalBytes)
-	if origin.Size > limit {
-		return true, w.decide(ctx, job.ID, queue.OutcomeRejected, queue.ReasonTooLarge)
-	}
-	body, err := r.Open(ctx)
-	if err != nil {
-		return w.readFailed(ctx, job, err)
-	}
-	defer func() { _ = body.Close() }()
-	var hashes store.Hashes
-	if origin.InPlace() {
-		hashes, err = store.Hash(body, limit)
-	} else {
-		hashes, err = w.Store.Put(ctx, originalKey(job.ID), body, limit)
-	}
-	switch {
-	case err == nil:
-	case errors.Is(err, store.ErrTooLarge):
-		return true, w.decide(ctx, job.ID, queue.OutcomeRejected, queue.ReasonTooLarge)
-	case ctx.Err() != nil:
-		return false, fmt.Errorf("%w: %w", queue.ErrNotYet, err)
-	default:
-		return w.readFailed(ctx, job, err)
-	}
-	if hashes.Size != origin.Size {
-		return true, w.referenceFailed(ctx, job, "the artefact changed while it was read")
-	}
-	recorded, err := json.Marshal(origin)
-	if err != nil {
-		return false, fmt.Errorf("worker: the origin: %w", err)
-	}
-	change := queue.PhaseChange{
-		From: queue.PhaseActive, To: queue.PhaseActive,
-		SHA256: hex.EncodeToString(hashes.SHA256), SHA1: hex.EncodeToString(hashes.SHA1),
-		MD5: hex.EncodeToString(hashes.MD5), Size: hashes.Size, Entropy: hashes.Entropy,
-		Set: queue.Job{Origin: string(recorded), InPlace: origin.InPlace()},
-	}
-	if err := w.Queue.SetPhase(ctx, job.ID, change); err != nil {
-		if errors.Is(err, queue.ErrAlreadyDecided) {
-			return true, w.enqueue(ctx, queue.Task{Kind: queue.KindFinish, ScanID: job.ID})
-		}
-		return false, w.fromQueue(ctx, err)
-	}
-	job.SHA256, job.SHA1, job.MD5, job.Size = change.SHA256, change.SHA1, change.MD5, change.Size
-	job.Entropy = change.Entropy
-	job.Origin, job.InPlace = change.Set.Origin, change.Set.InPlace
-	return false, nil
-}
-
-// readFailed sorts an error from reading the artefact: it is gone or changed, the location is down, or the working
-// store is.
-func (w *Worker) readFailed(ctx context.Context, job *queue.Job, err error) (bool, error) {
-	switch {
-	case errors.Is(err, storage.ErrGone):
-		return true, w.referenceFailed(ctx, job, "the artefact is gone or has changed")
-	case storage.Retryable(err):
-		return false, w.fromLocations(ctx, err)
-	}
-	return false, w.fromStore(ctx, err)
-}
-
 // fromLocations sorts an error from a location: one that may pass is not yet possible, and counts for nothing.
 func (w *Worker) fromLocations(ctx context.Context, err error) error {
 	if storage.Retryable(err) {
@@ -529,13 +441,8 @@ func (w *Worker) fromLocations(ctx context.Context, err error) error {
 	return err
 }
 
-// referenceFailed decides a reference that cannot be read Failed fetch_failed, keeping why as the failed prepare part.
-func (w *Worker) referenceFailed(ctx context.Context, job *queue.Job, detail string) error {
-	return w.fetchFailed(ctx, job.ID, detail)
-}
-
-// placeReader is a reference read in place, as pipeline reads it. What it fails with is marked, so that a version that
-// has gone ends the scan and a location that is down is waited for.
+// placeReader is an upload read at its location, as pipeline reads it. What it fails with is marked, so that an object
+// that has gone or changed ends the scan and a location that is down is waited for.
 type placeReader struct {
 	r      storage.Reader
 	scanID string
@@ -576,7 +483,7 @@ func (b placeBody) Read(p []byte) (int, error) {
 	return n, b.p.mark(err)
 }
 
-// placeError marks an error met while pipeline reads an artefact in place.
+// placeError marks an error met while pipeline reads an upload at its location.
 type placeError struct {
 	scanID string
 	err    error
@@ -585,19 +492,19 @@ type placeError struct {
 func (e *placeError) Error() string { return e.err.Error() }
 func (e *placeError) Unwrap() error { return e.err }
 
-// inPlace is the reader of a scan whose artefact is read in its location.
-func (w *Worker) inPlace(job *queue.Job) (placeReader, error) {
-	loc, ok := w.Config().Locations[job.Storage]
-	if !ok {
-		return placeReader{}, fmt.Errorf("worker: scan %s: location %q is gone", job.ID, job.Storage)
-	}
-	var o storage.Origin
-	if err := json.Unmarshal([]byte(job.Origin), &o); err != nil {
-		return placeReader{}, fmt.Errorf("worker: scan %s: the job record's origin: %w", job.ID, err)
-	}
-	r, err := w.Locations.Pinned(loc, job.Target, o)
+// atLocation is the reader of a scan whose upload was written to a tag location, pinned by its ETag.
+func (w *Worker) atLocation(ctx context.Context, job *queue.Job) (placeReader, error) {
+	row, err := w.Records.Get(ctx, job.ID)
 	if err != nil {
-		return placeReader{}, err
+		return placeReader{}, w.fromDB(ctx, err)
 	}
-	return placeReader{r: r, scanID: job.ID}, nil
+	at, ok, err := stored(row)
+	switch {
+	case err != nil:
+		return placeReader{}, err
+	case !ok:
+		return placeReader{}, fmt.Errorf("worker: scan %s: its row has no stored_at", job.ID)
+	}
+	at.ETag = job.ETag
+	return placeReader{r: w.Locations.Reader(at, job.Size), scanID: job.ID}, nil
 }
