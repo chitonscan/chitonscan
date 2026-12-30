@@ -655,7 +655,9 @@ func TestWalkedOrWhole(t *testing.T) {
 		"XZ":                           {"tar", tarOf(t, file{"x", string(xzOf(t, []byte("x")))}), false},
 		"Zstandard in XZ":              {"tar", tarOf(t, file{"x", string(xzOf(t, []byte("\x28\xb5\x2f\xfd")))}), true},
 		"a broken GZIP":                {"tar", tarOf(t, file{"g", "\x1f\x8b\x08 broken"}), true},
-		"a ZIP in a ZIP":               {"zip", zipOf(t, file{"in.zip", nestedZIP}), true},
+		"a ZIP in a ZIP":               {"zip", zipOf(t, file{"in.zip", nestedZIP}), false},
+		"Zstandard in a ZIP in a ZIP":  {"zip", zipOf(t, file{"in.zip", string(zipOf(t, file{"z", "\x28\xb5\x2f\xfd"}))}), true},
+		"encrypted in a ZIP in a ZIP":  {"zip", zipOf(t, file{"in.zip", string(zipWith(t, locked{"a", "x"}))}), true},
 		"a 7-Zip in a TAR":             {"tar", tarOf(t, file{"s", "7z\xbc\xaf\x27\x1c"}), true},
 		"a fixed VHD":                  {"tar", tarOf(t, file{"disk", strings.Repeat("\x00", 100<<10) + "conectix" + strings.Repeat("\x00", 504)}), true},
 		"an MSI":                       {"zip", zipOf(t, file{"m", "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 MSI"}), true},
@@ -716,7 +718,7 @@ func TestPrepareBombs(t *testing.T) {
 	}
 	// An archive to be walked is given its split.
 	p := pipelineWith(&fakeInspector{d: inspect.Detection{Type: "zip"}}, &fakeEngine{}, &fakeHashes{}, nil)
-	got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: zipOf(t, file{"in.zip", string(zipOf(t))})}})
+	got, err := p.Prepare(t.Context(), Artefact{Reader: &memory{data: zipOf(t, file{"in.zip", string(zipOf(t, file{"z", "\x28\xb5\x2f\xfd"}))})}})
 	if err != nil || got.Decided || got.Split == nil {
 		t.Errorf("to be walked: %+v, %v", got, err)
 	}
