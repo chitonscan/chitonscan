@@ -390,7 +390,7 @@ func (w *walker) program(body io.Reader, size int64, depth int, location []strin
 		return err
 	}
 	whole := io.MultiReader(newBytes(held), body)
-	if int64(len(held)) > w.p.walkBuffer {
+	if int64(len(held)) > w.p.walkBuffer || !bytes.Contains(held, []byte(rarStart)) {
 		return w.file(whole, size, depth, location)
 	}
 	d, err := w.p.inspector.Detect(w.ctx, inspect.DetectInput{Size: int64(len(held)), Stream: newBytes(held),
@@ -654,8 +654,9 @@ func (w *walker) own(body io.Reader, location []string, nested bool) (partReader
 	return partReader{parts: w.p.parts, scanID: w.a.ScanID, n: part.n, sha: sha, size: size, typ: typ}, nil
 }
 
-// nested is an archive inside the artefact: scanned as a file, and walked. It is held in memory, or past walk_buffer in
-// a part of its own, so that one that cannot be read as a stream can be walked.
+// nested is an archive inside the artefact: scanned as a file, and walked, but for a ZIP that clamd can be given
+// whole. It is held in memory, or past walk_buffer in a part of its own, so that one that cannot be read as a stream
+// can be walked.
 func (w *walker) nested(kind string, body io.Reader, depth int, location []string) error {
 	if err := w.l.open(depth); err != nil {
 		return err
@@ -677,6 +678,11 @@ func (w *walker) nested(kind string, body io.Reader, depth int, location []strin
 		if c.err != nil {
 			return c.err
 		}
+		if kind == sigZIP {
+			if done, err := w.givenWhole(held, depth, location, c); done || err != nil {
+				return err
+			}
+		}
 		out, err := w.add(&w.archives, location, int64(len(held)))
 		if err != nil {
 			return err
@@ -691,6 +697,32 @@ func (w *walker) nested(kind string, body io.Reader, depth int, location []strin
 		return nil // it was not one: it is scanned as the file it is
 	}
 	return w.opened(err)
+}
+
+// givenWhole scans a nested ZIP in one piece, when nothing in it at any depth means a walk and it alone expands to no
+// more than archive.walk_above, and records in c what clamd finds. It reports false for one that is to be walked, also
+// one that clamd says it could not look at all of; the limits then stand as they did, so that the walk counts it once.
+func (w *walker) givenWhole(held []byte, depth int, location []string, c *checked) (bool, error) {
+	counted, expanded := w.l.counted, w.l.expanded
+	look := &checker{p: w.p, l: w.l, above: expanded + w.a.Split.WalkAbove}
+	switch err := look.nestedZIP(w.ctx, memoryReader(held), depth); {
+	case err == nil:
+		reply, refused, err := w.p.scan(w.ctx, bytes.NewReader(held))
+		if err != nil {
+			return false, err
+		}
+		if k := classify(reply); refused == nil && k != classEncrypted && k != classLimit && k != classPUA {
+			for _, f := range whole(reply, "", false).Detail.Findings {
+				f.Location = location
+				c.found = append(c.found, f)
+			}
+			return true, nil
+		}
+	case !errors.Is(err, errWalk):
+		return false, err
+	}
+	w.l.counted, w.l.expanded = counted, expanded
+	return false, nil
 }
 
 // partReader is a part of a walk's own, as a Reader.

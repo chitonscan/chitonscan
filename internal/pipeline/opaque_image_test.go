@@ -173,6 +173,7 @@ func encrypted(t *testing.T, b []byte) []byte {
 func TestWalkedOpaque(t *testing.T) {
 	client := startInspector(t)
 	settings := config.Defaults()
+	settings.ArchiveWalkAbove = 1 // every archive here is walked
 	small := file{"small.zip", string(zipOf(t, file{"hello.txt", "hello from a small zip\n"}))}
 
 	one := keyring(t, 1)
@@ -308,6 +309,7 @@ func gb18030(n int) []byte {
 func TestWalkedOpaqueText(t *testing.T) {
 	client := startInspector(t)
 	settings := config.Defaults()
+	settings.ArchiveWalkAbove = 1 // every archive here is walked
 	small := file{"small.zip", string(zipOf(t, file{"hello.txt", "hello from a small zip\n"}))}
 
 	utf16Chinese := utf16LE(chinese(40000))

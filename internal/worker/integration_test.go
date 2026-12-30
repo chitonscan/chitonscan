@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
+	"github.com/klauspost/compress/zstd"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/chitonscan/chitonscan/internal/cache"
@@ -143,6 +144,31 @@ func zipped(t *testing.T, name, data string) string {
 	}
 	if _, err := io.WriteString(w, data); err != nil {
 		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// walkedZip is a ZIP of the entry and of one compressed with Zstandard, which clamd does not open: a ZIP holding it is
+// walked, and so is it.
+func walkedZip(t *testing.T, name, data string) string {
+	t.Helper()
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	for _, e := range [][2]string{{name, data}, {"note.zst", string(enc.EncodeAll([]byte("an ordinary note\n"), nil))}} {
+		w, err := z.Create(e[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, e[1]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
@@ -285,9 +311,9 @@ func TestUploadsToTheirResult(t *testing.T) {
 	copy(large[44<<10-len(boundary)/2:], boundary)
 	infectedLarge := upload(string(large))
 
-	// Walked, for the archive inside them. The test file is found in the nested archive, which is scanned as a file too.
-	walkedClean := upload(zipped(t, "inner.zip", zipped(t, "a.txt", "an ordinary file\n")))
-	walkedInfected := upload(zipped(t, "inner.zip", zipped(t, "eicar.com", eicar)))
+	// Walked, for the Zstandard file in the archive inside them. The test file is found in the nested archive, which is scanned as a file too.
+	walkedClean := upload(zipped(t, "inner.zip", walkedZip(t, "a.txt", "an ordinary file\n")))
+	walkedInfected := upload(zipped(t, "inner.zip", walkedZip(t, "eicar.com", eicar)))
 
 	// clamd does not open Zstandard, so it is walked, as is the XZ that holds it.
 	walkedZstd, walkedXZ := upload(decoded(t, eicarZstd)), upload(decoded(t, eicarZstdXZ))
