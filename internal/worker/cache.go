@@ -6,6 +6,7 @@ import (
 	"maps"
 
 	"github.com/chitonscan/chitonscan/internal/cache"
+	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
@@ -39,7 +40,7 @@ func (w *Worker) profile(ctx context.Context) string {
 	if w.Blocklists != nil {
 		blocklistVersion = w.Blocklists.Loaded()
 	}
-	return pipeline.Profile(w.Config().Settings, v.Engine, v.Signature, blocklistVersion, tools)
+	return pipeline.Profile(w.Config().Settings, obs.Version(), v.Engine, v.Signature, blocklistVersion, tools)
 }
 
 // meetProfile is a task's check of the scan's profile against its own, which it makes at its start and at its end: a

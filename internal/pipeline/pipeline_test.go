@@ -570,7 +570,7 @@ func TestProfile(t *testing.T) {
 		if change != nil {
 			change(&s)
 		}
-		return Profile(s, "1.5.5", "daily-1", 7, tools)
+		return Profile(s, "v1", "1.5.5", "daily-1", 7, tools)
 	}
 	first := base(nil)
 	if len(first) != 16 || first != base(nil) {
@@ -603,12 +603,13 @@ func TestProfile(t *testing.T) {
 		differ(name, base(change))
 	}
 	s := config.Defaults()
-	differ("the engine", Profile(s, "1.5.6", "daily-1", 7, tools))
-	differ("the signatures", Profile(s, "1.5.5", "daily-2", 7, tools))
-	differ("the blocklist", Profile(s, "1.5.5", "daily-1", 8, tools))
+	differ("the version", Profile(s, "v2", "1.5.5", "daily-1", 7, tools))
+	differ("the engine", Profile(s, "v1", "1.5.6", "daily-1", 7, tools))
+	differ("the signatures", Profile(s, "v1", "1.5.5", "daily-2", 7, tools))
+	differ("the blocklist", Profile(s, "v1", "1.5.5", "daily-1", 8, tools))
 	more := maps.Clone(tools)
 	more["magic"] = "3"
-	differ("a tool", Profile(s, "1.5.5", "daily-1", 7, more))
+	differ("a tool", Profile(s, "v1", "1.5.5", "daily-1", 7, more))
 
 	// The order the categories are given in means nothing.
 	ordered := func(c ...string) string { return base(func(s *config.Settings) { s.ScanPUACategories = c }) }

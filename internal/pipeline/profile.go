@@ -14,7 +14,7 @@ import (
 // Profile names everything a verdict depends on besides the content, so that a cached verdict is only reused by a
 // worker that would reach it the same way: the first 16 hex characters of a SHA-256 over the system design's list, each
 // value written with its name, so that adding one later changes every profile once.
-func Profile(s config.Settings, engineVersion, signatureVersion string, blocklistVersion int64,
+func Profile(s config.Settings, version, engineVersion, signatureVersion string, blocklistVersion int64,
 	tools map[string]string) string {
 	h := sha256.New()
 	write := func(name string, value any) {
@@ -23,6 +23,7 @@ func Profile(s config.Settings, engineVersion, signatureVersion string, blocklis
 	}
 	categories := slices.Sorted(slices.Values(s.ScanPUACategories))
 
+	write("version", version)
 	write("signature_version", signatureVersion)
 	write("scan.pua", s.ScanPUA)
 	write("scan.pua_categories", fmt.Sprintf("%q", categories))
