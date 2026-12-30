@@ -91,8 +91,8 @@ func TestDetectMagicUTF16(t *testing.T) {
 	}
 }
 
-// Magic has decoded all that the model reads of UTF-16 text, so a binary answer of the model's is not compared.
-func TestDetectUTF16AgainstTheModel(t *testing.T) {
+// When magic names a file text, a binary answer of the model's is not compared.
+func TestDetectTextAgainstTheModel(t *testing.T) {
 	i := fakes(t, time.Minute)
 	le := binary.LittleEndian
 	ask := func(bom bool, s string) string { return string(asUTF16(le, bom, units(s)...)) }
@@ -102,9 +102,9 @@ func TestDetectUTF16AgainstTheModel(t *testing.T) {
 		{"UTF-16, the model says mp3", ask(false, "say mp3 春眠不觉晓。\n"), "text", "mp3", ""},
 		{"marked UTF-16, the model says mp3", ask(true, "say mp3 春眠不觉晓。\n"), "text", "mp3", ""},
 		{"UTF-16, the model says eml", ask(true, "say eml, a message\n"), "eml", "eml", ""},
-		{"random bytes behind a mark", ask(true, "say mp3\n") + string(randomBytes(4000)), "text", "mp3",
-			ReasonTypeDisagreement},
-		{"single-byte text", "say mp3, plain words\n", "text", "mp3", ReasonTypeDisagreement},
+		{"single-byte text, the model says mp3", "say mp3, plain words\n", "text", "mp3", ""},
+		{"single-byte text, the model says eml", "say eml, a message\n", "eml", "eml", ""},
+		{"a PDF, the model says mp3", "%PDF-1.7\nsay mp3\n", "pdf", "mp3", ReasonTypeDisagreement},
 	} {
 		d, err := identify(t.Context(), i, c.content)
 		if err != nil {

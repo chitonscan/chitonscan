@@ -7,9 +7,17 @@ import (
 	"compress/flate"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/pem"
+	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -176,6 +184,10 @@ func TestWalkedOpaque(t *testing.T) {
 	settings.ArchiveWalkAbove = 1 // every archive here is walked
 	small := file{"small.zip", string(zipOf(t, file{"hello.txt", "hello from a small zip\n"}))}
 
+	program, err := os.ReadFile("/proc/self/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
 	one := keyring(t, 1)
 	ring := keyring(t, 4)
 	cases := []struct {
@@ -203,6 +215,14 @@ func TestWalkedOpaque(t *testing.T) {
 		{"text with an 8 KiB encrypted region", slices.Concat(words(2000), encrypted(t, words(8192)), words(2000)),
 			[]string{inspect.ReasonTypeUnknown}},
 		{"text with a 1 KiB encrypted region", slices.Concat(words(2000), encrypted(t, words(1024)), words(2000)), nil},
+
+		// What magic names text is not flagged for the content model giving it another name, as it does a bundle of
+		// certificates; a program or a ZIP appended to it still is.
+		{"certificates, each behind a dump of itself", caBundle(t, 150, true), nil},
+		{"certificates in PEM alone", caBundle(t, 150, false), nil},
+		{"text with a ZIP appended", slices.Concat(words(8000), zipOf(t, file{"hello.txt", "hello from a small zip\n"})),
+			[]string{inspect.ReasonEmbedded, inspect.ReasonPolyglot}},
+		{"text with a program appended", slices.Concat(words(8000), program[:65536]), []string{inspect.ReasonEmbedded}},
 	}
 	zones, err := filepath.Glob("../inspect/testdata/zoneinfo/*")
 	if err != nil || len(zones) < 4 {
@@ -252,6 +272,42 @@ func TestWalkedOpaque(t *testing.T) {
 			t.Errorf("%s, alone: caution %q, want %q", c.name, top.Found.Detail.Caution, c.want)
 		}
 	}
+}
+
+// caBundle is n self-signed certificates in PEM, each behind a readable dump of itself when dumped is set, as some
+// distributions write their bundle.
+func caBundle(t *testing.T, n int, dumped bool) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	for i := range n {
+		key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := pkix.Name{CommonName: fmt.Sprintf("Test Root CA %d", i), Organization: []string{"Test"}, Country: []string{"GB"}}
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(int64(i) + 1), Subject: name, NotBefore: time.Unix(1700000000, 0),
+			NotAfter: time.Unix(2000000000, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dumped {
+			fmt.Fprintf(&b, "Certificate:\n    Data:\n        Version: 3 (0x2)\n        Serial Number: %d (0x%x)\n"+
+				"        Signature Algorithm: ecdsa-with-SHA384\n        Issuer: %s\n        Validity\n"+
+				"            Not Before: %s\n            Not After : %s\n        Subject: %s\n"+
+				"        Subject Public Key Info:\n            Public Key Algorithm: id-ecPublicKey\n"+
+				"        X509v3 extensions:\n            X509v3 Basic Constraints: critical\n                CA:TRUE\n",
+				i+1, i+1, name, tmpl.NotBefore.UTC(), tmpl.NotAfter.UTC(), name)
+			b.WriteString("    Signature Value:\n")
+			for line := range slices.Chunk(der[len(der)-96:], 18) {
+				fmt.Fprintf(&b, "        % x\n", line)
+			}
+		}
+		if err := pem.Encode(&b, &pem.Block{Type: "CERTIFICATE", Bytes: der}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b.Bytes()
 }
 
 // chinese is n characters of punctuated prose made of 3500 Han characters, the commoner ones far more often, as in
