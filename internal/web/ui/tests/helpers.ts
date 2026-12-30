@@ -62,5 +62,6 @@ export const me = (over: Record<string, unknown> = {}) => ({
   mfaRequired: false,
   passwordChange: false,
   local: true,
+  version: 'v1.2.3',
   ...over,
 });

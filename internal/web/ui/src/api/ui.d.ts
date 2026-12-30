@@ -893,6 +893,8 @@ export interface components {
             mfaRequired: boolean;
             passwordChange: boolean;
             local: boolean;
+            /** @description The running version of the service */
+            version: string;
         };
         Session: {
             id: string;

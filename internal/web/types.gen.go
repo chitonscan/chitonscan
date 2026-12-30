@@ -403,6 +403,9 @@ type Me struct {
 	MfaRequired    bool         `json:"mfaRequired"`
 	PasswordChange bool         `json:"passwordChange"`
 	Username       string       `json:"username"`
+
+	// Version The running version of the service
+	Version string `json:"version"`
 }
 
 // Member defines model for Member.

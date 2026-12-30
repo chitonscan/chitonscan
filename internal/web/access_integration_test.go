@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/chitonscan/chitonscan/internal/identity"
+	"github.com/chitonscan/chitonscan/internal/obs"
 	"github.com/chitonscan/chitonscan/internal/problem"
 )
 
@@ -274,7 +275,7 @@ func TestSignInAndOut(t *testing.T) {
 	}
 	var got Me
 	h.do(&me, "GET", "/ui/api/me", nil).into(t, &got)
-	if got.Username != name || got.PasswordChange || !got.Local {
+	if got.Username != name || got.PasswordChange || !got.Local || got.Version != obs.Version() {
 		t.Errorf("%+v", got)
 	}
 	// Sign out ends this session only, and clears the cookie.
