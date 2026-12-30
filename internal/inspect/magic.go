@@ -13,7 +13,7 @@ import (
 // magicVersion goes into the scan profile, so that a verdict cached under another is not reused. The number after the
 // library's version changes with the detectors added here and with the rules that decide from the bytes what a file is
 // named or flagged for: the keyring and UTF-16 checks, and the entropy windows and thresholds (entropy.go).
-const magicVersion = "mimetype 1.4.17, detectors 7"
+const magicVersion = "mimetype 1.4.17, detectors 8"
 
 // diskMIME starts the MIME type of each disk mark's detector.
 const diskMIME = "application/x-chitonscan-"

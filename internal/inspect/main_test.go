@@ -87,7 +87,7 @@ func fakeMagika() {
 		}
 		plain := strings.NewReplacer("\x00", "", "\xff", "", "\xfe", "").Replace(string(s.head))
 		switch what := string(s.head); {
-		case strings.HasPrefix(plain, "say mp3"):
+		case strings.HasPrefix(plain, "say mp3"), strings.HasPrefix(plain, "%PDF-1.7\nsay mp3"):
 			fmt.Println(`{"type":"mp3","score":0.9}`)
 		case strings.HasPrefix(plain, "say eml"):
 			fmt.Println(`{"type":"eml","score":0.9}`)
