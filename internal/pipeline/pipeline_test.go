@@ -222,9 +222,9 @@ func TestRejectedUntilItCanBeScanned(t *testing.T) {
 	}
 }
 
-// A file scanned in chunks that neither magic nor the embedded search names, or on which the methods disagree, is
-// flagged. The content model's answer alone does not name a file.
-func TestPrepareChunkedUnidentified(t *testing.T) {
+// A file scanned in chunks is flagged for what would flag it whole, and not for being chunked. The content model's answer
+// alone does not name a file, so it does not stop the file being measured.
+func TestPrepareChunkedCaution(t *testing.T) {
 	max := int64(config.Defaults().ScanMaxFileBytes)
 	for _, c := range []struct {
 		name    string
@@ -233,16 +233,16 @@ func TestPrepareChunkedUnidentified(t *testing.T) {
 		size    int64
 		want    []string
 	}{
-		{"no method, packed", inspect.Detection{Unidentified: true}, 7.9, max + 1, []string{"type_unknown", "chunked_unidentified"}},
-		{"no method, plain", inspect.Detection{Unidentified: true}, 5, max + 1, []string{"chunked_unidentified"}},
-		{"the model alone", inspect.Detection{Type: "text", Model: "text", Unidentified: true}, 5, max + 1, []string{"chunked_unidentified"}},
+		{"no method, packed", inspect.Detection{Unidentified: true}, 7.9, max + 1, []string{"type_unknown"}},
+		{"no method, plain", inspect.Detection{Unidentified: true}, 5, max + 1, nil},
+		{"the model alone", inspect.Detection{Type: "text", Model: "text", Unidentified: true}, 5, max + 1, nil},
 		{"the model alone, packed", inspect.Detection{Type: "text", Model: "text", Unidentified: true}, 7.9, max + 1,
-			[]string{"type_unknown", "chunked_unidentified"}},
+			[]string{"type_unknown"}},
 		{"text, packed", inspect.Detection{Type: "text", Magic: "text"}, 7.9, max + 1, []string{"type_unknown"}},
 		{"text, plain", inspect.Detection{Type: "text", Magic: "text"}, 7.2, max + 1, nil},
 		{"named by the embedded search", inspect.Detection{Type: "pe", Embedded: "pe"}, 7.9, max + 1, nil},
 		{"the methods disagree", inspect.Detection{Type: "pe", Magic: "pe", Reasons: []string{inspect.ReasonTypeDisagreement}}, 5, max + 1,
-			[]string{"type_disagreement", "chunked_unidentified"}},
+			[]string{"type_disagreement"}},
 		{"polyglot", inspect.Detection{Type: "pe", Magic: "pe", Reasons: []string{inspect.ReasonPolyglot}}, 5, max + 1, []string{"polyglot"}},
 		{"not chunked, packed", inspect.Detection{Unidentified: true}, 7.9, max, []string{"type_unknown"}},
 		{"not chunked, plain", inspect.Detection{Unidentified: true}, 5, max, nil},

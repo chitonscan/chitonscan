@@ -132,6 +132,9 @@ func (f *byContent) Detect(_ context.Context, in inspect.DetectInput) (inspect.D
 			d.Type, d.Model = typ, typ
 		}
 	}
+	if bytes.HasPrefix(b, []byte("BLOB")) {
+		d.Unidentified = true
+	}
 	if bytes.HasPrefix(b, []byte("ODD")) {
 		d.Reasons = []string{inspect.ReasonTypeDisagreement}
 	}
@@ -1124,5 +1127,41 @@ func TestWalkWaitsForAPassword(t *testing.T) {
 	w := walkOf(t, "zip", infected, setup{interactive: true})
 	if got := w.findings(t); !w.needs || !slices.Equal(got, []string{"first Win.Evil-1"}) {
 		t.Errorf("waiting after an infected entry: waits %v, found %q", w.needs, got)
+	}
+}
+
+// A large file that no method names is not flagged for being chunked, by itself or inside an archive: only what clamd
+// cannot see into flags it.
+func TestLargeUnrecognisedFile(t *testing.T) {
+	plain := []byte("BLOB" + strings.Repeat("ordinary content ", 16<<10))
+	sealed := slices.Concat(plain, noise(8<<10), plain)
+	small := func(s *config.Settings) {
+		s.ScanMaxFileBytes, s.ScanChunkSize, s.ScanChunkOverlap = 64<<10, 64<<10, 1<<10
+	}
+	for name, c := range map[string]struct {
+		data []byte
+		want []string
+	}{
+		"ordinary content":    {plain, nil},
+		"an encrypted region": {sealed, []string{inspect.ReasonTypeUnknown}},
+	} {
+		settings := config.Defaults()
+		small(&settings)
+		p := New(&byContent{}, evil{}, &fakeHashes{}, &memoryParts{}, 2, func() config.Settings { return settings })
+		alone, err := p.Prepare(t.Context(), Artefact{ScanID: "s", Reader: &memory{data: c.data}})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if alone.Decided || !slices.Equal(alone.Found.Detail.Caution, c.want) {
+			t.Errorf("%s, by itself: caution %q, want %q (%+v)", name, alone.Found.Detail.Caution, c.want, alone.Found)
+		}
+
+		w := walkOf(t, "tar", tarOf(t, file{"blob", string(c.data)}), setup{change: small,
+			bounds: func(p *Pipeline) { p.bundleBytes = 32 << 10 }})
+		wantFindings(t, name, w)
+		if len(w.queued) < 2 || !slices.Equal(w.result.Detail.Caution, c.want) {
+			t.Errorf("%s, in an archive: %d parts, caution %q, want %q", name, len(w.queued), w.result.Detail.Caution,
+				c.want)
+		}
 	}
 }

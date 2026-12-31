@@ -82,10 +82,6 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 
 	large := size > int64(s.ScanMaxFileBytes)
 	chunked := reason == "" && large && chunkable(d.Type)
-	if chunked && (d.Unidentified || slices.Contains(d.Reasons, inspect.ReasonTypeDisagreement)) {
-		found.Detail.Caution = append(slices.Clone(d.Reasons), ReasonChunkedUnidentified)
-	}
-
 	kind, walked := walkKind(d.Type), false
 	if reason != "" {
 		kind = ""

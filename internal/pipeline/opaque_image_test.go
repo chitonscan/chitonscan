@@ -435,15 +435,14 @@ func TestWalkedOpaqueText(t *testing.T) {
 		}
 	}
 
-	// Text above the file limit is chunked. It is not thereby unidentified.
+	// Text above the file limit is chunked, and measured all the same.
 	settings.ScanMaxFileBytes = 64 << 10
 	p := New(client, evil{}, &fakeHashes{}, &memoryParts{}, 2, func() config.Settings { return settings })
 	got, err := p.Prepare(t.Context(), Artefact{ScanID: "s", Reader: &memory{data: tail}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if caution := got.Found.Detail.Caution; !slices.Contains(caution, inspect.ReasonTypeUnknown) ||
-		slices.Contains(caution, ReasonChunkedUnidentified) {
+	if caution := got.Found.Detail.Caution; !slices.Equal(caution, []string{inspect.ReasonTypeUnknown}) {
 		t.Errorf("large text with a random tail: caution %q", caution)
 	}
 }
