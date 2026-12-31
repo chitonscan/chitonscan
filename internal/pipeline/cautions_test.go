@@ -52,7 +52,7 @@ func TestCautionsOfDetection(t *testing.T) {
 		},
 		"type_unknown": {
 			inspect.Detection{Model: "text", Unidentified: true},
-			Caution{Model: "text", Threshold: inspect.OpaqueThreshold},
+			Caution{Model: "text", Threshold: inspect.Threshold},
 		},
 	} {
 		data := slices.Concat([]byte("MARK"), noise(8<<10))

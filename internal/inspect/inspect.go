@@ -63,12 +63,12 @@ func (d Detection) NeedsEntropy() bool {
 }
 
 // WithEntropy adds the type_unknown reason to an artefact whose highest window entropy, from a Meter fed in the pass
-// that hashed it, says that it holds what clamd cannot see into: at least OpaqueThreshold when it is unidentified, and
-// at least TextThreshold when magic names it text.
-func (d Detection) WithEntropy(highest float64) Detection {
-	threshold := OpaqueThreshold
-	if !d.Unidentified {
-		threshold = TextThreshold
+// that hashed it, says that it holds what clamd cannot see into: at least ShortThreshold when it is unidentified and
+// size, its length, is under Window, and at least Threshold when it is longer or magic names it text.
+func (d Detection) WithEntropy(highest float64, size int64) Detection {
+	threshold := Threshold
+	if d.Unidentified && size < Window {
+		threshold = ShortThreshold
 	}
 	if d.NeedsEntropy() && highest >= threshold && !slices.Contains(d.Reasons, ReasonTypeUnknown) {
 		d.Reasons = append(slices.Clone(d.Reasons), ReasonTypeUnknown)

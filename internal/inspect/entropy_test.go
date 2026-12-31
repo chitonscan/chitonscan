@@ -106,6 +106,20 @@ func distinct(n int) []byte {
 	return b
 }
 
+// spreadOver is n random bytes of the given number of values, whose entropy is near its logarithm: 7.3 for 162.
+func spreadOver(n, values int) []byte {
+	out := make([]byte, 0, n)
+	for _, b := range randomBytes(3 * n) {
+		if int(b) < values {
+			out = append(out, b)
+		}
+		if len(out) == n {
+			break
+		}
+	}
+	return out
+}
+
 // spread is one window whose entropy is exactly 7.5 when shift is 0: 64 byte values 32 times each and 128 values 16
 // times each. A shift of 1 moves one byte to a commoner value, which lowers it, and -1 to a rarer one, which raises it.
 func spread(shift int) []byte {
@@ -125,41 +139,60 @@ func spread(shift int) []byte {
 	return out
 }
 
-// Each kind of artefact has its own threshold, and only magic's answer gives the text one.
+// Text and anything of a window or more are held to Threshold, a shorter unidentified artefact to ShortThreshold, and
+// only magic's answer makes a file text.
 func TestThresholds(t *testing.T) {
 	unidentified := Detection{Unidentified: true}
 	named := Detection{Type: textType, Magic: textType}
 	mail := Detection{Type: "eml", Magic: textType, Model: "eml"}
+	modelText := Detection{Type: textType, Model: textType, Unidentified: true}
+	under75, under70 := math.Nextafter(7.5, 0), math.Nextafter(7.0, 0)
 	for _, c := range []struct {
 		name    string
 		d       Detection
+		size    int64
 		entropy float64
 		want    bool
 	}{
-		{"unidentified, just under 7.0", unidentified, math.Nextafter(7.0, 0), false},
-		{"unidentified, at 7.0", unidentified, 7.0, true},
-		{"the model calls it text, at 7.0", Detection{Type: textType, Model: textType, Unidentified: true}, 7.0, true},
-		{"text, at 7.0", named, 7.0, false},
-		{"text, just under 7.5", named, math.Nextafter(7.5, 0), false},
-		{"text, at 7.5", named, 7.5, true},
-		{"text, over 7.5", named, 7.9, true},
-		{"text the model calls mail, just under", mail, math.Nextafter(7.5, 0), false},
-		{"text the model calls mail, at 7.5", mail, 7.5, true},
-		{"only the agreed type is text", Detection{Type: textType, Embedded: textType}, 8, false},
-		{"a named zip", Detection{Type: "zip", Magic: "zip"}, 8, false},
+		{"short unidentified, just under 7.0", unidentified, Window - 1, under70, false},
+		{"short unidentified, at 7.0", unidentified, Window - 1, 7.0, true},
+		{"unidentified of a window, at 7.0", unidentified, Window, 7.0, false},
+		{"unidentified of a window, just under 7.5", unidentified, Window, under75, false},
+		{"unidentified of a window, at 7.5", unidentified, Window, 7.5, true},
+		{"large unidentified, just under 7.5", unidentified, 1 << 30, under75, false},
+		{"the model calls it text, short, at 7.0", modelText, 300, 7.0, true},
+		{"the model calls it text, at 7.0", modelText, Window, 7.0, false},
+		{"short text, at 7.0", named, 300, 7.0, false},
+		{"short text, just under 7.5", named, Window - 1, under75, false},
+		{"short text, at 7.5", named, Window - 1, 7.5, true},
+		{"text, just under 7.5", named, Window, under75, false},
+		{"text, at 7.5", named, Window, 7.5, true},
+		{"text the model calls mail, just under", mail, 300, under75, false},
+		{"text the model calls mail, at 7.5", mail, 300, 7.5, true},
+		{"only the agreed type is text", Detection{Type: textType, Embedded: textType}, Window, 8, false},
+		{"a named zip", Detection{Type: "zip", Magic: "zip"}, Window, 8, false},
 	} {
-		if got := slices.Contains(c.d.WithEntropy(c.entropy).Reasons, ReasonTypeUnknown); got != c.want {
-			t.Errorf("%s: flagged %v, want %v", c.name, got, c.want)
+		got := c.d.WithEntropy(c.entropy, c.size)
+		if flagged := slices.Contains(got.Reasons, ReasonTypeUnknown); flagged != c.want {
+			t.Errorf("%s: flagged %v, want %v", c.name, flagged, c.want)
 		}
-		if unnamed := c.d.WithEntropy(c.entropy).Unidentified; unnamed != c.d.Unidentified {
-			t.Errorf("%s: unidentified became %v", c.name, unnamed)
+		if got.Unidentified != c.d.Unidentified {
+			t.Errorf("%s: unidentified became %v", c.name, got.Unidentified)
+		}
+		if threshold := ShortThreshold; c.want {
+			if !c.d.Unidentified || c.size >= Window {
+				threshold = Threshold
+			}
+			if got.Threshold != threshold {
+				t.Errorf("%s: threshold %v, want %v", c.name, got.Threshold, threshold)
+			}
 		}
 	}
 	// The same edges as the meter measures them.
 	for shift, want := range map[int]bool{1: false, 0: true, -1: true} {
 		var m Meter
 		_, _ = m.Write(spread(shift))
-		if got := slices.Contains(named.WithEntropy(m.Highest()).Reasons, ReasonTypeUnknown); got != want {
+		if got := slices.Contains(named.WithEntropy(m.Highest(), Window).Reasons, ReasonTypeUnknown); got != want {
 			t.Errorf("shift %d: entropy %v, flagged %v, want %v", shift, m.Highest(), got, want)
 		}
 	}
@@ -184,21 +217,23 @@ func TestOpaqueRule(t *testing.T) {
 		{"a region of 1 KiB", slices.Concat(text(20000), random[:1024], text(20000)), false},
 		// The last 4 KiB is a window of its own, though it does not begin at a step.
 		{"4 KiB at the end, not at a step", slices.Concat(text(Step+1000), random[:Window]), true},
+		{"162 values, one byte short of a window", spreadOver(Window-1, 162), true},
+		{"162 values, a window", spreadOver(Window, 162), false},
 		{"text", text(100000), false},
 		{"zeros", make([]byte, 100000), false},
 	} {
 		var m Meter
 		_, _ = m.Write(c.body)
-		d := Detection{Unidentified: true}.WithEntropy(m.Highest())
+		d := Detection{Unidentified: true}.WithEntropy(m.Highest(), int64(len(c.body)))
 		if got := slices.Contains(d.Reasons, ReasonTypeUnknown); got != c.want {
 			t.Errorf("%s: entropy %.3f, flagged %v, want %v", c.name, m.Highest(), got, c.want)
 		}
 	}
 	// What a method names is never flagged, however high its entropy.
-	if d := (Detection{Magic: "zip"}).WithEntropy(8); len(d.Reasons) != 0 {
+	if d := (Detection{Magic: "zip"}).WithEntropy(8, Window); len(d.Reasons) != 0 {
 		t.Errorf("a named artefact: %v", d.Reasons)
 	}
-	if d := (Detection{Unidentified: true}).WithEntropy(8).WithEntropy(8); !slices.Equal(d.Reasons, []string{ReasonTypeUnknown}) {
+	if d := (Detection{Unidentified: true}).WithEntropy(8, Window).WithEntropy(8, Window); !slices.Equal(d.Reasons, []string{ReasonTypeUnknown}) {
 		t.Errorf("twice: %v", d.Reasons)
 	}
 }

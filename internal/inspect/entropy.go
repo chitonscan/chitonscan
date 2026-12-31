@@ -8,12 +8,13 @@ import "math"
 const (
 	Window = 4096
 	Step   = 2048
-	// OpaqueThreshold, in bits per byte, is for an artefact that neither magic nor the embedded search names. The highest
-	// entropy of n bytes is log2 n, so nothing under 128 bytes reaches it.
-	OpaqueThreshold = 7.0
-	// TextThreshold is for one that magic names text, from its start and whatever follows. It is higher to leave room for
-	// dense text, such as Chinese in UTF-16.
-	TextThreshold = 7.5
+	// Threshold, in bits per byte, is for a measured artefact: one of Window bytes or more, and text of any size.
+	// Compressed and encrypted data comes near 8; fonts and other ordinary files that nothing names often pass 7.0, and so
+	// can text such as Chinese in UTF-16.
+	Threshold = 7.5
+	// ShortThreshold is for an artefact shorter than Window that neither magic nor the embedded search names: so few bytes
+	// cannot come so near 8. The highest entropy of n bytes is log2 n, so nothing under 128 bytes reaches it.
+	ShortThreshold = 7.0
 )
 
 // nlog[k] is k*log2(k), so that the entropy of a window of n bytes is log2(n) - the sum of nlog over its byte counts
