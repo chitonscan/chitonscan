@@ -581,7 +581,7 @@ func (w *walker) check(c *checked, body io.Reader, size int64, location []string
 	})
 	if err == nil {
 		_, err = io.Copy(h, body) // whatever was not asked for
-		d = d.WithEntropy(h.meter.Highest())
+		d = d.WithEntropy(h.meter.Highest(), h.n)
 	}
 	switch {
 	case err != nil:

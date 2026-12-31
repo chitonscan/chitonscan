@@ -142,7 +142,7 @@ func TestPut(t *testing.T) {
 		}
 		var m inspect.Meter
 		_, _ = m.Write(body)
-		if h.Entropy != m.Highest() || (size >= 1024 && h.Entropy < inspect.OpaqueThreshold) {
+		if h.Entropy != m.Highest() || (size >= 1024 && h.Entropy < inspect.ShortThreshold) {
 			t.Errorf("%d bytes: entropy %v, want %v of random bytes", size, h.Entropy, m.Highest())
 		}
 		r, err := s.Get(ctx, key)
