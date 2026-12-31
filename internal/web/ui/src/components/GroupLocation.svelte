@@ -1,9 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { destinations, key, place, results, type LocationConfig, type Result, type Setting } from '../lib/locations';
+  import { destinations, key, place, results, type LocationConfig, type Outcome, type Result, type Setting } from '../lib/locations';
+  import SaveOutcome from './SaveOutcome.svelte';
 
   // One location of a group, as its administrator may change it: what happens to each result, and nothing else.
-  let { name, group, config, save }: {
+  let { name, group, config, save, outcome }: {
+    outcome?: Outcome;
     name: string;
     group: string;
     config: LocationConfig;
@@ -55,4 +57,5 @@
     </p>
   {/each}
   <div><button class="primary">Save</button></div>
+  <SaveOutcome {outcome} />
 </form>

@@ -40,3 +40,6 @@ export function place(s: Storage, all: Storage[]): string {
   const at = s.url || s.path || '';
   return all.filter((o) => (o.url || o.path || '') === at).length > 1 && s.credentials ? `${at} (${s.credentials})` : at;
 }
+
+/** Outcome is what became of the last change made from a form: a problem, or what to say when it worked. */
+export type Outcome = { error: unknown } | { done: string };

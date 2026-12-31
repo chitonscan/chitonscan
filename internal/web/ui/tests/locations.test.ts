@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import Storage from '../src/components/config/Storage.svelte';
 import GroupStorage from '../src/pages/Storage.svelte';
 import { reset, session } from '../src/lib/session.svelte';
-import { me, serve, type Call } from './helpers';
+import { me, problem, serve, type Call } from './helpers';
 
 beforeEach(() => {
   reset();
@@ -75,8 +75,41 @@ describe("the administrator's location form", () => {
     await type(add.getByLabelText('Name'), 'builds');
     await choose(add.getByLabelText('Group'), 'g1');
     await fireEvent.submit(screen.getByRole('form', { name: 'Add a location' }));
-    expect(await screen.findByText('There is already a location named builds.')).toBeInTheDocument();
+    const adding = within(screen.getByRole('form', { name: 'Add a location' }));
+    expect(await adding.findByRole('alert')).toHaveTextContent('There is already a location named builds.');
     expect(sent(calls)).toHaveLength(1);
+  });
+
+  it('says beside each form what became of its save or removal', async () => {
+    const config = { group: 'g1', flow: 'move', clean: { path: '/clean' }, pua: { path: '/clean' }, infected: 'delete', unsure: { path: '/review' } };
+    let locations = [{ name: 'builds', config }, { name: 'releases', config }];
+    serve({
+      'GET /ui/api/admin/storage': () => ({ body: locations }),
+      'GET /ui/api/ops/groups': { body: groups },
+      'PUT /ui/api/admin/storage/builds': { status: 204 },
+      'PUT /ui/api/admin/storage/releases': problem(400, 'invalid', 'The configuration is refused'),
+      'DELETE /ui/api/admin/storage/builds': () => {
+        locations = locations.slice(1);
+        return { status: 204 };
+      },
+      'DELETE /ui/api/admin/storage/releases': problem(409, 'in_use', 'The location is in use'),
+    });
+    render(Storage);
+    const form = async (name: string) => within(await screen.findByRole('form', { name }));
+
+    await fireEvent.click((await form('releases')).getByRole('button', { name: 'Save' }));
+    expect(await (await form('releases')).findByRole('alert')).toBeInTheDocument();
+    await fireEvent.click((await form('builds')).getByRole('button', { name: 'Save' }));
+    expect(await (await form('builds')).findByRole('status')).toHaveTextContent('Saved');
+    // Each form says only its own.
+    expect((await form('builds')).queryByRole('alert')).toBeNull();
+    expect((await form('releases')).queryByRole('status')).toBeNull();
+
+    await fireEvent.click((await form('releases')).getByRole('button', { name: 'Remove' }));
+    expect(await (await form('releases')).findByRole('alert')).toBeInTheDocument();
+    await fireEvent.click((await form('builds')).getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByText('Removed builds.')).toBeInTheDocument();
+    expect(screen.queryByRole('form', { name: 'builds' })).toBeNull();
   });
 });
 
@@ -110,5 +143,23 @@ describe("the group administrator's page", () => {
     await fireEvent.click(builds.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sent(calls)).toHaveLength(1));
     expect(sent(calls)[0]).toEqual(['/ui/api/storage/builds', { ...offered[0]!.config, unsure: 'delete' }]);
+  });
+
+  it('says beside the form that a save was refused, or that it worked', async () => {
+    session.me = me({ groups: [{ groupId: 'g1', group: 'team', permission: 'admin', membersMustAssign: false }] }) as never;
+    serve({
+      'GET /ui/api/storage': { body: offered },
+      'PUT /ui/api/storage/builds': { status: 204 },
+      'PUT /ui/api/storage/tagged': problem(403, 'permission_insufficient', 'Not allowed'),
+    });
+    render(GroupStorage);
+    const builds = within(await screen.findByRole('form', { name: 'builds' }));
+    const tagged = within(screen.getByRole('form', { name: 'tagged' }));
+    await fireEvent.click(tagged.getByRole('button', { name: 'Save' }));
+    expect(await tagged.findByRole('alert')).toBeInTheDocument();
+    expect(builds.queryByRole('alert')).toBeNull();
+    await fireEvent.click(builds.getByRole('button', { name: 'Save' }));
+    expect(await builds.findByRole('status')).toHaveTextContent('Saved');
+    expect(tagged.queryByRole('status')).toBeNull();
   });
 });

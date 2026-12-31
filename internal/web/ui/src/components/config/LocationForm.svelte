@@ -2,7 +2,8 @@
   import type { Snippet } from 'svelte';
   import { untrack } from 'svelte';
   import type { ScanGroup } from '../../api/types';
-  import { results, type Flow, type LocationConfig, type Result, type Setting } from '../../lib/locations';
+  import { results, type Flow, type LocationConfig, type Outcome, type Result, type Setting } from '../../lib/locations';
+  import SaveOutcome from '../SaveOutcome.svelte';
 
   // The administrator's form of one location: a new one, with its name, or one that exists. save is given the whole
   // settings, as PUT takes them.
@@ -13,8 +14,9 @@
     /** Buttons beside Save. */
     children?: Snippet;
     title: string;
+    outcome?: Outcome;
   }
-  let { config, groups, save, children, title }: Props = $props();
+  let { config, groups, save, children, title, outcome }: Props = $props();
 
   const uid = $props.id();
   type Kind = 'keep' | 'delete' | 's3' | 'volume';
@@ -145,4 +147,5 @@
     <button class="primary">{config ? 'Save' : 'Add location'}</button>
     {@render children?.()}
   </div>
+  <SaveOutcome {outcome} />
 </form>
