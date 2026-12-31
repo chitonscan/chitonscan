@@ -203,6 +203,18 @@ dialog .notice p:last-child { margin-bottom: 0; }
 fieldset { min-width: 0; margin: 0; padding: 8px 14px 14px; border: 1px solid var(--line); border-radius: 10px; }
 legend { padding: 0 6px; font-weight: 500; font-size: 14px; color: var(--soft); }
 
+/* Location form */
+fieldset > label, fieldset > .pair, fieldset > p { margin-top: 8px; }
+.pair { display: flex; flex-wrap: wrap; gap: 12px; }
+.pair > label { flex: 1 1 240px; }
+.result { display: grid; grid-template-columns: 90px minmax(0, 170px) minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: end; padding: 10px 0; border-top: 1px solid var(--rule); }
+.result > strong { align-self: center; }
+.result:first-of-type { border-top: 0; }
+
+/* What happens to an upload, by its result */
+dl.becomes { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 6px 20px; margin: 0; max-width: 32rem; font-size: 14px; }
+dl.becomes dd { margin: 0; color: var(--text); }
+
 /* Facts */
 dl.facts { display: grid; grid-template-columns: minmax(110px, auto) minmax(0, 1fr); gap: 12px 20px; margin: 0; font-size: 14px; }
 dl.facts dt { color: var(--faint); }
@@ -305,6 +317,7 @@ details.raw pre { margin: 8px 0 0; padding: 16px; overflow-x: auto; border: 1px 
   h1 { font-size: 30px; }
   .result-banner { padding: 20px; }
   dialog { padding: 18px; }
+  .result { grid-template-columns: minmax(0, 1fr); }
   header.top nav { flex: 1 1 100%; order: 3; }
   header.top .who { margin-left: auto; }
   .signin { grid-template-columns: 1fr; align-content: start; min-height: 0; }

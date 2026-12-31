@@ -39,11 +39,11 @@ describe('UploadForm', () => {
 
   it('says whether each kind of result is kept, once a destination is chosen', async () => {
     render(UploadForm, { targets: [clean], groups, uploaded: () => {} });
-    expect(screen.queryByText(/a file that is clean/)).toBeNull();
+    expect(screen.queryByText(/by its result/)).toBeNull();
     await fireEvent.change(screen.getByLabelText(/Send the file to/), { target: { value: 'clean' } });
-    expect(screen.getByText(/At clean, a file that is clean is kept\. One that is infected is deleted, and/)).toHaveTextContent(
-      'cannot be called clean or infected is kept',
-    );
+    expect(screen.getByText('What happens to the file at clean, by its result:')).toBeInTheDocument();
+    const said = screen.getAllByRole('term').map((t) => `${t.textContent}: ${t.nextElementSibling?.textContent}`);
+    expect(said).toEqual(['Clean: kept', 'PUA: kept', 'Infected: deleted', 'Unsure (flagged with a caution, rejected or failed): kept']);
   });
 
   it('preselects the default group', () => {

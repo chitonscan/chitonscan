@@ -1,79 +1,96 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { StorageLocation } from '../../api/types';
+  import type { ScanGroup, StorageLocation } from '../../api/types';
+  import type { LocationConfig, Outcome } from '../../lib/locations';
   import ProblemText from '../ProblemText.svelte';
   import { del, get, put } from '../../lib/http';
+  import LocationForm from './LocationForm.svelte';
+  import SaveOutcome from '../SaveOutcome.svelte';
 
   let locations = $state<StorageLocation[]>([]);
-  let config = $state<Record<string, string>>({});
+  let groups = $state<ScanGroup[]>([]);
   let error = $state<unknown>(null);
-  let newName = $state('');
-  let newConfig = $state('{}');
+  // Counts the locations added, so that the form of the next one starts empty.
+  let added = $state(0);
+  // What became of the last change from each form. It is kept here, as a form is made again once it is saved.
+  let outcomes = $state<Record<string, Outcome>>({});
+  let addOutcome = $state<Outcome>();
+  // The locations removed here, each with the place its form had, where that it was removed is said.
+  let removed = $state<{ name: string; at: number }[]>([]);
+  const rows = $derived.by(() => {
+    const out: { name: string; location?: StorageLocation }[] = locations.map((l) => ({ name: l.name, location: l }));
+    for (const r of removed) if (!locations.some((l) => l.name === r.name)) out.splice(r.at, 0, { name: r.name });
+    return out;
+  });
+
+  const settings = (l: StorageLocation) => l.config as unknown as LocationConfig;
+  const path = (name: string) => `/ui/api/admin/storage/${encodeURIComponent(name)}`;
 
   async function load() {
     locations = await get<StorageLocation[]>('/ui/api/admin/storage');
-    config = Object.fromEntries(locations.map((l) => [l.name, JSON.stringify(l.config, null, 2)]));
   }
   onMount(async () => {
     try {
+      groups = await get<ScanGroup[]>('/ui/api/ops/groups');
       await load();
     } catch (e) {
       error = e;
     }
   });
 
-  function parse(t: string): Record<string, unknown> {
+  async function save(name: string, config: LocationConfig) {
+    delete outcomes[name];
     try {
-      const v: unknown = JSON.parse(t);
-      if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
-    } catch {
-      // Said below.
+      await put(path(name), { config });
+      await load();
+      outcomes[name] = { done: 'Saved' };
+    } catch (e) {
+      outcomes[name] = { error: e };
     }
-    throw new Error('The configuration must be a JSON object.');
   }
 
-  async function save(name: string, cfg: string) {
-    error = null;
+  async function add(name: string, config: LocationConfig) {
+    addOutcome = undefined;
     try {
-      await put(`/ui/api/admin/storage/${encodeURIComponent(name)}`, { config: parse(cfg) });
+      // A name already in use would be a change of that location.
+      if (locations.some((l) => l.name === name)) throw new Error(`There is already a location named ${name}.`);
+      await put(path(name), { config });
       await load();
+      removed = removed.filter((r) => r.name !== name);
+      added++;
+      addOutcome = { done: 'Saved' };
     } catch (e) {
-      error = e;
+      addOutcome = { error: e };
     }
   }
 
   async function remove(name: string) {
-    error = null;
+    delete outcomes[name];
     try {
-      await del(`/ui/api/admin/storage/${encodeURIComponent(name)}`);
+      await del(path(name));
+      const at = rows.findIndex((r) => r.name === name);
       await load();
+      removed = [...removed, { name, at }];
     } catch (e) {
-      error = e;
+      outcomes[name] = { error: e };
     }
   }
 </script>
 
 <ProblemText {error} />
 
-{#each locations as l (l.name)}
-  <form class="panel stack" onsubmit={(e) => { e.preventDefault(); void save(l.name, config[l.name] ?? '{}'); }}>
-    <h2 class="mono">{l.name}</h2>
-    <label>
-      Configuration
-      <textarea class="mono" bind:value={config[l.name]}></textarea>
-    </label>
-    <div class="row">
-      <button class="primary">Save</button>
-      <button type="button" class="danger" onclick={() => remove(l.name)}>Remove</button>
-    </div>
-  </form>
+{#each rows as r (`${r.name} ${JSON.stringify(r.location?.config)}`)}
+  {#if r.location}
+    <LocationForm title={r.name} config={settings(r.location)} {groups} outcome={outcomes[r.name]} save={(_, c) => save(r.name, c)}>
+      <button type="button" class="danger" onclick={() => remove(r.name)}>Remove</button>
+    </LocationForm>
+  {:else}
+    <div class="panel"><SaveOutcome outcome={{ done: `Removed ${r.name}.` }} /></div>
+  {/if}
 {:else}
   <p class="muted">No location is set up.</p>
 {/each}
 
-<form class="panel stack" onsubmit={(e) => { e.preventDefault(); void save(newName, newConfig); }}>
-  <h2>Add a location</h2>
-  <label>Name <input bind:value={newName} required /></label>
-  <label>Configuration <textarea class="mono" bind:value={newConfig}></textarea></label>
-  <div><button class="primary">Add</button></div>
-</form>
+{#key added}
+  <LocationForm title="Add a location" {groups} save={add} outcome={addOutcome} />
+{/key}

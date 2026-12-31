@@ -27,9 +27,6 @@
   const ready = $derived(target !== '');
   const where = $derived(targets.find((t) => t.name === target));
 
-  /** What becomes of a result at the chosen location. */
-  const becomes = (to: 'keep' | 'delete') => (to === 'delete' ? 'is deleted' : 'is kept');
-
   // A file dropped on the zone becomes the file of the same input, as if it had been chosen there.
   function drop(e: DragEvent) {
     e.preventDefault();
@@ -87,10 +84,15 @@
     </select>
   </label>
   {#if where}
-    <p class="muted" id="where">
-      At {where.name}, a file that is clean {becomes(where.clean)}. One that is infected {becomes(where.infected)}, and
-      one that cannot be called clean or infected {becomes(where.unsure)}.
-    </p>
+    <div class="muted" id="where">
+      <p>What happens to the file at {where.name}, by its result:</p>
+      <dl class="becomes">
+        {#each [['Clean', where.clean], ['PUA', where.pua], ['Infected', where.infected], ['Unsure (flagged with a caution, rejected or failed)', where.unsure]] as [result, to] (result)}
+          <dt>{result}</dt>
+          <dd>{to === 'delete' ? 'deleted' : 'kept'}</dd>
+        {/each}
+      </dl>
+    </div>
   {/if}
   <label>
     Group
