@@ -1,42 +1,39 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { StorageLocation } from '../../api/types';
+  import type { ScanGroup, StorageLocation } from '../../api/types';
+  import type { LocationConfig } from '../../lib/locations';
   import ProblemText from '../ProblemText.svelte';
   import { del, get, put } from '../../lib/http';
+  import LocationForm from './LocationForm.svelte';
 
   let locations = $state<StorageLocation[]>([]);
-  let config = $state<Record<string, string>>({});
+  let groups = $state<ScanGroup[]>([]);
   let error = $state<unknown>(null);
-  let newName = $state('');
-  let newConfig = $state('{}');
+  // Counts the locations added, so that the form of the next one starts empty.
+  let added = $state(0);
+
+  const settings = (l: StorageLocation) => l.config as unknown as LocationConfig;
 
   async function load() {
     locations = await get<StorageLocation[]>('/ui/api/admin/storage');
-    config = Object.fromEntries(locations.map((l) => [l.name, JSON.stringify(l.config, null, 2)]));
   }
   onMount(async () => {
     try {
+      groups = await get<ScanGroup[]>('/ui/api/ops/groups');
       await load();
     } catch (e) {
       error = e;
     }
   });
 
-  function parse(t: string): Record<string, unknown> {
-    try {
-      const v: unknown = JSON.parse(t);
-      if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
-    } catch {
-      // Said below.
-    }
-    throw new Error('The configuration must be a JSON object.');
-  }
-
-  async function save(name: string, cfg: string) {
+  async function save(name: string, config: LocationConfig, isNew = false) {
     error = null;
     try {
-      await put(`/ui/api/admin/storage/${encodeURIComponent(name)}`, { config: parse(cfg) });
+      // A name already in use would be a change of that location.
+      if (isNew && locations.some((l) => l.name === name)) throw new Error(`There is already a location named ${name}.`);
+      await put(`/ui/api/admin/storage/${encodeURIComponent(name)}`, { config });
       await load();
+      if (isNew) added++;
     } catch (e) {
       error = e;
     }
@@ -55,25 +52,14 @@
 
 <ProblemText {error} />
 
-{#each locations as l (l.name)}
-  <form class="panel stack" onsubmit={(e) => { e.preventDefault(); void save(l.name, config[l.name] ?? '{}'); }}>
-    <h2 class="mono">{l.name}</h2>
-    <label>
-      Configuration
-      <textarea class="mono" bind:value={config[l.name]}></textarea>
-    </label>
-    <div class="row">
-      <button class="primary">Save</button>
-      <button type="button" class="danger" onclick={() => remove(l.name)}>Remove</button>
-    </div>
-  </form>
+{#each locations as l (`${l.name} ${JSON.stringify(l.config)}`)}
+  <LocationForm title={l.name} config={settings(l)} {groups} save={(_, c) => save(l.name, c)}>
+    <button type="button" class="danger" onclick={() => remove(l.name)}>Remove</button>
+  </LocationForm>
 {:else}
   <p class="muted">No location is set up.</p>
 {/each}
 
-<form class="panel stack" onsubmit={(e) => { e.preventDefault(); void save(newName, newConfig); }}>
-  <h2>Add a location</h2>
-  <label>Name <input bind:value={newName} required /></label>
-  <label>Configuration <textarea class="mono" bind:value={newConfig}></textarea></label>
-  <div><button class="primary">Add</button></div>
-</form>
+{#key added}
+  <LocationForm title="Add a location" {groups} save={(name, c) => save(name, c, true)} />
+{/key}
