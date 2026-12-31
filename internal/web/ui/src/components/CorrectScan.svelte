@@ -44,7 +44,7 @@
   }
 
   function deleted(): string {
-    return actions.shared ? 'The file is left, because another scan uses it.' : "The file is deleted. This can't be undone.";
+    return actions.shared ? 'This scan gives up the file, and another scan still uses it.' : "The file is deleted. This can't be undone.";
   }
 
   function sentences(r: Result): string[] {

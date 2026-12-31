@@ -100,7 +100,8 @@ type Records interface {
 	// For corrections.
 	Corrections(ctx context.Context, sha256 string) (records.Corrected, error)
 	SetStored(ctx context.Context, scanID string, at json.RawMessage) error
-	SharesFile(ctx context.Context, scanID, sha256 string, storedAt json.RawMessage) (bool, error)
+	SharesFileLocked(ctx context.Context, scanID, sha256 string, storedAt json.RawMessage) (bool, error)
+	GiveUp(ctx context.Context, scanID, sha256 string, storedAt json.RawMessage, placement string) (bool, error)
 	AbandonChange(ctx context.Context, scanID, reason string) error
 }
 

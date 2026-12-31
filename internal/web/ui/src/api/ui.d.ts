@@ -1021,7 +1021,7 @@ export interface components {
             unsure: components["schemas"]["FileAction"];
             /** @description There is a file that can be deleted */
             delete: boolean;
-            /** @description Another scan names the same file, so a move copies it and a delete leaves it */
+            /** @description Another scan names the same file, so a move copies it, and a delete only takes this scan off it */
             shared: boolean;
         };
         Caution: {

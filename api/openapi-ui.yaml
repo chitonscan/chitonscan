@@ -795,7 +795,7 @@ components:
         infected: {$ref: '#/components/schemas/FileAction'}
         unsure: {$ref: '#/components/schemas/FileAction'}
         delete: {type: boolean, description: "There is a file that can be deleted"}
-        shared: {type: boolean, description: "Another scan names the same file, so a move copies it and a delete leaves it"}
+        shared: {type: boolean, description: "Another scan names the same file, so a move copies it, and a delete only takes this scan off it"}
     Caution:
       type: object
       additionalProperties: false
