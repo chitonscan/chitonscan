@@ -138,6 +138,12 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) (received
 	if c.SHA256 != "" {
 		sha = c.SHA256
 	}
+	var cautions json.RawMessage
+	if len(c.Cautions) > 0 {
+		if cautions, err = document(c.Cautions); err != nil {
+			return time.Time{}, fmt.Errorf("records: complete %s: cautions: %w", id, err)
+		}
+	}
 	// $14 is cast: in a CASE with NULL, Postgres types a bare parameter as text, which callback_until refuses.
 	err = tx.QueryRow(ctx, `UPDATE scans SET state = 'completed', completed_at = now(), outcome = $2,
 			reason = NULLIF($3, ''), detail = NULLIF($4, ''), mode = NULLIF($5, ''), coverage = NULLIF($6, ''),
@@ -153,7 +159,7 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) (received
 		RETURNING received_at`,
 		id, c.Outcome, c.Reason, text(c.Detail), c.Mode, c.Coverage, c.SignatureVersion, c.DetectedType, c.Size, sha,
 		c.Caution, reasons, c.CallbackPending, c.CallbackUntil, c.Placement, c.PlacedTo,
-		jsonb(c.Cautions)).Scan(&receivedAt)
+		jsonb(cautions)).Scan(&receivedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, s.absent(ctx, id, "Complete")
 	}
