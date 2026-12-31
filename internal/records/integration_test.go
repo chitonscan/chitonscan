@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -1332,5 +1333,34 @@ func TestClaimHeldRecords(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("record was called %d times for one claim", calls)
+	}
+}
+
+// What a name read from a file may hold and PostgreSQL may not, a NUL or invalid UTF-8, is replaced in every field that
+// can carry one, and the writes succeed.
+func TestUnstorableText(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	sc := &Scan{ID: newID(), Via: "api", Submitter: "test", ReceivedAt: now()}
+	must(t, e.ingress.Insert(ctx, sc))
+	const name, want = "a\x00b\xffc\\u0000", "a\uFFFDb\uFFFDc\\u0000" // a written-out escape is only text
+	must(t, errOf(e.worker.Complete(ctx, sc.ID, Completion{Outcome: "infected", Detail: name,
+		Findings: []Finding{{Signature: name, Kind: "malware", Severity: "critical", Location: []string{name, "plain"}}}})))
+	must(t, e.worker.Event(ctx, sc.ID, "scan.note", map[string]any{name: []any{name}, "part": 12345678901234567}))
+
+	got, err := e.worker.Get(ctx, sc.ID)
+	must(t, err)
+	wantFindings := []Finding{{Signature: want, Kind: "malware", Severity: "critical", Location: []string{want, "plain"}}}
+	if str(got.Detail) != want || !reflect.DeepEqual(got.Findings, wantFindings) {
+		t.Errorf("detail %q, findings %+v", str(got.Detail), got.Findings)
+	}
+	events, err := e.web.Events(ctx, sc.ID)
+	must(t, err)
+	var detail map[string]json.RawMessage
+	var values []string
+	if len(events) != 1 || json.Unmarshal(events[0].Detail, &detail) != nil ||
+		json.Unmarshal(detail[want], &values) != nil || !slices.Equal(values, []string{want}) ||
+		string(detail["part"]) != "12345678901234567" {
+		t.Errorf("events %+v", events)
 	}
 }
