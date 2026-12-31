@@ -956,6 +956,27 @@ export interface components {
             severity: string;
             location: string[];
         };
+        Caution: {
+            reason: string;
+            /** @description The path inside the artefact through nested archives; empty for the artefact itself */
+            location: string[];
+            magic?: string;
+            model?: string;
+            embedded?: string;
+            /** Format: double */
+            entropy?: number;
+            /** Format: double */
+            threshold?: number;
+            found?: string;
+            /** Format: int64 */
+            offset?: number;
+            format?: string;
+        };
+        Cautions: {
+            /** @description All of them; items holds at most the first 100 */
+            total: number;
+            items: components["schemas"]["Caution"][];
+        };
         TimelineEvent: {
             /** Format: date-time */
             at: string;
@@ -973,6 +994,7 @@ export interface components {
             detectedType?: string | null;
             signatureVersion?: string | null;
             cautionReasons?: string[];
+            cautions?: components["schemas"]["Cautions"];
             placedTo?: string | null;
             placementReason?: string | null;
             /** Format: date-time */

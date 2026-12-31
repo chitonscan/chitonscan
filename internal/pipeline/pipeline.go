@@ -109,7 +109,9 @@ type Finding struct {
 type Detail struct {
 	Findings         []Finding `json:"findings,omitempty"`
 	Caution          []string  `json:"caution,omitempty"`
-	Text             string    `json:"detail,omitempty"` // the free text beside a rejection's reason
+	Cautions         []Caution `json:"cautions,omitempty"`
+	MoreCautions     int       `json:"moreCautions,omitempty"` // those not kept
+	Text             string    `json:"detail,omitempty"`       // the free text beside a rejection's reason
 	EmbeddedSkipped  bool      `json:"embeddedSkipped,omitempty"`
 	SignatureVersion string    `json:"signatureVersion,omitempty"`
 	// Walked marks what a walk found or scanned, and Chunk a part that was a piece of something: they give the

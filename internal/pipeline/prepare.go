@@ -78,6 +78,8 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 		}
 	}
 
+	found.Detail.keep(cautionsOf(d, nil)...)
+
 	reason, text := p.route(d.Type, d.Magic != "", size, int64(s.ScanMaxFileBytes))
 
 	large := size > int64(s.ScanMaxFileBytes)

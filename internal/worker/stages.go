@@ -315,6 +315,11 @@ func (w *Worker) Finish(ctx context.Context, job *queue.Job) error {
 		SignatureVersion: res.SignatureVersion, DetectedType: res.DetectedType, Caution: res.Caution,
 		CautionReasons: res.CautionReasons, Findings: findings,
 	}
+	if res.Cautions != nil {
+		if c.Cautions, err = json.Marshal(res.Cautions); err != nil {
+			return fmt.Errorf("worker: cautions: %w", err)
+		}
+	}
 	setArtefact(&c, job)
 	w.toCache(ctx, job, res)
 	return w.complete(ctx, job, c)

@@ -54,6 +54,7 @@ func rejected(err error) *rejection {
 // checked is what the checks of one entry found.
 type checked struct {
 	found []Finding
+	seen  inspect.Detection // what the methods answered
 	Detail
 	err error
 }
@@ -61,6 +62,13 @@ type checked struct {
 // ReasonNestedUnopenable is the caution reason for an artefact holding an archive that cannot be opened, which is
 // then scanned only as a file.
 const ReasonNestedUnopenable = "nested_unopenable"
+
+// unopened is an archive inside the artefact, or a disc's partition table, that could not be read.
+type unopened struct {
+	format   string
+	location []string
+	seen     *inspect.Detection // of the file that holds it; nil for the artefact itself, which the walk has not detected
+}
 
 // walker reads an archive's entries once, depth first, in the archive's order.
 type walker struct {
@@ -81,14 +89,14 @@ type walker struct {
 	wait   sync.WaitGroup
 	failed atomic.Bool
 
-	unopened bool // a nested archive could not be opened
-	complete bool // all of the artefact's own archive has been read
+	unopened []unopened // what could not be opened
+	complete bool       // all of the artefact's own archive has been read
 }
 
 // walk reads the artefact's entries into bundles and parts of their own, and gives what the walk itself found.
 func (p *Pipeline) walk(ctx context.Context, a Artefact, kind string, emit func(queue.Part) error) (PartResult, error) {
 	return p.walkFrom(ctx, a, 0, emit, func(w *walker) error {
-		if err := w.archive(kind, a.Reader, 1, nil); err != nil {
+		if err := w.archive(kind, a.Reader, 1, nil, nil); err != nil {
 			return err
 		}
 		w.complete = true
@@ -100,14 +108,14 @@ func (p *Pipeline) walk(ctx context.Context, a Artefact, kind string, emit func(
 // from next, after the chunks, and the artefact is not queued again as a whole.
 func (p *Pipeline) walkAfter(ctx context.Context, a Artefact, kind string, next int,
 	emit func(queue.Part) error) (PartResult, error) {
-	return p.walkFrom(ctx, a, next, emit, func(w *walker) error { return w.archive(kind, a.Reader, 1, nil) })
+	return p.walkFrom(ctx, a, next, emit, func(w *walker) error { return w.archive(kind, a.Reader, 1, nil, nil) })
 }
 
 // walkAppended walks the ZIP appended to a program that is also cut into chunks, if there is one. The walk's parts
 // are numbered from next, after the chunks.
 func (p *Pipeline) walkAppended(ctx context.Context, a Artefact, next int,
 	emit func(queue.Part) error) (PartResult, error) {
-	return p.walkFrom(ctx, a, next, emit, func(w *walker) error { return w.appended(a.Reader, 1, nil, a.Split.RAR) })
+	return p.walkFrom(ctx, a, next, emit, func(w *walker) error { return w.appended(a.Reader, 1, nil, a.Split.RAR, nil) })
 }
 
 // walkFrom runs a walk, whose parts are numbered from next.
@@ -148,14 +156,27 @@ func (p *Pipeline) walkFrom(ctx context.Context, a Artefact, next int, emit func
 				r.Detail.Caution = append(r.Detail.Caution, reason)
 			}
 		}
+		r.Detail.keep(c.Cautions...)
 		r.Detail.EmbeddedSkipped = r.Detail.EmbeddedSkipped || c.EmbeddedSkipped
 		if c.err != nil {
 			err = c.err // the earliest rejection
 			break
 		}
 	}
-	if w.unopened && !slices.Contains(r.Detail.Caution, ReasonNestedUnopenable) {
+	if len(w.unopened) > 0 && !slices.Contains(r.Detail.Caution, ReasonNestedUnopenable) {
 		r.Detail.Caution = append(r.Detail.Caution, ReasonNestedUnopenable)
+	}
+	for _, u := range w.unopened {
+		if u.seen == nil {
+			d, derr := p.detect(ctx, a.Reader, int64(s.ScanEmbeddedMaxBytes))
+			if derr != nil {
+				return PartResult{}, derr
+			}
+			u.seen = &d
+		}
+		c := cautionOf(ReasonNestedUnopenable, *u.seen, u.location)
+		c.Format = u.format
+		r.Detail.keep(c)
 	}
 	if err != nil {
 		rej := rejected(err)
@@ -195,7 +216,7 @@ func (w *walker) whole() error {
 var errStop = errors.New("pipeline: a check failed")
 
 // archive walks the archive of kind held in r, which is at depth, at location.
-func (w *walker) archive(kind string, r Reader, depth int, location []string) error {
+func (w *walker) archive(kind string, r Reader, depth int, location []string, seen *inspect.Detection) error {
 	fn := func(m member) error {
 		at := location
 		if m.name != "" {
@@ -209,7 +230,7 @@ func (w *walker) archive(kind string, r Reader, depth int, location []string) er
 		if err != nil {
 			return err
 		}
-		return w.partitions(r, extent, depth, location)
+		return w.partitions(r, extent, depth, location, seen)
 	case containerFormats[kind] != "":
 		return w.p.containerMembers(w.ctx, kind, r, w.l, w.a.Passwords, true, fn)
 	case kind == sigZIP:
@@ -224,11 +245,11 @@ func (w *walker) archive(kind string, r Reader, depth int, location []string) er
 
 // partitions walks what the partition table of the disc image in r names beside the disc. A filesystem there is no
 // deeper than the disc's own files, as it is under any partition table.
-func (w *walker) partitions(r Reader, extent int64, depth int, location []string) error {
+func (w *walker) partitions(r Reader, extent int64, depth int, location []string, seen *inspect.Detection) error {
 	// A table that cannot be read leaves the disc's own trees as walked, and is flagged.
 	return w.opened(discPartitions(w.ctx, r, extent, func(m member) error {
 		return w.entry(m, sigMBR, depth, append(slices.Clip(location), m.name))
-	}))
+	}), unopened{formatPartitionTable, location, seen})
 }
 
 // openZIP opens a ZIP to be walked: what the worker cannot read of it, the inspector's reader does.
@@ -260,7 +281,7 @@ const appendedSearch = 1 << 20
 // appended walks the ZIP, 7-Zip archive or RAR appended to the program in r, at depth, at location; a program with none
 // is left to its chunks. So are the bytes outside the archive, which the chunks cover. The RAR is looked for at the
 // marks given, which are the program's own, and only when there is a command for it.
-func (w *walker) appended(r Reader, depth int, location []string, marks []int64) error {
+func (w *walker) appended(r Reader, depth int, location []string, marks []int64, seen *inspect.Detection) error {
 	s := &source{at: newReaderAt(w.ctx, r)}
 	z, err := zip.NewReader(&budget{r: s, left: int64(w.l.entries)*directoryBytes + 1<<20}, r.Size())
 	fn := func(m member) error {
@@ -280,13 +301,14 @@ func (w *walker) appended(r Reader, depth int, location []string, marks []int64)
 		case err != nil:
 			return err
 		case bytes.Contains(head, []byte(signature7z)):
-			return w.opened(w.p.containerMembers(w.ctx, sigSevenZip, r, w.l, w.a.Passwords, false, fn))
+			return w.opened(w.p.containerMembers(w.ctx, sigSevenZip, r, w.l, w.a.Passwords, false, fn),
+				unopened{sigSevenZip, location, seen})
 		case len(marks) > 0 && w.p.rar != "":
 			err := w.p.containerMembers(withOffsets(w.ctx, marks), sigRAR, r, w.l, w.a.Passwords, false, fn)
 			if errors.Is(err, errNotRAR) {
 				return nil // what no listing confirms is no RAR: it is only the program's bytes
 			}
-			return w.opened(err)
+			return w.opened(err, unopened{sigRAR, location, seen})
 		}
 		return nil
 	}
@@ -294,15 +316,15 @@ func (w *walker) appended(r Reader, depth int, location []string, marks []int64)
 	if err == nil {
 		err = opened.members(w.ctx, fn)
 	}
-	return w.opened(err)
+	return w.opened(err, unopened{sigZIP, location, seen})
 }
 
 // opened is what the walk of an archive inside the artefact ended with. One that cannot be read, from the start or
 // part way, is already scanned as a file: what was read of it before stays, and the walk goes on. A failure to read
 // what it is stored in is not this, and fails the walk.
-func (w *walker) opened(err error) error {
+func (w *walker) opened(err error, u unopened) error {
 	if errors.As(err, new(*corrupt)) {
-		w.unopened = true
+		w.unopened = append(w.unopened, u)
 		return nil
 	}
 	return err
@@ -417,7 +439,7 @@ func (w *walker) program(body io.Reader, size int64, depth int, location []strin
 	if err := w.file(newBytes(held), int64(len(held)), depth, location); err != nil {
 		return err
 	}
-	return w.appended(r, depth+1, location, d.RAROffsets)
+	return w.appended(r, depth+1, location, d.RAROffsets, &d)
 }
 
 // compound is a compound document: an office document, which is a file like any other, or an MSI, which is walked.
@@ -505,14 +527,14 @@ func (zeroReader) Read(p []byte) (int, error) {
 // large is an entry too big for a bundle: it goes to a part of its own. A program in one, above the file limit, has
 // its appended archive walked too.
 func (w *walker) large(body io.Reader, depth int, location []string) error {
-	r, err := w.own(body, location, false)
+	r, c, err := w.own(body, location, false)
 	if err != nil || r.Size() <= int64(w.s.ScanMaxFileBytes) || !isProgram(r.typ) {
 		return err
 	}
 	if err := w.l.open(depth + 1); err != nil {
 		return err
 	}
-	return w.appended(r, depth+1, location, nil)
+	return w.appended(r, depth+1, location, nil, &c.seen)
 }
 
 // record is the next entry's place among the results.
@@ -567,7 +589,8 @@ func (w *walker) check(c *checked, body io.Reader, size int64, location []string
 	case size >= 0 && h.n != size:
 		c.err = &corrupt{fmt.Errorf("an entry of %d bytes holds %d", size, h.n)}
 	default:
-		c.Caution, c.EmbeddedSkipped = d.Reasons, d.EmbeddedSkipped
+		c.Caution, c.EmbeddedSkipped, c.seen = d.Reasons, d.EmbeddedSkipped, d
+		c.keep(cautionsOf(d, location)...)
 		if list, ok := w.p.hashes.Blocklist(h.n, hex.EncodeToString(h.Sum(nil))); ok {
 			c.found = append(c.found, finding(blocklistPrefix+list, KindMalware, location))
 		}
@@ -623,21 +646,21 @@ func (w *walker) newPart() *stored {
 }
 
 // own writes an entry to a part of its own, checking it as it goes, queues it in chunks, and returns where to read it.
-func (w *walker) own(body io.Reader, location []string, nested bool) (partReader, error) {
+func (w *walker) own(body io.Reader, location []string, nested bool) (partReader, *checked, error) {
 	part := w.newPart()
 	c := w.record()
 	typ, size := w.check(c, io.TeeReader(body, part), -1, location, nested)
 	if c.err != nil {
 		part.abort()
-		return partReader{}, c.unreadable()
+		return partReader{}, nil, c.unreadable()
 	}
 	sha, err := part.finish()
 	if err != nil {
-		return partReader{}, err
+		return partReader{}, nil, err
 	}
 	all, err := chunks(size, *w.a.Split)
 	if err != nil {
-		return partReader{}, err
+		return partReader{}, nil, err
 	}
 	for i, ch := range all {
 		n := part.n
@@ -648,10 +671,10 @@ func (w *walker) own(body io.Reader, location []string, nested bool) (partReader
 		p := partPayload{Offset: ch.Offset, Length: ch.Length, Of: &part.n, Nested: nested, Location: location,
 			Type: typ, Size: size}
 		if err := emitPart(w.emit, n, sha, p); err != nil {
-			return partReader{}, err
+			return partReader{}, nil, err
 		}
 	}
-	return partReader{parts: w.p.parts, scanID: w.a.ScanID, n: part.n, sha: sha, size: size, typ: typ}, nil
+	return partReader{parts: w.p.parts, scanID: w.a.ScanID, n: part.n, sha: sha, size: size, typ: typ}, c, nil
 }
 
 // nested is an archive inside the artefact: scanned as a file, and walked, but for a ZIP that clamd can be given
@@ -666,12 +689,13 @@ func (w *walker) nested(kind string, body io.Reader, depth int, location []strin
 		return err
 	}
 	var r Reader
+	var seen *inspect.Detection
 	if int64(len(held)) > w.p.walkBuffer {
-		own, err := w.own(io.MultiReader(newBytes(held), body), location, true)
+		own, c, err := w.own(io.MultiReader(newBytes(held), body), location, true)
 		if err != nil {
 			return err
 		}
-		r = own
+		r, seen = own, &c.seen
 	} else {
 		c := w.record()
 		w.check(c, newBytes(held), int64(len(held)), location, true)
@@ -690,13 +714,13 @@ func (w *walker) nested(kind string, body io.Reader, depth int, location []strin
 		if _, err := out.Write(held); err != nil {
 			return err
 		}
-		r = memoryReader(held)
+		r, seen = memoryReader(held), &c.seen
 	}
-	err = w.archive(kind, r, depth, location)
+	err = w.archive(kind, r, depth, location, seen)
 	if guessed(kind) && errors.As(err, new(*corrupt)) {
 		return nil // it was not one: it is scanned as the file it is
 	}
-	return w.opened(err)
+	return w.opened(err, unopened{kind, location, seen})
 }
 
 // givenWhole scans a nested ZIP in one piece, when nothing in it at any depth means a walk and it alone expands to no

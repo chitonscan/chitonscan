@@ -91,6 +91,8 @@ func gzipOf(t *testing.T, data []byte) []byte {
 type byContent struct {
 	fakeReader
 	types map[string]string // prefix to type, which the marks name as well
+	// detections are prefixes to the whole answer.
+	detections map[string]inspect.Detection
 	// guesses are prefixes to a type that only the model names.
 	guesses map[string]string
 	delay   bool // answer out of order
@@ -137,6 +139,11 @@ func (f *byContent) Detect(_ context.Context, in inspect.DetectInput) (inspect.D
 	}
 	if bytes.HasPrefix(b, []byte("ODD")) {
 		d.Reasons = []string{inspect.ReasonTypeDisagreement}
+	}
+	for prefix, answer := range f.detections {
+		if bytes.HasPrefix(b, []byte(prefix)) {
+			d = answer
+		}
 	}
 	return d, nil
 }

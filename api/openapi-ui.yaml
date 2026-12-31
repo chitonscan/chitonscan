@@ -735,6 +735,28 @@ components:
         kind: {type: string}
         severity: {type: string}
         location: {type: array, items: {type: string}}
+    Caution:
+      type: object
+      additionalProperties: false
+      required: [reason, location]
+      properties:
+        reason: {type: string}
+        location: {type: array, items: {type: string}, description: "The path inside the artefact through nested archives; empty for the artefact itself"}
+        magic: {type: string}
+        model: {type: string}
+        embedded: {type: string}
+        entropy: {type: number, format: double}
+        threshold: {type: number, format: double}
+        found: {type: string}
+        offset: {type: integer, format: int64}
+        format: {type: string}
+    Cautions:
+      type: object
+      additionalProperties: false
+      required: [total, items]
+      properties:
+        total: {type: integer, description: "All of them; items holds at most the first 100"}
+        items: {type: array, items: {$ref: '#/components/schemas/Caution'}}
     TimelineEvent:
       type: object
       additionalProperties: false
@@ -756,6 +778,7 @@ components:
         detectedType: {type: string, nullable: true}
         signatureVersion: {type: string, nullable: true}
         cautionReasons: {type: array, items: {type: string}}
+        cautions: {$ref: '#/components/schemas/Cautions'}
         placedTo: {type: string, nullable: true}
         placementReason: {type: string, nullable: true}
         heldUntil: {type: string, format: date-time, nullable: true}

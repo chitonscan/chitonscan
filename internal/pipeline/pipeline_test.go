@@ -421,7 +421,8 @@ func TestPrepareDetection(t *testing.T) {
 	if !i.streamAbsent || r.opens != 0 {
 		t.Errorf("opened for a search it is too large for: %d", r.opens)
 	}
-	want := Detail{Caution: []string{inspect.ReasonTypeDisagreement}, EmbeddedSkipped: true, SignatureVersion: "daily-1"}
+	want := Detail{Caution: []string{inspect.ReasonTypeDisagreement}, EmbeddedSkipped: true, SignatureVersion: "daily-1",
+		Cautions: []Caution{{Reason: inspect.ReasonTypeDisagreement, Magic: "zip", Model: "jar"}}}
 	if got.Type != "zip" || got.Magic != "zip" || got.Model != "jar" || !reflect.DeepEqual(got.Found.Detail, want) {
 		t.Errorf("prepared %+v", got)
 	}
