@@ -176,6 +176,8 @@ td a { display: inline-block; padding: 8px 0; }
 .badge.failed { color: var(--failed); background: var(--failed-fill); border-color: var(--failed-line); }
 .badge.running, .badge.received, .badge.queued, .badge.scanning { color: var(--scanning); background: var(--scanning-fill); border-color: var(--scanning-line); }
 .tag { border: 1px solid var(--scanning-line); background: var(--scanning-fill); border-radius: 6px; padding: 0 6px; font-size: 12px; white-space: nowrap; }
+.verdict { display: inline-block; text-align: center; }
+.correction { margin-bottom: 20px; }
 .corrected { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); }
 .badge.large { font-size: 16px; font-weight: 600; padding: 8px 18px 8px 14px; }
 

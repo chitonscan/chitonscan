@@ -115,6 +115,22 @@ describe('Correct and delete', () => {
   });
 });
 
+describe('the notice of a corrected scan', () => {
+  it.each([
+    ['infected', false, 'Infected, corrected to Clean by boss on '],
+    ['clean', true, 'Clean with a caution, corrected to Clean by boss on '],
+  ])('names the original result: %s, caution %s', async (outcome, caution, said) => {
+    const d = detail({
+      scan: scan({ state: 'completed', outcome, caution, correctedTo: 'clean', fileName: 'a.tar', placement: 'done' }),
+      correctedTo: 'clean',
+      correction: { result: 'clean', by: 'boss', at: '2026-12-31T09:00:00Z' },
+    });
+    serve({ 'GET /ui/api/scans/s1': { body: d } });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByText((text) => text.startsWith(said))).toBeInTheDocument();
+  });
+});
+
 describe('the scan list', () => {
   const completed = (over: Record<string, unknown>) => scan({ state: 'completed', outcome: 'infected', fileName: 'a.tar', caution: true, ...over });
 
