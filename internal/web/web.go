@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -101,6 +102,8 @@ type Records interface {
 	Correct(ctx context.Context, id string, c records.Correction, record func(pgx.Tx) error) (claimed bool, err error)
 	ClaimDelete(ctx context.Context, id string, record func(pgx.Tx) error) (claimed bool, err error)
 	AbandonChange(ctx context.Context, id, reason string) error
+	SharesFile(ctx context.Context, id, sha256 string, storedAt json.RawMessage) (bool, error)
+	Corrections(ctx context.Context, sha256 string) (records.Corrected, error)
 }
 
 // Deps is what New needs.

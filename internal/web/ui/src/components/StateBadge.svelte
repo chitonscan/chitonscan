@@ -3,8 +3,11 @@
   import { words } from '../lib/format';
 
   let { scan, large = false }: { scan: Scan; large?: boolean } = $props();
-  const label = $derived(scan.state === 'completed' ? (scan.outcome ?? 'completed') : scan.state);
+  // A corrected scan shows the result it was corrected to; its caution is what that correction answered.
+  const label = $derived(scan.correctedTo ?? (scan.state === 'completed' ? (scan.outcome ?? 'completed') : scan.state));
 </script>
 
-<span class="badge {label}" class:large>{words(label)}</span>{#if scan.caution}
+<span class="badge {label}" class:large>{words(label)}</span>{#if scan.correctedTo}
+  <span class="corrected">Corrected</span>
+{:else if scan.caution}
   {' '}<span class="badge caution" class:large title="The scan completed with a caution">caution</span>{/if}

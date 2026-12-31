@@ -250,10 +250,10 @@ describe('Scans', () => {
       vi.fn(
         (url: string) =>
           new Promise<Response>((resolve) => {
-            open.push({
-              url,
-              answer: () => resolve(new Response(JSON.stringify(pages(url)), { status: 200, headers: { 'Content-Type': 'application/json' } })),
-            });
+            const reply = (body: unknown) => resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+            // The storage filter's choices are not rows: they are answered at once, with none.
+            if (url.startsWith('/ui/api/storage')) reply([]);
+            else open.push({ url, answer: () => reply(pages(url)) });
           }),
       ),
     );

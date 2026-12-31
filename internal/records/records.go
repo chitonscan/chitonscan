@@ -110,7 +110,8 @@ type ListQuery struct {
 	GroupIDs []string // the groups the caller may view
 	All      bool     // an administrator's: every scan, whatever UserID and GroupIDs hold
 	Group    string   // optional, narrows to this group's id, or NoGroup with All; without All, one of GroupIDs
-	Outcome  string   // optional
+	Outcome  string   // optional: corrected_to where set, unsure counting as clean, and outcome otherwise
+	Storage  string   // optional: a location's name
 	// Search keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any
 	// case. It is text, not a pattern.
 	Search string
@@ -297,7 +298,10 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]Scan, error) {
 		add("group_id = $%[1]d", q.Group)
 	}
 	if q.Outcome != "" {
-		add("outcome = $%[1]d", q.Outcome)
+		add("CASE corrected_to WHEN 'unsure' THEN 'clean' ELSE coalesce(corrected_to, outcome) END = $%[1]d", q.Outcome)
+	}
+	if q.Storage != "" {
+		add("storage = $%[1]d", q.Storage)
 	}
 	if q.Search != "" {
 		add(searchText+" ILIKE $%[1]d", "%"+likeEscaper.Replace(q.Search)+"%")

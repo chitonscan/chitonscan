@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { ScanDetail } from '../api/types';
   import Cautions from '../components/Cautions.svelte';
+  import CorrectScan from '../components/CorrectScan.svelte';
   import HeldUpload from '../components/HeldUpload.svelte';
   import PasswordPrompt from '../components/PasswordPrompt.svelte';
   import ProblemText from '../components/ProblemText.svelte';
@@ -24,7 +25,9 @@
   let confirm = $state(false);
   let cancelError = $state<unknown>(null);
   const scan = $derived(d?.scan);
-  const label = $derived(scan ? (scan.state === 'completed' ? (scan.outcome ?? 'completed') : scan.state) : '');
+  const label = $derived(
+    scan ? (scan.correctedTo ?? (scan.state === 'completed' ? (scan.outcome ?? 'completed') : scan.state)) : '',
+  );
 
   async function load() {
     try {
@@ -105,6 +108,9 @@
           {/if}
         </div>
         <ProblemText error={cancelError} />
+      {/if}
+      {#if d.fileActions && session.me?.isAdmin}
+        <CorrectScan {d} changed={placed} />
       {/if}
     </div>
     <StateBadge scan={scan} large />
