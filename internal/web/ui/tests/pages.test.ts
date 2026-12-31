@@ -765,7 +765,7 @@ describe('ScanDetail', () => {
       },
     });
     render(ScanDetail, { id: 's1' });
-    expect(await screen.findByText(/^Corrected to Clean by alice on /)).toBeInTheDocument();
+    expect(await screen.findByText(/^Infected, corrected to Clean by alice on /)).toBeInTheDocument();
     expect(screen.getByText('a test file')).toBeInTheDocument();
     // The scan's own findings stay as they were.
     expect(screen.queryByText('Corrected')).toBeNull();

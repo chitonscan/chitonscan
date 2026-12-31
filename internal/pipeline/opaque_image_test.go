@@ -199,13 +199,18 @@ func TestWalkedOpaque(t *testing.T) {
 		{"terminfo", terminfo(), nil},
 		{"locale", locale(), nil},
 		{"text", words(30000), nil},
+		// Nothing names a font's tables, whose densest windows pass 7.0.
+		{"a TrueType font", trueType(t), nil},
+		{"binary data with an 8 KiB encrypted region",
+			slices.Concat(ldSoCache(), encrypted(t, words(8192)), ldSoCache()), []string{inspect.ReasonTypeUnknown}},
 		{"a key", one, nil},
 		{"four keys", ring, nil},
 		{"a keyring of the most that magic holds", bytes.Repeat(one, 2*inspect.EndsSize/len(one)), nil},
 
 		{"a keyring with bytes after it", append(bytes.Clone(ring), opaqueNoise(600)...), []string{inspect.ReasonTypeUnknown}},
 		{"a keyring with a byte after it", append(bytes.Clone(ring), 0), []string{inspect.ReasonTypeUnknown}},
-		{"a keyring too large for magic", bytes.Repeat(one, 2*inspect.EndsSize/len(one)+1), []string{inspect.ReasonTypeUnknown}},
+		// Nothing names it, and these keys' windows are no denser than a font's.
+		{"a keyring too large for magic", bytes.Repeat(one, 2*inspect.EndsSize/len(one)+1), nil},
 		{"raw deflate", rawDeflate(t, prose(100000)), []string{inspect.ReasonTypeUnknown}},
 		{"an encrypted blob", encrypted(t, words(20000)), []string{inspect.ReasonTypeUnknown}},
 		{"a small encrypted blob", encrypted(t, words(300)), []string{inspect.ReasonTypeUnknown}},
@@ -272,6 +277,29 @@ func TestWalkedOpaque(t *testing.T) {
 			t.Errorf("%s, alone: caution %q, want %q", c.name, top.Found.Detail.Caution, c.want)
 		}
 	}
+}
+
+// trueType is a font's table directory and tables as dense as DejaVu's glyphs: random bytes of 162 values, about 7.3.
+func trueType(t *testing.T) []byte {
+	t.Helper()
+	const length = 64 << 10
+	out := []byte{0, 1, 0, 0, 0, 4, 0, 64, 0, 2, 0, 0} // version 1.0 and four tables
+	for i, name := range []string{"glyf", "head", "loca", "maxp"} {
+		out = binary.BigEndian.AppendUint32(append(out, name...), 0) // its checksum
+		out = binary.BigEndian.AppendUint32(out, uint32(76+i*length))
+		out = binary.BigEndian.AppendUint32(out, length)
+	}
+	for _, b := range opaqueNoise(8 * length) {
+		if b < 162 && len(out) < 76+4*length {
+			out = append(out, b)
+		}
+	}
+	var m inspect.Meter
+	_, _ = m.Write(out)
+	if h := m.Highest(); h < 7.25 || h > 7.4 {
+		t.Fatalf("the font is to be about 7.3: %.3f", h)
+	}
+	return out
 }
 
 // caBundle is n self-signed certificates in PEM, each behind a readable dump of itself when dumped is set, as some
@@ -374,7 +402,7 @@ func TestWalkedOpaqueText(t *testing.T) {
 	hidden := slices.Concat(text, opaqueNoise(64<<10), text)
 	var m inspect.Meter
 	_, _ = m.Write(utf16Chinese)
-	if h := m.Highest(); h < inspect.OpaqueThreshold || h >= inspect.TextThreshold {
+	if h := m.Highest(); h < inspect.ShortThreshold || h >= inspect.Threshold {
 		t.Fatalf("the UTF-16 prose is to lie between the thresholds: %.3f", h)
 	}
 

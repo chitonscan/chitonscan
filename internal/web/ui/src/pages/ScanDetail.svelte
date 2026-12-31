@@ -18,6 +18,11 @@
 
   const resultNames: Record<string, string> = { clean: 'Clean', pua: 'PUA', infected: 'Infected', unsure: 'Unsure' };
 
+  // The result a scan had before any correction, as its notice names it.
+  const outcomeNames: Record<string, string> = { ...resultNames, rejected: 'Rejected', failed: 'Failed' };
+  const original = (s: ScanDetail['scan']) =>
+    (outcomeNames[s.outcome ?? ''] ?? words(s.outcome)) + (s.caution ? ' with a caution' : '');
+
   let d = $state<ScanDetail | null>(null);
   let error = $state<unknown>(null);
   let cancelling = $state(false);
@@ -117,9 +122,9 @@
   </div>
 
   {#if d.correction}
-    <div class="notice">
+    <div class="notice correction">
       {#if d.correctedTo}
-        <p>Corrected to {resultNames[d.correctedTo] ?? d.correctedTo} by {d.correction.by} on {when(d.correction.at)}.</p>
+        <p>{original(scan)}, corrected to {resultNames[d.correctedTo] ?? d.correctedTo} by {d.correction.by} on {when(d.correction.at)}.</p>
       {:else}
         <p>Corrected findings and cautions below were accepted by {d.correction.by} on {when(d.correction.at)}.</p>
       {/if}

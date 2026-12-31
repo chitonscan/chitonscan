@@ -62,7 +62,7 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 			return Prepared{}, err
 		}
 	}
-	d = d.WithEntropy(entropy)
+	d = d.WithEntropy(entropy, size)
 	out := Prepared{Type: d.Type, Magic: d.Magic, Model: d.Model, Embedded: d.Embedded}
 	found := &out.Found
 	found.Detail = Detail{Caution: d.Reasons, EmbeddedSkipped: d.EmbeddedSkipped, SignatureVersion: a.SignatureVersion}
