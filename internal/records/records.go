@@ -50,10 +50,12 @@ type Scan struct {
 	PlacementAt      *time.Time `db:"placement_at"`
 	Caution          bool       `db:"caution"`
 	CautionReasons   []string   `db:"caution_reasons"`
-	DetectedType     *string    `db:"detected_type"`
-	Coverage         *string    `db:"coverage"`
-	ReceivedAt       time.Time  `db:"received_at"`
-	CompletedAt      *time.Time `db:"completed_at"`
+	// Cautions is what raised them, as pipeline.Cautions has it; nil is NULL. A list does not carry it.
+	Cautions     json.RawMessage `db:"cautions"`
+	DetectedType *string         `db:"detected_type"`
+	Coverage     *string         `db:"coverage"`
+	ReceivedAt   time.Time       `db:"received_at"`
+	CompletedAt  *time.Time      `db:"completed_at"`
 	// Metadata is what the submission said the file belongs to; nil is NULL, and an empty object is never stored.
 	Metadata map[string]string `db:"metadata"`
 	// StoredAt is where a kept upload is, as storage.At has it; nil is NULL.
@@ -75,6 +77,7 @@ type Completion struct {
 	SHA256                                                                  string // "", and NULL, when not known
 	Caution                                                                 bool
 	CautionReasons                                                          []string
+	Cautions                                                                json.RawMessage // nil is NULL
 	Findings                                                                []Finding
 	// CallbackPending keeps resume and sets callback_state pending; CallbackUntil is then when retrying the callback
 	// ends.
@@ -136,18 +139,21 @@ const columns = `id, group_id, via, state, user_id,
 	token_id, submitter, resume, caller_job_id, file_name, size, sha256, outcome, reason, detail,
 	mode, signature_version, callback_state, callback_until, storage, target, placement,
 	placement_reason, placed_to, held_until, placement_at, caution, caution_reasons, detected_type, coverage, received_at,
-	completed_at, metadata, stored_at`
+	completed_at, metadata, stored_at, cautions`
 
 // listMetadata is the metadata a list carries: the four keys the dashboard shows, or NULL when the scan has none of
 // them, so that a page of rows does not carry what the detail of each holds.
 const listMetadata = `nullif(jsonb_strip_nulls(jsonb_build_object('repository', metadata->'repository',
 	'component', metadata->'component', 'version', metadata->'version', 'digest', metadata->'digest')), '{}')`
 
+// A list carries no cautions.
+const noCautions, asNull = ", cautions", ", NULL::jsonb AS cautions"
+
 // listColumns is columns with the metadata of a list, and noMetadata is columns with none, for a caller that has no use
 // for it.
 var (
-	listColumns = strings.Replace(columns, ", metadata", ", "+listMetadata+" AS metadata", 1)
-	noMetadata  = strings.Replace(columns, ", metadata", ", NULL::jsonb AS metadata", 1)
+	listColumns = strings.NewReplacer(", metadata", ", "+listMetadata+" AS metadata", noCautions, asNull).Replace(columns)
+	noMetadata  = strings.NewReplacer(", metadata", ", NULL::jsonb AS metadata", noCautions, asNull).Replace(columns)
 )
 
 // Event is one row of scan_events.

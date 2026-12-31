@@ -113,9 +113,26 @@ func TestInspectFound(t *testing.T) {
 		{"a picture in text", "text", at("png", 10, 90), ""},
 		{"a program in an unknown", "", at("elf", 10, 50), "embedded"},
 	} {
-		if got := strings.Join(inspectFound(c.t, 100, c.found), ","); got != c.want {
+		var reasons []string
+		embedded, polyglot := inspectFound(c.t, 100, c.found)
+		if embedded != nil {
+			reasons = append(reasons, ReasonEmbedded)
+		}
+		if polyglot != nil {
+			reasons = append(reasons, ReasonPolyglot)
+		}
+		if got := strings.Join(reasons, ","); got != c.want {
 			t.Errorf("%s: reasons %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// Where several signatures give a reason, the one at the lowest offset is what it rests on.
+func TestInspectFoundFirst(t *testing.T) {
+	embedded, polyglot := inspectFound("png", 100,
+		[]Signature{{40, 10, "elf"}, {20, 80, "zip"}, {30, 10, "pe"}, {10, 90, "png"}, {60, 40, "zip"}})
+	if embedded == nil || *embedded != (Signature{20, 80, "zip"}) || polyglot == nil || *polyglot != *embedded {
+		t.Errorf("embedded %+v, polyglot %+v", embedded, polyglot)
 	}
 }
 

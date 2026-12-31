@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -121,7 +122,10 @@ func (archiveInspector) Detect(_ context.Context, in inspect.DetectInput) (inspe
 		head = b
 	}
 	typ := "text"
+	var reasons []string
 	switch {
+	case bytes.HasPrefix(head, []byte("ODD")): // flagged, to have a caution
+		reasons = []string{inspect.ReasonTypeDisagreement}
 	case bytes.HasPrefix(head, []byte("PK\x03\x04")):
 		typ = "zip"
 	case bytes.HasPrefix(head, []byte("\x1f\x8b")):
@@ -131,7 +135,7 @@ func (archiveInspector) Detect(_ context.Context, in inspect.DetectInput) (inspe
 	case bytes.HasPrefix(head, []byte("\x28\xb5\x2f\xfd")):
 		typ = "zstd"
 	}
-	return inspect.Detection{Type: typ, Magic: typ}, nil
+	return inspect.Detection{Type: typ, Magic: typ, Reasons: reasons}, nil
 }
 
 func zipped(t *testing.T, name, data string) string {
@@ -326,6 +330,16 @@ func TestUploadsToTheirResult(t *testing.T) {
 		id := upload(zipped(t, name, decoded(t, eicarZstd)))
 		named[id], formats[id] = []string{"ei\uFFFDcar.zst"}, "zip"
 	}
+	// So is a caution's path.
+	flagged := upload(zipped(t, "inner.zip", walkedZip(t, "od\x00d.txt", "ODD but clean\n")))
+	row := completed(t, rows, qc, flagged)
+	var cautions pipeline.Cautions
+	if row.Outcome == nil || *row.Outcome != queue.OutcomeClean || !row.Caution ||
+		json.Unmarshal(row.Cautions, &cautions) != nil || cautions.Total != 1 ||
+		!slices.Equal(cautions.Items[0].Location, []string{"inner.zip", "od\uFFFDd.txt"}) {
+		t.Errorf("a caution under a name with a NUL: outcome %v, cautions %s", row.Outcome, row.Cautions)
+	}
+
 	for id, location := range named {
 		row := completed(t, rows, qc, id)
 		if row.Outcome == nil || *row.Outcome != queue.OutcomeInfected || len(row.Findings) != 1 ||

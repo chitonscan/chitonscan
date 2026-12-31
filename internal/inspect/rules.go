@@ -53,27 +53,26 @@ func agree(answers ...string) (string, []string) {
 	return agreed, nil
 }
 
-// inspectFound gives the reasons that what was found inside an artefact of type t and length size calls for.
-func inspectFound(t string, size int64, found []Signature) []string {
+// inspectFound gives what, among what was found inside an artefact of type t and length size, makes it embedded and
+// polyglot: the one at the lowest offset of each, or nil.
+func inspectFound(t string, size int64, found []Signature) (embedded, polyglot *Signature) {
 	holder := slices.ContainsFunc(holders, func(h string) bool { return IsA(t, h) })
-	var embedded, polyglot bool
+	earlier := func(s Signature, than *Signature) *Signature {
+		if than == nil || s.Offset < than.Offset {
+			return &s
+		}
+		return than
+	}
 	for _, s := range found {
 		if s.Offset <= 0 {
 			continue
 		}
 		if flagged[s.Name] && !holder {
-			embedded = true
+			embedded = earlier(s, embedded)
 		}
 		if sized[s.Name] && s.Offset+s.Size == size {
-			polyglot = true
+			polyglot = earlier(s, polyglot)
 		}
 	}
-	var reasons []string
-	if embedded {
-		reasons = append(reasons, ReasonEmbedded)
-	}
-	if polyglot {
-		reasons = append(reasons, ReasonPolyglot)
-	}
-	return reasons
+	return embedded, polyglot
 }

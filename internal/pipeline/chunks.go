@@ -11,10 +11,6 @@ import (
 	"github.com/chitonscan/chitonscan/internal/queue"
 )
 
-// ReasonChunkedUnidentified is the caution reason for a file scanned in chunks whose type no method names, or on which
-// they disagree.
-const ReasonChunkedUnidentified = "chunked_unidentified"
-
 // walked are the types, and what is built on them, that are read by walking their entries and are not chunked.
 var walked = []string{"zip", "sevenzip", "rar", "tar", "gzip", "bzip2", "xz", "zstd", "zlib", "cab", "cpio",
 	"deb", "squashfs", "lzma", "xar", "iso", "udf", "vmdk", "vhd", "vhdx", "gpt", "mbr", "fat", "ext", "ntfs", "hfs",

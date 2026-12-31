@@ -42,6 +42,10 @@ type Detection struct {
 	// Magic, Model and Embedded are each method's own answer, empty when it had none.
 	Magic, Model, Embedded string
 	Reasons                []string // caution reasons
+	// Entropy and Threshold are what type_unknown rests on, and are set with it.
+	Entropy, Threshold float64
+	// Hidden and Second are the first of what the embedded search found that gave embedded, and polyglot.
+	Hidden, Second *Signature
 	// Unidentified is an artefact that neither magic nor the embedded search names. The content model's answer is a type
 	// but does not identify it.
 	Unidentified bool
@@ -68,6 +72,7 @@ func (d Detection) WithEntropy(highest float64) Detection {
 	}
 	if d.NeedsEntropy() && highest >= threshold && !slices.Contains(d.Reasons, ReasonTypeUnknown) {
 		d.Reasons = append(slices.Clone(d.Reasons), ReasonTypeUnknown)
+		d.Entropy, d.Threshold = highest, threshold
 	}
 	return d
 }

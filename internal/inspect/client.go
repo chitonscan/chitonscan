@@ -155,7 +155,13 @@ func (c *Client) Detect(ctx context.Context, in DetectInput) (Detection, error) 
 	}
 	d.Type, d.Reasons = agree(d.Magic, guess, d.Embedded)
 	d.Unidentified = d.Magic == "" && d.Embedded == ""
-	d.Reasons = append(d.Reasons, inspectFound(d.Type, size, found)...)
+	d.Hidden, d.Second = inspectFound(d.Type, size, found)
+	if d.Hidden != nil {
+		d.Reasons = append(d.Reasons, ReasonEmbedded)
+	}
+	if d.Second != nil {
+		d.Reasons = append(d.Reasons, ReasonPolyglot)
+	}
 	return d, nil
 }
 

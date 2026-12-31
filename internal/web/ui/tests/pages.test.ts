@@ -708,6 +708,60 @@ describe('ScanDetail', () => {
     expect(await screen.findByText('Eicar-Test')).toBeInTheDocument();
     expect(screen.getByText('a.zip › b.txt')).toBeInTheDocument();
   });
+
+  const flagged = (over: Record<string, unknown>) => {
+    serve({ 'GET /ui/api/scans/s1': { body: detail(over, { state: 'completed', outcome: 'clean', caution: true }) } });
+    render(ScanDetail, { id: 's1' });
+    return screen.findByRole('heading', { name: 'Cautions' });
+  };
+  const items = () => Array.from(document.querySelectorAll('ul.cautions li')).map((li) => li.textContent ?? '');
+
+  it.each([
+    ['type_disagreement', {}, 'named different types', ['Magicpng', 'Content modelnothing']],
+    ['polyglot', { found: 'zip', offset: 41 }, 'can be read as either', ['FoundZIP at byte 41']],
+    ['embedded', { found: 'sevenzip', offset: 41 }, 'found part-way through', ['Found7-Zip at byte 41']],
+    ['type_unknown', { entropy: 7.987, threshold: 7 }, 'compressed or encrypted', ['Entropy7.99 bits', 'from 7.0']],
+    ['nested_unopenable', { format: 'zip' }, 'could not be opened', ['Could not readZIP']],
+  ])('explains %s with its file and evidence', async (reason, evidence, sentence, shown) => {
+    await flagged({
+      cautionReasons: [reason],
+      cautions: { total: 1, items: [{ reason, location: ['a.zip', 'b.bin'], magic: 'png', ...evidence }] },
+    });
+    expect(items()).toHaveLength(1);
+    for (const text of ['a.zip › b.bin', sentence, ...shown]) expect(items()[0]).toContain(text);
+    expect(document.body.textContent).not.toContain(reason);
+    expect(document.body.textContent).not.toContain(reason.replaceAll('_', ' '));
+    // Above the findings.
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    expect(headings.indexOf('Cautions')).toBe(headings.indexOf('Findings') - 1);
+  });
+
+  it('names the artefact itself, and says when the list is cut', async () => {
+    await flagged({
+      cautionReasons: ['polyglot', 'embedded'],
+      cautions: { total: 230, items: [{ reason: 'polyglot', location: [] }] },
+    });
+    expect(screen.getByText('The file itself')).toBeInTheDocument();
+    expect(screen.getByText('Showing the first 1 of 230.')).toBeInTheDocument();
+    // The other reason may be among the rest, so it is not said to be unrecorded.
+    expect(items()).toHaveLength(1);
+  });
+
+  it('says the file was not recorded for an old scan, and explains a reason no longer used', async () => {
+    await flagged({ cautionReasons: ['chunked_unidentified', 'type_unknown'] });
+    expect(items()).toHaveLength(2);
+    expect(items()[0]).toContain('for a reason it no longer uses');
+    expect(items()[1]).toContain('compressed or encrypted');
+    for (const item of items()) expect(item).toContain("The file wasn't recorded.");
+    expect(document.body.textContent).not.toMatch(/chunked|type.unknown/);
+  });
+
+  it('has no cautions section for a scan with none', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: detail({ cautionReasons: [] }, { state: 'completed', outcome: 'clean' }) } });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByRole('heading', { name: 'Findings' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Cautions' })).toBeNull();
+  });
 });
 
 describe('Keys', () => {

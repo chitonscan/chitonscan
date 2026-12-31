@@ -207,6 +207,20 @@ func TestScanDetail(t *testing.T) {
 		if d.CanCancel == nil || *d.CanCancel {
 			t.Errorf("%s: a completed scan can be cancelled: %s", name, a.body)
 		}
+		if d.Cautions != nil { // made before cautions were recorded
+			t.Errorf("%s: cautions of a scan that has none: %s", name, a.body)
+		}
+	}
+
+	h.sql(fmt.Sprintf(`UPDATE scans SET cautions = '{"total": 101, "items": [
+		{"reason": "type_unknown", "location": ["a.zip", "e.bin"], "entropy": 7.9, "threshold": 7},
+		{"reason": "polyglot", "magic": "pdf", "found": "zip", "offset": 4}]}' WHERE id = '%s'`, id))
+	var with ScanDetail
+	a := h.do(&me, "GET", "/ui/api/scans/"+id, nil)
+	a.into(t, &with)
+	if c := with.Cautions; c == nil || c.Total != 101 || len(c.Items) != 2 || len(c.Items[0].Location) != 2 ||
+		*c.Items[0].Entropy != 7.9 || c.Items[1].Location == nil || *c.Items[1].Offset != 4 {
+		t.Errorf("cautions: %s", a.body)
 	}
 	for name, a := range map[string]answer{
 		"a stranger":   h.do(&stranger, "GET", "/ui/api/scans/"+id, nil),

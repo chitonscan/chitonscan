@@ -155,6 +155,7 @@ func TestLifecycle(t *testing.T) {
 		Outcome: "infected", Detail: "found in an archive", Mode: "archive", Coverage: "full",
 		SignatureVersion: "daily-27480", DetectedType: "zip", Size: ptr(int64(48213377)), SHA256: strings.Repeat("ab", 32),
 		Caution: true, CautionReasons: []string{"mismatch"},
+		Cautions: json.RawMessage(`{"total":1,"items":[{"reason":"mismatch"}]}`),
 		Findings: []Finding{
 			{Signature: "Eicar-Signature", Kind: "malware", Severity: "critical", Location: []string{"a.tar.gz", "a.tar", "eicar.com"}},
 			{Signature: "PUA.Tool", Kind: "pua", Severity: "medium"},
@@ -184,6 +185,20 @@ func TestLifecycle(t *testing.T) {
 		got.CallbackUntil == nil || !got.CallbackUntil.Equal(until) {
 		t.Errorf("after Complete with a callback pending: resume %q, state %s, until %v", str(got.Resume),
 			str(got.CallbackState), got.CallbackUntil)
+	}
+	var cautions struct{ Total int }
+	if err := json.Unmarshal(got.Cautions, &cautions); err != nil || cautions.Total != 1 {
+		t.Errorf("cautions %s, %v", got.Cautions, err)
+	}
+	// A list does not carry them.
+	listed, err := e.web.List(ctx, ListQuery{All: true, Limit: 100})
+	if err != nil || len(listed) == 0 {
+		t.Fatalf("list: %d rows, %v", len(listed), err)
+	}
+	for _, row := range listed {
+		if row.Cautions != nil {
+			t.Errorf("a list carries cautions: %s", row.Cautions)
+		}
 	}
 	want := []Finding{
 		{Signature: "Eicar-Signature", Kind: "malware", Severity: "critical", Location: []string{"a.tar.gz", "a.tar", "eicar.com"}},

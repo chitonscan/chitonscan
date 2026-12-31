@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -220,6 +221,9 @@ func (s *Server) detail(r *http.Request, p identity.Principal, row *records.Scan
 		Findings:  make([]Finding, 0, len(row.Findings)),
 		Timeline:  make([]TimelineEvent, 0, len(events)),
 	}
+	if out.Cautions, err = cautionsOf(row); err != nil {
+		return ScanDetail{}, err
+	}
 	canCancel := row.State != stateCompleted && s.Identity.CanAct(p, ref)
 	out.CanCancel = &canCancel
 	// Only the submitter gives a password: an administrator who may cancel the scan is not asked for it.
@@ -246,6 +250,23 @@ func (s *Server) detail(r *http.Request, p identity.Principal, row *records.Scan
 		out.Timeline = append(out.Timeline, te)
 	}
 	return out, nil
+}
+
+// cautionsOf is what raised the row's cautions; nil for none, and for a scan made before they were recorded.
+func cautionsOf(row *records.Scan) (*Cautions, error) {
+	if len(row.Cautions) == 0 {
+		return nil, nil
+	}
+	var c Cautions
+	if err := json.Unmarshal(row.Cautions, &c); err != nil {
+		return nil, fmt.Errorf("web: scan %s: cautions: %w", row.ID, err)
+	}
+	for i := range c.Items {
+		if c.Items[i].Location == nil {
+			c.Items[i].Location = []string{}
+		}
+	}
+	return &c, nil
 }
 
 // scanDetail is the detail of an audit row for an administrator's action on a scan they did not submit: whose it is,

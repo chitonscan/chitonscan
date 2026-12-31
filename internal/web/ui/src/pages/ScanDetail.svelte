@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { ScanDetail } from '../api/types';
+  import Cautions from '../components/Cautions.svelte';
   import HeldUpload from '../components/HeldUpload.svelte';
   import PasswordPrompt from '../components/PasswordPrompt.svelte';
   import ProblemText from '../components/ProblemText.svelte';
@@ -89,9 +90,6 @@
         {#if scan.reason}<span class="muted">{words(scan.reason)}</span>{/if}
       </div>
       {#if d.detail}<p>{d.detail}</p>{/if}
-      {#if d.cautionReasons?.length}
-        <p>Caution: {d.cautionReasons.map(words).join(', ')}</p>
-      {/if}
       {#if d.canCancel}
         <div class="actions">
           {#if cancelRequested}
@@ -153,6 +151,10 @@
     </section>
 
     <div class="main">
+      {#if d.cautionReasons?.length}
+        <Cautions reasons={d.cautionReasons} cautions={d.cautions} />
+      {/if}
+
       <section class="panel">
         <h2>Findings</h2>
         {#if d.findings.length === 0}

@@ -39,7 +39,8 @@ type Result struct {
 	Coverage                string
 	Caution                 bool
 	CautionReasons          []string
-	Mode                    string // empty for a scan decided before anything was scanned
+	Cautions                *Cautions // nil when there are none
+	Mode                    string    // empty for a scan decided before anything was scanned
 	DetectedType            string
 	SignatureVersion        string
 	Size                    int64
@@ -57,6 +58,7 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 	}
 	var numbered, chunked, walked, inOne, embeddedSkipped, cached bool
 	var coverage string
+	var cautions Detail
 	// The keys in order, the numbered parts by their number, so that the same parts give the same result.
 	for _, key := range slices.SortedFunc(maps.Keys(parts), byPart) {
 		part := parts[key]
@@ -68,6 +70,8 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 		}
 		out.Findings = append(out.Findings, d.Findings...)
 		out.CautionReasons = append(out.CautionReasons, d.Caution...)
+		cautions.keep(d.Cautions...)
+		cautions.MoreCautions += d.MoreCautions
 		embeddedSkipped = embeddedSkipped || d.EmbeddedSkipped
 		if d.SignatureVersion != "" {
 			out.SignatureVersion = d.SignatureVersion
@@ -108,6 +112,9 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 	slices.Sort(out.CautionReasons)
 	out.CautionReasons = slices.Compact(out.CautionReasons)
 	out.Caution = len(out.CautionReasons) > 0
+	if n := len(cautions.Cautions); n > 0 {
+		out.Cautions = &Cautions{Total: n + cautions.MoreCautions, Items: cautions.Cautions}
+	}
 	return out, nil
 }
 

@@ -337,6 +337,30 @@ type Blocklist struct {
 	Name    string `json:"name"`
 }
 
+// Caution defines model for Caution.
+type Caution struct {
+	Embedded *string  `json:"embedded,omitempty"`
+	Entropy  *float64 `json:"entropy,omitempty"`
+	Format   *string  `json:"format,omitempty"`
+	Found    *string  `json:"found,omitempty"`
+
+	// Location The path inside the artefact through nested archives; empty for the artefact itself
+	Location  []string `json:"location"`
+	Magic     *string  `json:"magic,omitempty"`
+	Model     *string  `json:"model,omitempty"`
+	Offset    *int64   `json:"offset,omitempty"`
+	Reason    string   `json:"reason"`
+	Threshold *float64 `json:"threshold,omitempty"`
+}
+
+// Cautions defines model for Cautions.
+type Cautions struct {
+	Items []Caution `json:"items"`
+
+	// Total All of them; items holds at most the first 100
+	Total int `json:"total"`
+}
+
 // Code defines model for Code.
 type Code struct {
 	Code string `json:"code"`
@@ -584,6 +608,7 @@ type ScanDetail struct {
 	// CanSupplyPassword The caller submitted this scan, which waits for its archive password
 	CanSupplyPassword *bool     `json:"canSupplyPassword,omitempty"`
 	CautionReasons    *[]string `json:"cautionReasons,omitempty"`
+	Cautions          *Cautions `json:"cautions,omitempty"`
 	Coverage          *string   `json:"coverage"`
 
 	// Destinations For a held upload the caller can act on: where each location offered to its submitter would put it
