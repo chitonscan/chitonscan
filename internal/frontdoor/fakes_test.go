@@ -135,6 +135,10 @@ func (f *fake) AdmittedCount(_ context.Context) (int64, error) {
 	return int64(len(f.jobs)), nil
 }
 
+func (f *fake) Corrections(context.Context, string) (records.Corrected, error) {
+	return records.Corrected{}, nil
+}
+
 // LatestBySHA256 is the newest completed row with the hash that the user owns or a group of the caller's has.
 func (f *fake) LatestBySHA256(_ context.Context, sha, user string, groups []string) (*records.Scan, error) {
 	if err := f.failure("LatestBySHA256"); err != nil {

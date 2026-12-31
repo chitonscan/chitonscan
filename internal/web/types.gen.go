@@ -7,6 +7,30 @@ import (
 	"time"
 )
 
+// Defines values for CorrectRequestResult.
+const (
+	Clean    CorrectRequestResult = "clean"
+	Infected CorrectRequestResult = "infected"
+	Pua      CorrectRequestResult = "pua"
+	Unsure   CorrectRequestResult = "unsure"
+)
+
+// Valid indicates whether the value is a known member of the CorrectRequestResult enum.
+func (e CorrectRequestResult) Valid() bool {
+	switch e {
+	case Clean:
+		return true
+	case Infected:
+		return true
+	case Pua:
+		return true
+	case Unsure:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DestinationTo.
 const (
 	DestinationToDelete DestinationTo = "delete"
@@ -159,12 +183,15 @@ const (
 	MfaRequired            ProblemCode = "mfa_required"
 	MissingCredentials     ProblemCode = "missing_credentials"
 	NotAwaitingPassword    ProblemCode = "not_awaiting_password"
+	NotCompleted           ProblemCode = "not_completed"
 	NotFound               ProblemCode = "not_found"
 	NotHeld                ProblemCode = "not_held"
 	NotLocal               ProblemCode = "not_local"
+	NotPlaced              ProblemCode = "not_placed"
 	OwnerShare             ProblemCode = "owner_share"
 	PasswordChangeRequired ProblemCode = "password_change_required"
 	PermissionInsufficient ProblemCode = "permission_insufficient"
+	PlacementPending       ProblemCode = "placement_pending"
 	ProviderOwned          ProblemCode = "provider_owned"
 	QueueFull              ProblemCode = "queue_full"
 	Schema                 ProblemCode = "schema"
@@ -229,17 +256,23 @@ func (e ProblemCode) Valid() bool {
 		return true
 	case NotAwaitingPassword:
 		return true
+	case NotCompleted:
+		return true
 	case NotFound:
 		return true
 	case NotHeld:
 		return true
 	case NotLocal:
 		return true
+	case NotPlaced:
+		return true
 	case OwnerShare:
 		return true
 	case PasswordChangeRequired:
 		return true
 	case PermissionInsufficient:
+		return true
+	case PlacementPending:
 		return true
 	case ProviderOwned:
 		return true
@@ -339,10 +372,12 @@ type Blocklist struct {
 
 // Caution defines model for Caution.
 type Caution struct {
-	Embedded *string  `json:"embedded,omitempty"`
-	Entropy  *float64 `json:"entropy,omitempty"`
-	Format   *string  `json:"format,omitempty"`
-	Found    *string  `json:"found,omitempty"`
+	// Corrected Present when true: its reason was corrected for this content before the scan
+	Corrected *bool    `json:"corrected,omitempty"`
+	Embedded  *string  `json:"embedded,omitempty"`
+	Entropy   *float64 `json:"entropy,omitempty"`
+	Format    *string  `json:"format,omitempty"`
+	Found     *string  `json:"found,omitempty"`
 
 	// Location The path inside the artefact through nested archives; empty for the artefact itself
 	Location  []string `json:"location"`
@@ -364,6 +399,23 @@ type Cautions struct {
 // Code defines model for Code.
 type Code struct {
 	Code string `json:"code"`
+}
+
+// CorrectRequest defines model for CorrectRequest.
+type CorrectRequest struct {
+	Note   *string              `json:"note,omitempty"`
+	Result CorrectRequestResult `json:"result"`
+}
+
+// CorrectRequestResult defines model for CorrectRequest.Result.
+type CorrectRequestResult string
+
+// Correction The correction of this scan, or the one that applied to what it found
+type Correction struct {
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Note   *string   `json:"note,omitempty"`
+	Result string    `json:"result"`
 }
 
 // Credentials defines model for Credentials.
@@ -389,6 +441,8 @@ type Enrolment struct {
 
 // Finding defines model for Finding.
 type Finding struct {
+	// Corrected Present when true: its signature was corrected for this content before the scan
+	Corrected *bool    `json:"corrected,omitempty"`
 	Kind      string   `json:"kind"`
 	Location  []string `json:"location"`
 	Severity  string   `json:"severity"`
@@ -609,7 +663,13 @@ type ScanDetail struct {
 	CanSupplyPassword *bool     `json:"canSupplyPassword,omitempty"`
 	CautionReasons    *[]string `json:"cautionReasons,omitempty"`
 	Cautions          *Cautions `json:"cautions,omitempty"`
-	Coverage          *string   `json:"coverage"`
+
+	// CorrectedTo The result an administrator corrected this scan to; outcome does not change
+	CorrectedTo *string `json:"correctedTo"`
+
+	// Correction The correction of this scan, or the one that applied to what it found
+	Correction *Correction `json:"correction,omitempty"`
+	Coverage   *string     `json:"coverage"`
 
 	// Destinations For a held upload the caller can act on: where each location offered to its submitter would put it
 	Destinations     *[]Destination  `json:"destinations,omitempty"`
@@ -889,6 +949,9 @@ type ConfirmSecondFactorJSONRequestBody = Code
 
 // ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
 type ChangePasswordJSONRequestBody = PasswordChange
+
+// CorrectScanJSONRequestBody defines body for CorrectScan for application/json ContentType.
+type CorrectScanJSONRequestBody = CorrectRequest
 
 // PlaceScanJSONRequestBody defines body for PlaceScan for application/json ContentType.
 type PlaceScanJSONRequestBody = PlaceRequest

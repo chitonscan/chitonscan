@@ -39,7 +39,7 @@ func TestMigrate(t *testing.T) {
 	var versions []int64
 	rows, _ := pool.Query(t.Context(), "SELECT version_id FROM goose_db_version WHERE version_id > 0 ORDER BY id")
 	versions, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil || !slices.Equal(versions, []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}) {
+	if err != nil || !slices.Equal(versions, []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}) {
 		t.Errorf("applied %v, %v; want each migration once", versions, err)
 	}
 
@@ -308,6 +308,7 @@ var grants = map[string][]string{
 		"oidc_grants(user_id):S",
 		"api_tokens(id,kind,ident,token_hash,owner_id,group_id,permission,expires_at,revoked_at,last_used_at):S",
 		"api_tokens(last_used_at):U", "scans:SID", "scans(resume,stored_at):U", "scan_findings:S",
+		"result_corrections:S",
 	},
 	"chitond_worker": {
 		"goose_db_version:S", "settings:S", "storage_locations:S",
@@ -319,7 +320,7 @@ var grants = map[string][]string{
 		"goose_db_version:S",
 		"users:SIUD", "recovery_codes:SIUD", "sessions:SIUD", "oidc_grants:SIUD", "groups:SIUD", "memberships:SIUD",
 		"api_tokens:SIUD", "settings:SIUD", "storage_locations:SIUD", "oidc_group_map:SIUD", "hash_blocklist:SIUD",
-		"hash_blocklist_version:SU", "permission_levels:S", "scan_findings:S", "scan_events:S", "scans:SU",
+		"hash_blocklist_version:SU", "permission_levels:S", "scan_findings:S", "scan_events:SI", "scans:SU",
 		"audit_log:SI", "result_corrections:SIUD",
 	},
 }

@@ -60,6 +60,12 @@ type Scan struct {
 	Metadata map[string]string `db:"metadata"`
 	// StoredAt is where a kept upload is, as storage.At has it; nil is NULL.
 	StoredAt json.RawMessage `db:"stored_at"`
+	// CorrectedTo is the result an administrator gave the scan; Outcome does not change.
+	CorrectedTo *string `db:"corrected_to"`
+	// Correction is who corrected it, or what applied to it, as Correction has it; nil is NULL.
+	Correction json.RawMessage `db:"correction"`
+	// PlacementChange is set while a correction's or a delete's placement is pending.
+	PlacementChange *string `db:"placement_change"`
 
 	Findings []Finding `db:"-"` // only from Get, and only for a completed scan
 }
@@ -68,6 +74,7 @@ type Scan struct {
 type Finding struct {
 	Signature, Kind, Severity string
 	Location                  []string // path within nested archives, outermost first
+	Corrected                 bool     // its signature was corrected for this content before the scan
 }
 
 // Completion is what Complete writes, in one transaction.
@@ -79,6 +86,8 @@ type Completion struct {
 	CautionReasons                                                          []string
 	Cautions                                                                json.RawMessage // nil is NULL
 	Findings                                                                []Finding
+	// Correction is the one that applied to what was found; nil is NULL.
+	Correction json.RawMessage
 	// CallbackPending keeps resume and sets callback_state pending; CallbackUntil is then when retrying the callback
 	// ends.
 	CallbackPending bool
@@ -139,7 +148,7 @@ const columns = `id, group_id, via, state, user_id,
 	token_id, submitter, resume, caller_job_id, file_name, size, sha256, outcome, reason, detail,
 	mode, signature_version, callback_state, callback_until, storage, target, placement,
 	placement_reason, placed_to, held_until, placement_at, caution, caution_reasons, detected_type, coverage, received_at,
-	completed_at, metadata, stored_at, cautions`
+	completed_at, metadata, stored_at, cautions, corrected_to, correction, placement_change`
 
 // listMetadata is the metadata a list carries: the four keys the dashboard shows, or NULL when the scan has none of
 // them, so that a page of rows does not carry what the detail of each holds.
@@ -201,7 +210,7 @@ func (s *Store) findings(ctx context.Context, sc *Scan) error {
 	if sc.State != "completed" {
 		return nil
 	}
-	rows, err := s.pool.Query(ctx, `SELECT signature, kind, severity, location FROM scan_findings
+	rows, err := s.pool.Query(ctx, `SELECT signature, kind, severity, location, corrected FROM scan_findings
 		WHERE scan_id = $1 ORDER BY n`, sc.ID)
 	if err != nil {
 		return fmt.Errorf("records: get %s: findings: %w", sc.ID, err)

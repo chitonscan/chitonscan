@@ -15,6 +15,8 @@ const formatPartitionTable = "partition table"
 // Caution is one reason one file is flagged for, and what that rests on.
 type Caution struct {
 	Reason string `json:"reason"`
+	// Corrected is a caution whose reason was corrected for this content: it is listed, and flags nothing.
+	Corrected bool `json:"corrected,omitempty"`
 	// Location is the path inside the artefact through nested archives, outermost first; empty for the artefact itself.
 	Location []string `json:"location,omitempty"`
 	// Magic, Model and Embedded are each method's answer for the file.

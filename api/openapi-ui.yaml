@@ -188,6 +188,25 @@ paths:
       responses:
         '202': {description: 'Moving: the scan, its placement now pending', content: {application/json: {schema: {$ref: '#/components/schemas/ScanDetail'}}}}
         default: {$ref: '#/components/responses/Problem'}
+  /ui/api/scans/{id}/correct:
+    post:
+      operationId: correctScan
+      summary: Correct a completed scan's result, for administrators
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CorrectRequest'}}}
+      responses:
+        '202': {description: 'Corrected: the scan, its placement pending where its upload is to be changed', content: {application/json: {schema: {$ref: '#/components/schemas/ScanDetail'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /ui/api/scans/{id}/delete:
+    post:
+      operationId: deleteUpload
+      summary: Delete a scan's upload from its location, for administrators
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '202': {description: 'Deleting: the scan, its placement pending', content: {application/json: {schema: {$ref: '#/components/schemas/ScanDetail'}}}}
+        default: {$ref: '#/components/responses/Problem'}
   /ui/api/scans/{id}/discard:
     post:
       operationId: discardScan
@@ -541,6 +560,9 @@ components:
           - already_completed
           - not_awaiting_password
           - not_held
+          - placement_pending
+          - not_completed
+          - not_placed
           - target_exists
           - owner_share
           - queue_full
@@ -735,12 +757,31 @@ components:
         kind: {type: string}
         severity: {type: string}
         location: {type: array, items: {type: string}}
+        corrected: {type: boolean, description: "Present when true: its signature was corrected for this content before the scan"}
+    CorrectRequest:
+      type: object
+      additionalProperties: false
+      required: [result]
+      properties:
+        result: {type: string, enum: [clean, pua, infected, unsure]}
+        note: {type: string, maxLength: 1000}
+    Correction:
+      type: object
+      additionalProperties: false
+      required: [result, by, at]
+      description: "The correction of this scan, or the one that applied to what it found"
+      properties:
+        result: {type: string}
+        by: {type: string}
+        note: {type: string}
+        at: {type: string, format: date-time}
     Caution:
       type: object
       additionalProperties: false
       required: [reason, location]
       properties:
         reason: {type: string}
+        corrected: {type: boolean, description: "Present when true: its reason was corrected for this content before the scan"}
         location: {type: array, items: {type: string}, description: "The path inside the artefact through nested archives; empty for the artefact itself"}
         magic: {type: string}
         model: {type: string}
@@ -779,6 +820,8 @@ components:
         signatureVersion: {type: string, nullable: true}
         cautionReasons: {type: array, items: {type: string}}
         cautions: {$ref: '#/components/schemas/Cautions'}
+        correctedTo: {type: string, nullable: true, description: "The result an administrator corrected this scan to; outcome does not change"}
+        correction: {$ref: '#/components/schemas/Correction'}
         placedTo: {type: string, nullable: true}
         placementReason: {type: string, nullable: true}
         heldUntil: {type: string, format: date-time, nullable: true}

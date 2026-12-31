@@ -51,6 +51,10 @@ func (w *Worker) Prepare(ctx context.Context, job *queue.Job) error {
 			return err
 		}
 	}
+	// What was corrected for this content applies to this scan.
+	if done, err := w.corrections(ctx, job); done || err != nil {
+		return err
+	}
 	a, err := w.artefact(ctx, job)
 	if err != nil {
 		return err
@@ -308,7 +312,8 @@ func (w *Worker) Finish(ctx context.Context, job *queue.Job) error {
 	}
 	findings := make([]records.Finding, len(res.Findings))
 	for i, f := range res.Findings {
-		findings[i] = records.Finding{Signature: f.Signature, Kind: f.Kind, Severity: f.Severity, Location: f.Location}
+		findings[i] = records.Finding{Signature: f.Signature, Kind: f.Kind, Severity: f.Severity, Location: f.Location,
+			Corrected: f.Corrected}
 	}
 	c := records.Completion{
 		Outcome: res.Outcome, Reason: res.Reason, Detail: res.Detail, Mode: res.Mode, Coverage: res.Coverage,
@@ -318,6 +323,16 @@ func (w *Worker) Finish(ctx context.Context, job *queue.Job) error {
 	if res.Cautions != nil {
 		if c.Cautions, err = json.Marshal(res.Cautions); err != nil {
 			return fmt.Errorf("worker: cautions: %w", err)
+		}
+	}
+	if res.Corrected {
+		applied, err := correctionsOf(job)
+		if err != nil {
+			return err
+		}
+		if c.Correction, err = json.Marshal(records.Correction{Result: records.ResultClean, By: applied.By,
+			Note: applied.Note, At: applied.At}); err != nil {
+			return fmt.Errorf("worker: correction: %w", err)
 		}
 	}
 	setArtefact(&c, job)
@@ -460,4 +475,24 @@ func countCompleted(via string, c records.Completion, took time.Duration) {
 	for _, r := range c.CautionReasons {
 		obs.CautionFlags.WithLabelValues(r).Inc()
 	}
+}
+
+// corrections reads what is recorded for the content, once its SHA-256 is known, and keeps it in the job record.
+func (w *Worker) corrections(ctx context.Context, job *queue.Job) (done bool, err error) {
+	if job.SHA256 == "" {
+		return false, nil
+	}
+	c, err := w.Records.Corrections(ctx, job.SHA256)
+	if err != nil {
+		return true, w.fromDB(ctx, err)
+	}
+	if len(c.Signatures) == 0 && len(c.Reasons) == 0 {
+		return false, nil
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		return true, fmt.Errorf("worker: corrections: %w", err)
+	}
+	job.Corrected = string(b)
+	return w.set(ctx, job.ID, queue.Job{Corrected: job.Corrected})
 }

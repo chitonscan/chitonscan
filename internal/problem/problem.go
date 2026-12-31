@@ -38,6 +38,9 @@ const (
 	AlreadyCompleted       = "already_completed"
 	NotAwaitingPassword    = "not_awaiting_password"
 	NotHeld                = "not_held"
+	PlacementPending       = "placement_pending"
+	NotCompleted           = "not_completed"
+	NotPlaced              = "not_placed"
 	TargetExists           = "target_exists"
 	OwnerShare             = "owner_share"
 	QueueFull              = "queue_full"
@@ -96,6 +99,9 @@ var codes = map[string]category{
 	AlreadyCompleted:       invalid(http.StatusConflict),
 	NotAwaitingPassword:    invalid(http.StatusConflict),
 	NotHeld:                invalid(http.StatusConflict),
+	PlacementPending:       invalid(http.StatusConflict),
+	NotCompleted:           invalid(http.StatusConflict),
+	NotPlaced:              invalid(http.StatusConflict),
 	TargetExists:           invalid(http.StatusConflict),
 	OwnerShare:             overCapacity(http.StatusTooManyRequests),
 	QueueFull:              overCapacity(http.StatusServiceUnavailable),

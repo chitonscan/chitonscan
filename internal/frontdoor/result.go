@@ -31,6 +31,8 @@ type scanBody struct {
 	ReceivedAt       time.Time         `json:"receivedAt"`
 	CompletedAt      *time.Time        `json:"completedAt"`
 	Metadata         map[string]string `json:"metadata"`
+	// CorrectedTo is present only when an administrator has corrected this scan.
+	CorrectedTo *string `json:"correctedTo,omitempty"`
 }
 
 type finding struct {
@@ -38,6 +40,7 @@ type finding struct {
 	Kind      string   `json:"kind"`
 	Severity  string   `json:"severity"`
 	Location  []string `json:"location"`
+	Corrected bool     `json:"corrected,omitempty"`
 }
 
 // placementNone is the placement of a scan that has no storage location.
@@ -49,7 +52,7 @@ func bodyOf(s *records.Scan) scanBody {
 		Detail: s.Detail, Findings: make([]finding, 0, len(s.Findings)), SHA256: s.SHA256, Size: s.Size,
 		DetectedType: s.DetectedType, Mode: s.Mode, Coverage: s.Coverage, SignatureVersion: s.SignatureVersion,
 		Caution: s.Caution, CautionReasons: append([]string{}, s.CautionReasons...), Placement: s.Placement,
-		ReceivedAt: s.ReceivedAt.UTC(), Metadata: s.Metadata,
+		ReceivedAt: s.ReceivedAt.UTC(), Metadata: s.Metadata, CorrectedTo: s.CorrectedTo,
 	}
 	if b.Placement == "" {
 		b.Placement = placementNone
@@ -61,6 +64,7 @@ func bodyOf(s *records.Scan) scanBody {
 	for _, f := range s.Findings {
 		b.Findings = append(b.Findings, finding{
 			Signature: f.Signature, Kind: f.Kind, Severity: f.Severity, Location: append([]string{}, f.Location...),
+			Corrected: f.Corrected,
 		})
 	}
 	return b

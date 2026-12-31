@@ -29,6 +29,7 @@ func (p *Pipeline) Part(ctx context.Context, a Artefact, part queue.Part) (PartR
 	if err != nil {
 		return PartResult{}, err
 	}
+	a.Corrected.mark(&r)
 	r.Detail.Walked = c.Bundle || c.Of != nil || c.Nested
 	r.Detail.SignatureVersion = a.SignatureVersion
 	return r, nil

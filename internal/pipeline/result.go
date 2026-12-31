@@ -40,6 +40,7 @@ type Result struct {
 	Caution                 bool
 	CautionReasons          []string
 	Cautions                *Cautions // nil when there are none
+	Corrected               bool      // a finding or caution reason was one corrected for the content
 	Mode                    string    // empty for a scan decided before anything was scanned
 	DetectedType            string
 	SignatureVersion        string
@@ -111,6 +112,21 @@ func (p *Pipeline) Result(_ context.Context, job *queue.Job, parts map[string]qu
 	}
 	slices.Sort(out.CautionReasons)
 	out.CautionReasons = slices.Compact(out.CautionReasons)
+	var corrected Corrected
+	if job.Corrected != "" {
+		if err := json.Unmarshal([]byte(job.Corrected), &corrected); err != nil {
+			return Result{}, fmt.Errorf("pipeline: the job's corrections: %w", err)
+		}
+	}
+	out.CautionReasons = slices.DeleteFunc(out.CautionReasons, func(r string) bool {
+		accepted := slices.Contains(corrected.Reasons, r)
+		out.Corrected = out.Corrected || accepted
+		return accepted
+	})
+	out.Corrected = out.Corrected || slices.ContainsFunc(out.Findings, func(f Finding) bool { return f.Corrected })
+	for i, c := range cautions.Cautions {
+		cautions.Cautions[i].Corrected = slices.Contains(corrected.Reasons, c.Reason)
+	}
 	out.Caution = len(out.CautionReasons) > 0
 	if n := len(cautions.Cautions); n > 0 {
 		out.Cautions = &Cautions{Total: n + cautions.MoreCautions, Items: cautions.Cautions}

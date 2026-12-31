@@ -125,6 +125,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "corrected": {
+          "description": "Present only when true: its signature was corrected for this content, so it decided nothing.",
+          "const": true
         }
       }
     }

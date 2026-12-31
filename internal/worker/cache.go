@@ -69,7 +69,8 @@ func (w *Worker) noCache(ctx context.Context, job *queue.Job) error {
 // type goes to the job record, and the scan is decided. done is false when the cache did not have one for this
 // artefact, or the scan is blocked, or the cache is not in use.
 func (w *Worker) fromCache(ctx context.Context, job *queue.Job) (done bool, err error) {
-	if w.Cache == nil || job.SHA256 == "" {
+	// Content with anything corrected is scanned every time, and its verdict is not kept.
+	if w.Cache == nil || job.SHA256 == "" || job.Corrected != "" {
 		return false, nil
 	}
 	// A list loaded since the verdict was made may name it.
@@ -105,7 +106,8 @@ func (w *Worker) fromCache(ctx context.Context, job *queue.Job) (done bool, err 
 // toCache writes the decided scan's verdict to the cache, if it is one that is cached: clean, infected or PUA, not
 // caution, not made by the cache, not marked nocache, and made under the profile this worker has now.
 func (w *Worker) toCache(ctx context.Context, job *queue.Job, res pipeline.Result) {
-	if w.Cache == nil || job.NoCache || res.Caution || res.Mode == pipeline.ModeCached || job.SHA256 == "" {
+	if w.Cache == nil || job.NoCache || res.Caution || res.Mode == pipeline.ModeCached || job.SHA256 == "" ||
+		job.Corrected != "" {
 		return
 	}
 	switch res.Outcome {

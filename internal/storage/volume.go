@@ -94,6 +94,21 @@ func deleteVolume(at At) error {
 	return nil
 }
 
+// unchangedVolume is nil when the file at at still has h's size and SHA-256, or is gone.
+func unchangedVolume(at At, h Hashes) error {
+	root, err := openVolume(at.Path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := sameFile(root, at.Name, h); errors.Is(err, errTaken) {
+		return fail(ReasonOriginChanged, err)
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
 // probeVolume is whether the directory is there.
 func probeVolume(s config.Storage) bool {
 	fi, err := os.Stat(s.Path)
@@ -199,4 +214,21 @@ func sameFile(root *os.Root, name string, h Hashes) (bool, error) {
 		return false, errTaken
 	}
 	return true, nil
+}
+
+// openFile opens a file kept on a volume, through the root.
+func openFile(at At) (io.ReadCloser, error) {
+	root, err := openVolume(at.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(at.Name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, ErrGone
+	case err != nil:
+		return nil, unavailable(err)
+	}
+	return f, nil
 }

@@ -297,6 +297,15 @@ components:
       - completedAt
       - metadata
       properties:
+        correctedTo:
+          description: 'Present only when an administrator has corrected this scan: the result it was corrected to. outcome
+            does not change.'
+          type: string
+          enum:
+          - clean
+          - pua
+          - infected
+          - unsure
         metadata:
           description: What the file belongs to, as the submission gave it; null when it gave none.
           type: object
@@ -472,6 +481,11 @@ components:
           type: array
           items:
             type: string
+        corrected:
+          description: 'Present only when true: its signature was corrected for this content, so it decided nothing.'
+          type: boolean
+          enum:
+          - true
     Problem:
       type: object
       additionalProperties: false
@@ -516,6 +530,9 @@ components:
           - already_completed
           - not_awaiting_password
           - not_held
+          - placement_pending
+          - not_completed
+          - not_placed
           - target_exists
           - owner_share
           - queue_full

@@ -29,6 +29,8 @@ func (s *Server) scanRoutes(handle routeFunc) {
 	handle("POST /ui/api/scans/{id}/cancel", needSession, s.cancelScan)
 	handle("POST /ui/api/scans/{id}/place", needSession, s.placeScan)
 	handle("POST /ui/api/scans/{id}/discard", needSession, s.discardScan)
+	handle("POST /ui/api/scans/{id}/correct", needSession, s.correctScan)
+	handle("POST /ui/api/scans/{id}/delete", needSession, s.deleteUpload)
 	handle("GET /ui/api/events", needSession, s.streamEvents)
 }
 
@@ -224,6 +226,10 @@ func (s *Server) detail(r *http.Request, p identity.Principal, row *records.Scan
 	if out.Cautions, err = cautionsOf(row); err != nil {
 		return ScanDetail{}, err
 	}
+	out.CorrectedTo = row.CorrectedTo
+	if out.Correction, err = correctionOf(row); err != nil {
+		return ScanDetail{}, fmt.Errorf("web: scan %s: correction: %w", row.ID, err)
+	}
 	canCancel := row.State != stateCompleted && s.Identity.CanAct(p, ref)
 	out.CanCancel = &canCancel
 	// Only the submitter gives a password: an administrator who may cancel the scan is not asked for it.
@@ -238,8 +244,12 @@ func (s *Server) detail(r *http.Request, p identity.Principal, row *records.Scan
 		out.CanAct, out.Destinations = &canAct, &dests
 	}
 	for _, f := range row.Findings {
-		out.Findings = append(out.Findings, Finding{Signature: f.Signature, Kind: f.Kind, Severity: f.Severity,
-			Location: append([]string{}, f.Location...)})
+		found := Finding{Signature: f.Signature, Kind: f.Kind, Severity: f.Severity,
+			Location: append([]string{}, f.Location...)}
+		if f.Corrected {
+			found.Corrected = &f.Corrected
+		}
+		out.Findings = append(out.Findings, found)
 	}
 	for _, e := range events {
 		te := TimelineEvent{At: e.At, Event: e.Event}
@@ -277,6 +287,10 @@ type scanDetail struct {
 	GroupID   string `json:"groupId,omitempty"`
 	Storage   string `json:"storage,omitempty"`
 	Name      string `json:"name,omitempty"`
+	// Of a correction: the result before and after, and the note.
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
+	Note string `json:"note,omitempty"`
 }
 
 func scanEntry(r *http.Request, p identity.Principal, action string, row *records.Scan, d scanDetail) audit.Entry {

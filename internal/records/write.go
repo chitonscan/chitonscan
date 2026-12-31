@@ -81,8 +81,9 @@ func jsonb(at json.RawMessage) *string {
 // SetPlacement records what became of an upload given a storage location.
 func (s *Store) SetPlacement(ctx context.Context, id string, p Placement) error {
 	return s.update(ctx, id, "SetPlacement", `UPDATE scans SET placement = $2, placement_reason = NULLIF($3, ''),
+		placement_change = CASE WHEN $2 = 'pending' THEN placement_change END,
 		placed_to = NULLIF($4, ''), held_until = $5,
-		stored_at = CASE WHEN $2 IN ('done', 'discarded') THEN $6::jsonb ELSE stored_at END
+		stored_at = CASE WHEN $2 IN ('done', 'discarded', 'deleted') THEN $6::jsonb ELSE stored_at END
 		WHERE id = $1`, p.State, p.Reason, p.PlacedTo, p.HeldUntil, jsonb(p.StoredAt))
 }
 
@@ -154,12 +155,12 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) (received
 			callback_until = CASE WHEN $13 THEN $14::timestamptz ELSE NULL END,
 			placement = COALESCE(NULLIF($15, ''), placement), placed_to = COALESCE(NULLIF($16, ''), placed_to),
 			placement_at = CASE WHEN $15 = 'pending' THEN now() ELSE placement_at END,
-			cautions = $17::jsonb
+			cautions = $17::jsonb, correction = $18::jsonb
 		WHERE id = $1 AND state <> 'completed'
 		RETURNING received_at`,
 		id, c.Outcome, c.Reason, text(c.Detail), c.Mode, c.Coverage, c.SignatureVersion, c.DetectedType, c.Size, sha,
 		c.Caution, reasons, c.CallbackPending, c.CallbackUntil, c.Placement, c.PlacedTo,
-		jsonb(cautions)).Scan(&receivedAt)
+		jsonb(cautions), jsonb(c.Correction)).Scan(&receivedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, s.absent(ctx, id, "Complete")
 	}
@@ -175,10 +176,11 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) (received
 		for n, name := range f.Location {
 			loc[n] = text(name)
 		}
-		rows[i] = []any{id, i, text(f.Signature), f.Kind, f.Severity, loc}
+		rows[i] = []any{id, i, text(f.Signature), f.Kind, f.Severity, loc, f.Corrected}
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"scan_findings"},
-		[]string{"scan_id", "n", "signature", "kind", "severity", "location"}, pgx.CopyFromRows(rows)); err != nil {
+		[]string{"scan_id", "n", "signature", "kind", "severity", "location", "corrected"},
+		pgx.CopyFromRows(rows)); err != nil {
 		return time.Time{}, fmt.Errorf("records: complete %s: findings: %w", id, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

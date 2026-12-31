@@ -68,8 +68,14 @@ func (p *places) Delete(_ context.Context, at storage.At) error {
 	return nil
 }
 
+func (p *places) Unchanged(context.Context, storage.At, storage.Hashes) error { return nil }
+
 func (p *places) Reader(storage.At, int64) storage.Reader {
 	return keptReader{memReader(p.data), p}
+}
+
+func (p *places) Open(ctx context.Context, at storage.At, size int64) (io.ReadCloser, error) {
+	return p.Reader(at, size).Open(ctx)
 }
 
 func (p *places) Probe(_ context.Context, volumes bool) map[string]bool {

@@ -210,3 +210,30 @@ func names(name, scanID string) ([]string, error) {
 	}
 	return []string{name, withID(name, scanID)}, nil
 }
+
+// Open reads a kept upload from its first byte, at a location of either kind. One that is gone or has changed is
+// ErrGone.
+func (l *Locations) Open(ctx context.Context, at At, size int64) (io.ReadCloser, error) {
+	if at.Path == "" {
+		return l.Reader(at, size).Open(ctx)
+	}
+	return openFile(at)
+}
+
+// Unchanged is nil when the file at at may be removed as the one h describes: it still is, or it is gone. A volume's
+// file that is another is origin_changed. An object in S3 is checked by Delete itself, against its ETag.
+func (l *Locations) Unchanged(_ context.Context, at At, h Hashes) error {
+	if at.Path == "" {
+		return nil
+	}
+	return unchangedVolume(at, h)
+}
+
+// IsCopy reports whether at is where a move to to, of an upload of that name and scan, would keep it.
+func IsCopy(at At, to config.Storage, name, scanID string) bool {
+	candidates, err := names(name, scanID)
+	return err == nil && at.URL == to.URL && at.Path == to.Path && slices.Contains(candidates, at.Name)
+}
+
+// SameFile reports whether two addresses are of one file.
+func SameFile(a, b At) bool { return a.URL == b.URL && a.Path == b.Path && a.Name == b.Name }

@@ -756,6 +756,36 @@ describe('ScanDetail', () => {
     expect(document.body.textContent).not.toMatch(/chunked|type.unknown/);
   });
 
+  it('shows who corrected the result, when, to what and why', async () => {
+    const correction = { result: 'clean', by: 'alice', at: '2026-12-01T10:00:00Z', note: 'a test file' };
+    const findings = [{ signature: 'Eicar-Test', kind: 'malware', severity: 'critical', location: [] }];
+    serve({
+      'GET /ui/api/scans/s1': {
+        body: detail({ correctedTo: 'clean', correction, findings }, { state: 'completed', outcome: 'infected' }),
+      },
+    });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByText(/^Corrected to Clean by alice on /)).toBeInTheDocument();
+    expect(screen.getByText('a test file')).toBeInTheDocument();
+    // The scan's own findings stay as they were.
+    expect(screen.queryByText('Corrected')).toBeNull();
+  });
+
+  it('marks what a later scan did not count, and says who accepted it', async () => {
+    const correction = { result: 'clean', by: 'alice', at: '2026-12-01T10:00:00Z' };
+    const findings = [{ signature: 'Eicar-Test', kind: 'malware', severity: 'critical', location: [], corrected: true }];
+    const cautions = { total: 1, items: [{ reason: 'polyglot', location: [], corrected: true }] };
+    serve({
+      'GET /ui/api/scans/s1': {
+        body: detail({ correction, findings, cautions, cautionReasons: [] }, { state: 'completed', outcome: 'clean' }),
+      },
+    });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByText(/were accepted by alice on /)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Cautions' })).toBeInTheDocument();
+    expect(screen.getAllByText('Corrected')).toHaveLength(2);
+  });
+
   it('has no cautions section for a scan with none', async () => {
     serve({ 'GET /ui/api/scans/s1': { body: detail({ cautionReasons: [] }, { state: 'completed', outcome: 'clean' }) } });
     render(ScanDetail, { id: 's1' });

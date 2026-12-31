@@ -98,6 +98,9 @@ type Records interface {
 	Events(ctx context.Context, id string) ([]records.Event, error)
 	ClaimHeld(ctx context.Context, id string, record func(pgx.Tx) error) (bool, error)
 	Unclaim(ctx context.Context, id string) error
+	Correct(ctx context.Context, id string, c records.Correction, record func(pgx.Tx) error) (claimed bool, err error)
+	ClaimDelete(ctx context.Context, id string, record func(pgx.Tx) error) (claimed bool, err error)
+	AbandonChange(ctx context.Context, id, reason string) error
 }
 
 // Deps is what New needs.
