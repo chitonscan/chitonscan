@@ -65,6 +65,7 @@ type Ingress interface {
 	Result(ctx context.Context, p identity.Principal, scanID string) (*records.Scan, queue.Progress, error)
 	Cancel(ctx context.Context, p identity.Principal, scanID string) error
 	LatestBySHA256(ctx context.Context, p identity.Principal, sha256 string) (*records.Scan, error)
+	Corrections(ctx context.Context, sha256 string) (records.Corrected, error)
 	Authenticate(r *http.Request) (identity.Principal, error)
 	Status(ctx context.Context) Status
 }
@@ -237,6 +238,13 @@ func (h *handler) hash(w http.ResponseWriter, r *http.Request, p identity.Princi
 	if c := problem.Classify(err, 0); err != nil && c.Code == problem.NotFound {
 		return notFound()
 	} else if err != nil {
+		return err
+	}
+	corrected, err := h.in.Corrections(r.Context(), strings.ToLower(given))
+	if err != nil {
+		return err
+	}
+	if row, err = recorded(row, corrected); err != nil {
 		return err
 	}
 	return h.send(w, row, queue.Progress{})

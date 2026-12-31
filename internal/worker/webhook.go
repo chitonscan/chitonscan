@@ -113,6 +113,7 @@ type callbackFinding struct {
 	Kind      string   `json:"kind"`
 	Severity  string   `json:"severity"`
 	Location  []string `json:"location"`
+	Corrected bool     `json:"corrected,omitempty"`
 }
 
 // wantsCallback is whether the scan has a callback to make: a webhook scan always has; a scan asked for in the
@@ -183,6 +184,7 @@ func (w *Worker) queueCallback(ctx context.Context, scanID, address string, agai
 	for _, f := range row.Findings {
 		body.Findings = append(body.Findings, callbackFinding{
 			Signature: f.Signature, Kind: f.Kind, Severity: f.Severity, Location: append([]string{}, f.Location...),
+			Corrected: f.Corrected,
 		})
 	}
 	b, err := w.callbackBytes(row, body)

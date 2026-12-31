@@ -24,6 +24,7 @@ import (
 	"github.com/chitonscan/chitonscan/internal/pipeline"
 	"github.com/chitonscan/chitonscan/internal/queue"
 	"github.com/chitonscan/chitonscan/internal/records"
+	"github.com/chitonscan/chitonscan/internal/storage"
 	"github.com/chitonscan/chitonscan/internal/store"
 )
 
@@ -801,8 +802,11 @@ func (r recordsOf) SetPlacement(_ context.Context, id string, p records.Placemen
 	r.placements = append(r.placements, p)
 	s.Placement = p.State
 	s.HeldUntil = p.HeldUntil
-	if p.State == placementDone || p.State == placementDiscard {
+	if p.State == placementDone || p.State == placementDiscard || p.State == placementDeleted {
 		s.StoredAt = p.StoredAt
+	}
+	if p.State != placementPending {
+		s.PlacementChange = nil
 	}
 	r.calls = append(r.calls, "SetPlacement "+p.State+" "+p.Reason+" "+p.PlacedTo)
 	return nil
@@ -843,6 +847,51 @@ func (r recordsOf) ExpirePlacement(_ context.Context, id, from string) (bool, er
 	s.Placement = placementExpired
 	r.calls = append(r.calls, "ExpirePlacement "+from)
 	return true, nil
+}
+
+func (r recordsOf) Corrections(context.Context, string) (records.Corrected, error) {
+	return records.Corrected{}, nil
+}
+
+func (r recordsOf) SetStored(_ context.Context, id string, at json.RawMessage) error {
+	if err := r.failure("SetStored"); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if row, ok := r.scans[id]; ok {
+		row.StoredAt = at
+	}
+	return nil
+}
+
+func (r recordsOf) SharesFile(_ context.Context, id, sha string, at json.RawMessage) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var want storage.At
+	if err := json.Unmarshal(at, &want); err != nil {
+		return false, err
+	}
+	for _, s := range r.scans {
+		var got storage.At
+		if s.ID == id || s.SHA256 == nil || *s.SHA256 != sha || len(s.StoredAt) == 0 ||
+			s.Placement != placementDone && s.Placement != placementPending && s.Placement != placementHeld {
+			continue
+		}
+		if json.Unmarshal(s.StoredAt, &got) == nil && storage.SameFile(got, want) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r recordsOf) AbandonChange(_ context.Context, id, reason string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.scans[id]; s != nil && s.Placement == placementPending && s.PlacementChange != nil {
+		s.Placement, s.PlacementChange, s.PlacementReason = placementDone, nil, &reason
+	}
+	return nil
 }
 
 func (r recordsOf) CountHeld(context.Context) (int, error) {

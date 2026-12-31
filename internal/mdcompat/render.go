@@ -98,6 +98,7 @@ func render(scan *records.Scan, progress queue.Progress, o Options) fileResult {
 		return out
 	}
 
+	scan = effective(scan)
 	res := resultOf(*scan.Outcome, deref(scan.Reason), deref(scan.Detail), scan.Caution)
 	took := scan.CompletedAt.Sub(scan.ReceivedAt).Milliseconds()
 	threat := ""

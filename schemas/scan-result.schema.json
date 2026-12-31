@@ -181,6 +181,11 @@
       ],
       "format": "date-time"
     },
+    "correctedTo": {
+      "description": "Present only when an administrator has corrected this scan: the result it was corrected to. outcome does not change.",
+      "type": "string",
+      "enum": ["clean", "pua", "infected", "unsure"]
+    },
     "metadata": {
       "description": "What the file belongs to, as the submission gave it; null when it gave none.",
       "type": [

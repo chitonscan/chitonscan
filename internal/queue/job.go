@@ -52,33 +52,35 @@ const (
 // name. Fields that are JSON there (origin, split, webhook) are strings holding JSON, decoded by the stage that uses
 // them. Times are Unix seconds.
 type Job struct {
-	ID          string  `redis:"-"`
-	Phase       string  `redis:"phase"`
-	Stage       string  `redis:"stage"`
-	Task        string  `redis:"task"`
-	Group       string  `redis:"group"`
-	Owner       string  `redis:"owner"`
-	Submitter   string  `redis:"submitter"`
-	Via         string  `redis:"via"`
-	Storage     string  `redis:"storage"`
-	Target      string  `redis:"target"`
-	ETag        string  `redis:"etag"`
-	SHA256      string  `redis:"sha256"`
-	SHA1        string  `redis:"sha1"`
-	MD5         string  `redis:"md5"`
-	Size        int64   `redis:"size"`
-	Entropy     float64 `redis:"entropy"`
-	Format      string  `redis:"format"`
-	Split       string  `redis:"split"`
-	Profile     string  `redis:"profile"`
-	WebhookJSON string  `redis:"webhook"`
-	NoCache     bool    `redis:"nocache"`
-	Outcome     string  `redis:"outcome"`
-	Reason      string  `redis:"reason"`
-	Placed      string  `redis:"placed"`
-	QueuedUntil int64   `redis:"queuedUntil"`
-	Deadline    int64   `redis:"deadline"`
-	WaitUntil   int64   `redis:"waitUntil"`
+	ID        string  `redis:"-"`
+	Phase     string  `redis:"phase"`
+	Stage     string  `redis:"stage"`
+	Task      string  `redis:"task"`
+	Group     string  `redis:"group"`
+	Owner     string  `redis:"owner"`
+	Submitter string  `redis:"submitter"`
+	Via       string  `redis:"via"`
+	Storage   string  `redis:"storage"`
+	Target    string  `redis:"target"`
+	ETag      string  `redis:"etag"`
+	SHA256    string  `redis:"sha256"`
+	SHA1      string  `redis:"sha1"`
+	MD5       string  `redis:"md5"`
+	Size      int64   `redis:"size"`
+	Entropy   float64 `redis:"entropy"`
+	Format    string  `redis:"format"`
+	// Corrected is what was corrected for the content, as records.Corrected has it in JSON; empty when nothing was.
+	Corrected   string `redis:"corrected"`
+	Split       string `redis:"split"`
+	Profile     string `redis:"profile"`
+	WebhookJSON string `redis:"webhook"`
+	NoCache     bool   `redis:"nocache"`
+	Outcome     string `redis:"outcome"`
+	Reason      string `redis:"reason"`
+	Placed      string `redis:"placed"`
+	QueuedUntil int64  `redis:"queuedUntil"`
+	Deadline    int64  `redis:"deadline"`
+	WaitUntil   int64  `redis:"waitUntil"`
 	// Deferred is DeferredPending for an interactive scan whose prepare left checks for the scan stage, because they
 	// need the archive's password, and DeferredDone once the scan stage has run them. A string, because a field that is
 	// zero is never written.

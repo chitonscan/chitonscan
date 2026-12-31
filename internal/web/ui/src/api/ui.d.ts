@@ -362,6 +362,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ui/api/scans/{id}/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Correct a completed scan's result, for administrators */
+        post: operations["correctScan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ui/api/scans/{id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete a scan's upload from its location, for administrators */
+        post: operations["deleteUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ui/api/scans/{id}/discard": {
         parameters: {
             query?: never;
@@ -806,7 +840,7 @@ export interface components {
             title: string;
             status: number;
             /** @enum {string} */
-            code: "missing_credentials" | "invalid_credentials" | "mfa_required" | "group_forbidden" | "permission_insufficient" | "password_change_required" | "storage_not_offered" | "csrf" | "invalid_json" | "schema" | "bad_address" | "host_not_allowed" | "bad_expiry" | "expired" | "group_required" | "storage_required" | "not_found" | "upload_timeout" | "too_large" | "unsupported_media_type" | "already_completed" | "not_awaiting_password" | "not_held" | "target_exists" | "owner_share" | "queue_full" | "uploads" | "dependency_unavailable" | "in_progress" | "internal_error" | "too_many_attempts" | "invalid_config" | "bad_name" | "bad_level" | "bad_password" | "exists" | "mapped" | "provider_owned" | "not_local" | "local_accounts_off" | "mfa_enforced";
+            code: "missing_credentials" | "invalid_credentials" | "mfa_required" | "group_forbidden" | "permission_insufficient" | "password_change_required" | "storage_not_offered" | "csrf" | "invalid_json" | "schema" | "bad_address" | "host_not_allowed" | "bad_expiry" | "expired" | "group_required" | "storage_required" | "not_found" | "upload_timeout" | "too_large" | "unsupported_media_type" | "already_completed" | "not_awaiting_password" | "not_held" | "placement_pending" | "not_completed" | "not_placed" | "target_exists" | "owner_share" | "queue_full" | "uploads" | "dependency_unavailable" | "in_progress" | "internal_error" | "too_many_attempts" | "invalid_config" | "bad_name" | "bad_level" | "bad_password" | "exists" | "mapped" | "provider_owned" | "not_local" | "local_accounts_off" | "mfa_enforced";
             detail?: string;
             violations?: {
                 rule: string;
@@ -955,9 +989,26 @@ export interface components {
             kind: string;
             severity: string;
             location: string[];
+            /** @description Present when true: its signature was corrected for this content before the scan */
+            corrected?: boolean;
+        };
+        CorrectRequest: {
+            /** @enum {string} */
+            result: "clean" | "pua" | "infected" | "unsure";
+            note?: string;
+        };
+        /** @description The correction of this scan, or the one that applied to what it found */
+        Correction: {
+            result: string;
+            by: string;
+            note?: string;
+            /** Format: date-time */
+            at: string;
         };
         Caution: {
             reason: string;
+            /** @description Present when true: its reason was corrected for this content before the scan */
+            corrected?: boolean;
             /** @description The path inside the artefact through nested archives; empty for the artefact itself */
             location: string[];
             magic?: string;
@@ -995,6 +1046,9 @@ export interface components {
             signatureVersion?: string | null;
             cautionReasons?: string[];
             cautions?: components["schemas"]["Cautions"];
+            /** @description The result an administrator corrected this scan to; outcome does not change */
+            correctedTo?: string | null;
+            correction?: components["schemas"]["Correction"];
             placedTo?: string | null;
             placementReason?: string | null;
             /** Format: date-time */
@@ -1687,6 +1741,56 @@ export interface operations {
         };
         responses: {
             /** @description Moving: the scan, its placement now pending */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanDetail"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    correctScan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectRequest"];
+            };
+        };
+        responses: {
+            /** @description Corrected: the scan, its placement pending where its upload is to be changed */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanDetail"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleting: the scan, its placement pending */
             202: {
                 headers: {
                     [name: string]: unknown;

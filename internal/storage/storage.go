@@ -210,3 +210,15 @@ func names(name, scanID string) ([]string, error) {
 	}
 	return []string{name, withID(name, scanID)}, nil
 }
+
+// Open reads a kept upload from its first byte, at a location of either kind. One that is gone or has changed is
+// ErrGone.
+func (l *Locations) Open(ctx context.Context, at At, size int64) (io.ReadCloser, error) {
+	if at.Path == "" {
+		return l.Reader(at, size).Open(ctx)
+	}
+	return openFile(at)
+}
+
+// SameFile reports whether two addresses are of one file.
+func SameFile(a, b At) bool { return a.URL == b.URL && a.Path == b.Path && a.Name == b.Name }

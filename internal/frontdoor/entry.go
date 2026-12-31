@@ -285,3 +285,12 @@ func (s *Server) checkAddresses(sub Submission) error {
 	}
 	return nil
 }
+
+// Corrections is what is recorded for a content, which the hash lookup applies to the scan it finds.
+func (s *Server) Corrections(ctx context.Context, sha256 string) (records.Corrected, error) {
+	c, err := s.Records.Corrections(ctx, sha256)
+	if err != nil {
+		return records.Corrected{}, problem.Down(problem.DepDatabase, err)
+	}
+	return c, nil
+}

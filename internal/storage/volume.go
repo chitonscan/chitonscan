@@ -200,3 +200,20 @@ func sameFile(root *os.Root, name string, h Hashes) (bool, error) {
 	}
 	return true, nil
 }
+
+// openFile opens a file kept on a volume, through the root.
+func openFile(at At) (io.ReadCloser, error) {
+	root, err := openVolume(at.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(at.Name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, ErrGone
+	case err != nil:
+		return nil, unavailable(err)
+	}
+	return f, nil
+}

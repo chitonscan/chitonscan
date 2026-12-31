@@ -108,6 +108,7 @@ type Scanned struct {
 // wait for a password, is not a rejection: malware found before the entry still decides the scan, as it does over a
 // rejection.
 func ended(a Artefact, r PartResult, err error) (Scanned, error) {
+	a.Corrected.mark(&r)
 	if err == nil && a.mayWait() && r.Rejected && r.Reason == ReasonEncryptedNoPassword && !r.Infected {
 		return Scanned{NeedsPassword: true}, nil
 	}
@@ -152,15 +153,21 @@ func (p *Pipeline) Scan(ctx context.Context, a Artefact, emit func(queue.Part) e
 	switch k := classify(reply); {
 	case refused != nil:
 		out.Result = *refused
-	case walkKind(a.Type) != "" && (k == classEncrypted || k == classLimit || k == classPUA):
+	// A corrected match may hide another file, so the archive is walked, as after a reply that says clamd could not
+	// look at all of it.
+	case walkKind(a.Type) != "" && (k == classEncrypted || k == classLimit || k == classPUA || a.Corrected.names(reply)):
 		out = Scanned{Walk: splitOf(p.settings())}
 		out.Walk.Scanned = true
-		if k == classPUA {
+		switch {
+		case k == classPUA:
 			out.Result.add(reply.Signature, KindPUA)
+		case a.Corrected.names(reply):
+			out.Result.Detail.Findings = whole(reply, "", false).Detail.Findings
 		}
 	default:
 		out.Result = whole(reply, a.Type, len(a.Passwords) > 0)
 	}
+	a.Corrected.mark(&out.Result)
 	out.Result.Detail.SignatureVersion = a.SignatureVersion
 	return out, nil
 }

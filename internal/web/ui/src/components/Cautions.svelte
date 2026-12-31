@@ -57,7 +57,7 @@
     {#each items as c, i (i)}
       <li>
         <div class={c.location.length ? 'mono' : 'whole'}>{c.location.length ? c.location.join(' › ') : 'The file itself'}</div>
-        <p>{sentence(c.reason)}</p>
+        <p>{#if c.corrected}<span class="tag">Corrected</span>{' '}{/if}{sentence(c.reason)}</p>
         <dl class="facts">
           {#each evidence(c) as [name, value] (name)}<dt>{name}</dt><dd>{value}</dd>{/each}
         </dl>

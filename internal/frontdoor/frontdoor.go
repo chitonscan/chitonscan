@@ -66,6 +66,7 @@ type Records interface {
 	SetStored(ctx context.Context, scanID string, at json.RawMessage) error
 	Get(ctx context.Context, scanID string) (*records.Scan, error)
 	LatestBySHA256(ctx context.Context, sha256, userID string, groupIDs []string) (*records.Scan, error)
+	Corrections(ctx context.Context, sha256 string) (records.Corrected, error)
 	LatestSignatureVersion(ctx context.Context) (string, error)
 }
 

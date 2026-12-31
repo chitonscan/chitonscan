@@ -232,6 +232,7 @@ type mdStack struct {
 	url      string
 	token    string
 	rows     *records.Store
+	web      *records.Store // as the web role, which makes a correction
 	qc       *queue.Client
 	notifier *mdNotifier
 	change   func(func(*config.Settings)) // changes the settings, as a reload does
@@ -458,7 +459,53 @@ func startMetadefenderStack(t *testing.T) *mdStack {
 		f(&next.Settings)
 		current.Store(&next)
 	}
-	return &mdStack{url: srv.URL, token: token, rows: rows, qc: qc, notifier: notifier, change: change}
+	web := records.New(dbtest.Open(t, "chitond_web", database))
+	return &mdStack{url: srv.URL, token: token, rows: rows, web: web, qc: qc, notifier: notifier, change: change}
+}
+
+// A corrected scan, a later scan of the same content and the hash lookup of a scan made before the correction are each
+// Allowed for a release. The front here reads with ingress's own database role.
+func TestMetadefenderCorrections(t *testing.T) {
+	s := startMetadefenderStack(t)
+	first := s.metadefender(t, mdEicar, "filename", "sample.txt")
+	old := s.done(t, mdScanID(first))
+	// A second scan of the content before the correction, which is the one the hash lookup finds afterwards.
+	before := s.done(t, mdScanID(s.metadefender(t, mdEicar, "filename", "sample.txt")))
+	if r := s.polled(t, first); r.ProcessInfo.Result != "Blocked" {
+		t.Fatalf("before the correction: %+v", r)
+	}
+	if _, err := s.web.Correct(t.Context(), old.ID,
+		records.Correction{Result: records.ResultClean, By: "alice", At: time.Now()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	allowed := func(what string, r mdResult) {
+		t.Helper()
+		if r.ProcessInfo.Result != "Allowed" || r.ScanResults.I != 0 || r.ScanResults.Details["ClamAV"].Threat != "" ||
+			len(r.ExtractedFiles.Files) != 0 {
+			t.Errorf("%s: %+v", what, r)
+		}
+	}
+	lookup := func() (r mdResult) {
+		t.Helper()
+		status, b := s.call(t, "GET", "/metadefender/hash/"+*old.SHA256, "", "apikey", s.token)
+		if status != 200 || json.Unmarshal(b, &r) != nil {
+			t.Fatalf("GET /hash: %d %s", status, b)
+		}
+		return r
+	}
+	allowed("the corrected scan", s.polled(t, first))
+	found := lookup()
+	if found.DataID != strings.ReplaceAll(before.ID, "-", "") {
+		t.Errorf("the lookup found %s", found.DataID)
+	}
+	allowed("the hash lookup of a scan made before", found)
+
+	later := s.metadefender(t, mdEicar, "filename", "sample.txt")
+	row := s.done(t, mdScanID(later))
+	if row.Outcome == nil || *row.Outcome != "clean" || len(row.Findings) != 1 || !row.Findings[0].Corrected {
+		t.Errorf("a later scan: %v %+v", deref(row.Outcome), row.Findings)
+	}
+	allowed("a later scan", s.polled(t, later))
 }
 
 // The same bytes through /metadefender/file and /v1/scans give the same record apart from via;

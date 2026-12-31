@@ -33,6 +33,8 @@ type PlaceTask struct {
 	ByUser bool `json:"byUser,omitempty"`
 	// Reason is why an upload is held.
 	Reason string `json:"reason,omitempty"`
+	// Change is set on a correction's or a delete's task, whose At is the upload as it was.
+	Change string `json:"change,omitempty"`
 }
 
 // Volume reports whether the task touches a volume: To or At has a path.

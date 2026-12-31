@@ -43,13 +43,16 @@ const (
 	ScanCancel        = "scan.cancel"
 	ScanRelease       = "scan.release"
 	ScanDiscard       = "scan.discard"
+	ScanCorrect       = "scan.correct"
+	ScanDelete        = "scan.delete"
 )
 
 // Actions is every action, in the system design's order.
 var Actions = []string{TokenCreate, TokenRevoke, UserCreate, UserDisable, UserEnable, UserDelete, UserRole,
 	MembershipSet, MembershipRemove, GroupCreate, GroupUpdate, GroupRetire, UserPasswordReset, UserMFAReset,
 	SessionRevokeAll,
-	UserBootstrap, SettingSet, StorageSet, StorageRemove, OIDCMapSet, BlocklistSet, ScanCancel, ScanRelease, ScanDiscard}
+	UserBootstrap, SettingSet, StorageSet, StorageRemove, OIDCMapSet, BlocklistSet, ScanCancel, ScanRelease, ScanDiscard,
+	ScanCorrect, ScanDelete}
 
 // Entry is one audit row to write.
 type Entry struct {

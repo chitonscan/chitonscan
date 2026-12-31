@@ -24,6 +24,7 @@ type Locations interface {
 	Tag(ctx context.Context, at storage.At, t storage.Tags) error
 	Delete(ctx context.Context, at storage.At) error
 	Reader(at storage.At, size int64) storage.Reader
+	Open(ctx context.Context, at storage.At, size int64) (io.ReadCloser, error)
 	Probe(ctx context.Context, volumes bool) map[string]bool
 }
 
@@ -135,6 +136,11 @@ func (w *Worker) Place(ctx context.Context, scanID string, payload json.RawMessa
 		return nil
 	case err != nil:
 		return w.fromDB(ctx, err)
+	case t.Change != "":
+		if row.Placement != placementPending || row.PlacementChange == nil {
+			return nil // made, or given up, by an earlier attempt
+		}
+		return w.change(ctx, row, t)
 	case row.Placement != placementPending:
 		return w.placed(ctx, row) // done by an earlier attempt: only what follows is made sure of
 	}
@@ -208,6 +214,8 @@ func (w *Worker) PlaceGaveUp(ctx context.Context, scanID string, payload json.Ra
 		return nil
 	case err != nil:
 		return w.fromDB(ctx, err)
+	case t.Change != "":
+		return w.abandon(ctx, row, storage.ReasonStorageUnavailable)
 	case row.Placement != placementPending:
 		return w.placed(ctx, row)
 	}

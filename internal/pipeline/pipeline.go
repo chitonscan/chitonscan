@@ -70,6 +70,8 @@ type Artefact struct {
 	Interactive bool
 	// SignatureVersion is the worker's clamd's, recorded with what is found.
 	SignatureVersion string
+	// Corrected is what was accepted for this content.
+	Corrected Corrected
 }
 
 // mayWait is whether encrypted content met with no password waits for one and is not rejected.
@@ -103,6 +105,8 @@ type Finding struct {
 	Severity  string `json:"severity"`
 	// Location is the path inside the artefact through nested archives, outermost first; empty for the artefact itself.
 	Location []string `json:"location,omitempty"`
+	// Corrected is a finding whose signature was corrected for this content: it is listed, and decides nothing.
+	Corrected bool `json:"corrected,omitempty"`
 }
 
 // Detail is what one step found, kept for the result.

@@ -15,6 +15,8 @@
 
   let { id }: { id: string } = $props();
 
+  const resultNames: Record<string, string> = { clean: 'Clean', pua: 'PUA', infected: 'Infected', unsure: 'Unsure' };
+
   let d = $state<ScanDetail | null>(null);
   let error = $state<unknown>(null);
   let cancelling = $state(false);
@@ -108,6 +110,17 @@
     <StateBadge scan={scan} large />
   </div>
 
+  {#if d.correction}
+    <div class="notice">
+      {#if d.correctedTo}
+        <p>Corrected to {resultNames[d.correctedTo] ?? d.correctedTo} by {d.correction.by} on {when(d.correction.at)}.</p>
+      {:else}
+        <p>Corrected findings and cautions below were accepted by {d.correction.by} on {when(d.correction.at)}.</p>
+      {/if}
+      {#if d.correction.note}<p>{d.correction.note}</p>{/if}
+    </div>
+  {/if}
+
   {#if d.canAct && d.destinations}
     <HeldUpload scanId={scan.id} destinations={d.destinations} reason={d.placementReason} sent={placed}
       administrator={session.me?.isAdmin} />
@@ -151,8 +164,8 @@
     </section>
 
     <div class="main">
-      {#if d.cautionReasons?.length}
-        <Cautions reasons={d.cautionReasons} cautions={d.cautions} />
+      {#if d.cautionReasons?.length || d.cautions?.items.some((c) => c.corrected)}
+        <Cautions reasons={d.cautionReasons ?? []} cautions={d.cautions} />
       {/if}
 
       <section class="panel">
@@ -166,7 +179,7 @@
               <tbody>
                 {#each d.findings as f, i (i)}
                   <tr>
-                    <td class="mono finding-sig">{f.signature}</td>
+                    <td class="mono finding-sig">{f.signature}{#if f.corrected}{' '}<span class="tag">Corrected</span>{/if}</td>
                     <td>{words(f.kind)}</td>
                     <td>{words(f.severity)}</td>
                     <td class="mono">{f.location.join(' › ')}</td>

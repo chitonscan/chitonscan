@@ -107,6 +107,11 @@ export interface components {
             password: string;
         };
         ScanResult: {
+            /**
+             * @description Present only when an administrator has corrected this scan: the result it was corrected to. outcome does not change.
+             * @enum {string}
+             */
+            correctedTo?: "clean" | "pua" | "infected" | "unsure";
             /** @description What the file belongs to, as the submission gave it; null when it gave none. */
             metadata: {
                 [key: string]: string;
@@ -159,13 +164,18 @@ export interface components {
             severity: "critical" | "medium";
             /** @description The path inside the artefact through nested archives, outermost first; empty for the artefact itself. */
             location: string[];
+            /**
+             * @description Present only when true: its signature was corrected for this content, so it decided nothing.
+             * @enum {boolean}
+             */
+            corrected?: true;
         };
         Problem: {
             type: string;
             title: string;
             status: number;
             /** @enum {string} */
-            code: "missing_credentials" | "invalid_credentials" | "mfa_required" | "group_forbidden" | "permission_insufficient" | "password_change_required" | "storage_not_offered" | "csrf" | "invalid_json" | "schema" | "bad_address" | "host_not_allowed" | "bad_expiry" | "expired" | "group_required" | "storage_required" | "not_found" | "upload_timeout" | "too_large" | "unsupported_media_type" | "already_completed" | "not_awaiting_password" | "not_held" | "target_exists" | "owner_share" | "queue_full" | "uploads" | "dependency_unavailable" | "in_progress" | "internal_error" | "too_many_attempts" | "invalid_config" | "bad_name" | "bad_level" | "bad_password" | "exists" | "mapped" | "provider_owned" | "not_local" | "local_accounts_off" | "mfa_enforced";
+            code: "missing_credentials" | "invalid_credentials" | "mfa_required" | "group_forbidden" | "permission_insufficient" | "password_change_required" | "storage_not_offered" | "csrf" | "invalid_json" | "schema" | "bad_address" | "host_not_allowed" | "bad_expiry" | "expired" | "group_required" | "storage_required" | "not_found" | "upload_timeout" | "too_large" | "unsupported_media_type" | "already_completed" | "not_awaiting_password" | "not_held" | "placement_pending" | "not_completed" | "not_placed" | "target_exists" | "owner_share" | "queue_full" | "uploads" | "dependency_unavailable" | "in_progress" | "internal_error" | "too_many_attempts" | "invalid_config" | "bad_name" | "bad_level" | "bad_password" | "exists" | "mapped" | "provider_owned" | "not_local" | "local_accounts_off" | "mfa_enforced";
             detail?: string;
             /** @description The rules a configuration change breaks (invalid_config only). */
             violations?: {

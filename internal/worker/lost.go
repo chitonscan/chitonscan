@@ -225,7 +225,14 @@ func (w *Worker) lostPlacement(ctx context.Context, row *records.Scan, now time.
 		if err != nil || !dropped {
 			return err
 		}
+		if row.PlacementChange != nil {
+			return w.abandon(ctx, row, storage.ReasonStorageUnavailable)
+		}
 		return w.hold(ctx, row, storage.ReasonStorageUnavailable)
+	}
+	// A correction or delete that is lost leaves the file where it is: it is never held, nor taken for expired.
+	if row.PlacementChange != nil {
+		return w.abandon(ctx, row, queue.ReasonLost)
 	}
 	if held, err := w.holdLost(ctx, row); held || err != nil {
 		return err

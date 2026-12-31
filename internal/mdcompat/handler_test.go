@@ -28,6 +28,8 @@ const scanUUID = "019389a6-6e8f-7c3a-9a35-5f0d2c1b7e44"
 type fake struct {
 	mu sync.Mutex
 
+	corrected records.Corrected // what is recorded for any content
+
 	auth     *http.Request // the request Authenticate was given
 	subs     []Submission
 	bodies   []string
@@ -82,6 +84,10 @@ func (f *fake) Result(context.Context, identity.Principal, string) (*records.Sca
 func (f *fake) Cancel(_ context.Context, _ identity.Principal, id string) error {
 	f.cancels = append(f.cancels, id)
 	return f.err
+}
+
+func (f *fake) Corrections(context.Context, string) (records.Corrected, error) {
+	return f.corrected, nil
 }
 
 func (f *fake) LatestBySHA256(_ context.Context, _ identity.Principal, h string) (*records.Scan, error) {

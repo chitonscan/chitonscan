@@ -735,7 +735,8 @@ func (w *walker) givenWhole(held []byte, depth int, location []string, c *checke
 		if err != nil {
 			return false, err
 		}
-		if k := classify(reply); refused == nil && k != classEncrypted && k != classLimit && k != classPUA {
+		if k := classify(reply); refused == nil && k != classEncrypted && k != classLimit && k != classPUA &&
+			!w.a.Corrected.names(reply) {
 			for _, f := range whole(reply, "", false).Detail.Findings {
 				f.Location = location
 				c.found = append(c.found, f)

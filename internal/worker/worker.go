@@ -4,6 +4,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -96,6 +97,11 @@ type Records interface {
 	HeldBefore(ctx context.Context, t time.Time, limit int) ([]records.Scan, error)
 	CountHeld(ctx context.Context) (int, error)
 	ExpirePlacement(ctx context.Context, scanID, from string) (bool, error)
+	// For corrections.
+	Corrections(ctx context.Context, sha256 string) (records.Corrected, error)
+	SetStored(ctx context.Context, scanID string, at json.RawMessage) error
+	SharesFile(ctx context.Context, scanID, sha256 string, storedAt json.RawMessage) (bool, error)
+	AbandonChange(ctx context.Context, scanID, reason string) error
 }
 
 // Pinger is the inspector, or clamd: whether it answers.
@@ -300,6 +306,11 @@ func (w *Worker) artefact(ctx context.Context, job *queue.Job) (pipeline.Artefac
 		Hashes: pipeline.Hashes{SHA256: job.SHA256, SHA1: job.SHA1, MD5: job.MD5}, Entropy: job.Entropy,
 		Type: job.Format, SignatureVersion: w.Signatures.Version().Signature, Interactive: job.Via == viaUI,
 	}
+	corrected, err := correctionsOf(job)
+	if err != nil {
+		return a, err
+	}
+	a.Corrected = pipeline.Corrected{Signatures: corrected.Signatures, Reasons: corrected.Reasons}
 	pw, err := w.Queue.Passwords(ctx, job.ID)
 	if err != nil {
 		return a, w.fromQueue(ctx, err)

@@ -7,6 +7,21 @@ import (
 	"time"
 )
 
+// Defines values for FindingCorrected.
+const (
+	True FindingCorrected = true
+)
+
+// Valid indicates whether the value is a known member of the FindingCorrected enum.
+func (e FindingCorrected) Valid() bool {
+	switch e {
+	case True:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for FindingKind.
 const (
 	FindingKindMalware FindingKind = "malware"
@@ -72,12 +87,15 @@ const (
 	ProblemCodeMfaRequired            ProblemCode = "mfa_required"
 	ProblemCodeMissingCredentials     ProblemCode = "missing_credentials"
 	ProblemCodeNotAwaitingPassword    ProblemCode = "not_awaiting_password"
+	ProblemCodeNotCompleted           ProblemCode = "not_completed"
 	ProblemCodeNotFound               ProblemCode = "not_found"
 	ProblemCodeNotHeld                ProblemCode = "not_held"
 	ProblemCodeNotLocal               ProblemCode = "not_local"
+	ProblemCodeNotPlaced              ProblemCode = "not_placed"
 	ProblemCodeOwnerShare             ProblemCode = "owner_share"
 	ProblemCodePasswordChangeRequired ProblemCode = "password_change_required"
 	ProblemCodePermissionInsufficient ProblemCode = "permission_insufficient"
+	ProblemCodePlacementPending       ProblemCode = "placement_pending"
 	ProblemCodeProviderOwned          ProblemCode = "provider_owned"
 	ProblemCodeQueueFull              ProblemCode = "queue_full"
 	ProblemCodeSchema                 ProblemCode = "schema"
@@ -142,17 +160,23 @@ func (e ProblemCode) Valid() bool {
 		return true
 	case ProblemCodeNotAwaitingPassword:
 		return true
+	case ProblemCodeNotCompleted:
+		return true
 	case ProblemCodeNotFound:
 		return true
 	case ProblemCodeNotHeld:
 		return true
 	case ProblemCodeNotLocal:
 		return true
+	case ProblemCodeNotPlaced:
+		return true
 	case ProblemCodeOwnerShare:
 		return true
 	case ProblemCodePasswordChangeRequired:
 		return true
 	case ProblemCodePermissionInsufficient:
+		return true
+	case ProblemCodePlacementPending:
 		return true
 	case ProblemCodeProviderOwned:
 		return true
@@ -175,6 +199,30 @@ func (e ProblemCode) Valid() bool {
 	case ProblemCodeUploadTimeout:
 		return true
 	case ProblemCodeUploads:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ScanResultCorrectedTo.
+const (
+	ScanResultCorrectedToClean    ScanResultCorrectedTo = "clean"
+	ScanResultCorrectedToInfected ScanResultCorrectedTo = "infected"
+	ScanResultCorrectedToPua      ScanResultCorrectedTo = "pua"
+	ScanResultCorrectedToUnsure   ScanResultCorrectedTo = "unsure"
+)
+
+// Valid indicates whether the value is a known member of the ScanResultCorrectedTo enum.
+func (e ScanResultCorrectedTo) Valid() bool {
+	switch e {
+	case ScanResultCorrectedToClean:
+		return true
+	case ScanResultCorrectedToInfected:
+		return true
+	case ScanResultCorrectedToPua:
+		return true
+	case ScanResultCorrectedToUnsure:
 		return true
 	default:
 		return false
@@ -360,13 +408,18 @@ func (e ScanResultState) Valid() bool {
 
 // Finding defines model for Finding.
 type Finding struct {
-	Kind FindingKind `json:"kind"`
+	// Corrected Present only when true: its signature was corrected for this content, so it decided nothing.
+	Corrected *FindingCorrected `json:"corrected,omitempty"`
+	Kind      FindingKind       `json:"kind"`
 
 	// Location The path inside the artefact through nested archives, outermost first; empty for the artefact itself.
 	Location  []string        `json:"location"`
 	Severity  FindingSeverity `json:"severity"`
 	Signature string          `json:"signature"`
 }
+
+// FindingCorrected Present only when true: its signature was corrected for this content, so it decided nothing.
+type FindingCorrected bool
 
 // FindingKind defines model for Finding.Kind.
 type FindingKind string
@@ -403,14 +456,17 @@ type ProblemCode string
 
 // ScanResult defines model for ScanResult.
 type ScanResult struct {
-	Caution        bool                `json:"caution"`
-	CautionReasons []string            `json:"cautionReasons"`
-	CompletedAt    *time.Time          `json:"completedAt"`
-	Coverage       *ScanResultCoverage `json:"coverage"`
-	Detail         *string             `json:"detail"`
-	DetectedType   *string             `json:"detectedType"`
-	Findings       []Finding           `json:"findings"`
-	JobId          *string             `json:"jobId"`
+	Caution        bool       `json:"caution"`
+	CautionReasons []string   `json:"cautionReasons"`
+	CompletedAt    *time.Time `json:"completedAt"`
+
+	// CorrectedTo Present only when an administrator has corrected this scan: the result it was corrected to. outcome does not change.
+	CorrectedTo  *ScanResultCorrectedTo `json:"correctedTo,omitempty"`
+	Coverage     *ScanResultCoverage    `json:"coverage"`
+	Detail       *string                `json:"detail"`
+	DetectedType *string                `json:"detectedType"`
+	Findings     []Finding              `json:"findings"`
+	JobId        *string                `json:"jobId"`
 
 	// Metadata What the file belongs to, as the submission gave it; null when it gave none.
 	Metadata         *map[string]string  `json:"metadata"`
@@ -426,6 +482,9 @@ type ScanResult struct {
 	Size             *int                `json:"size"`
 	State            ScanResultState     `json:"state"`
 }
+
+// ScanResultCorrectedTo Present only when an administrator has corrected this scan: the result it was corrected to. outcome does not change.
+type ScanResultCorrectedTo string
 
 // ScanResultCoverage defines model for ScanResult.Coverage.
 type ScanResultCoverage string

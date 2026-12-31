@@ -91,8 +91,11 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	// A blocklisted artefact is Infected at once: nothing after this, a password included, is asked for it.
 	if list, ok := p.hashes.Blocklist(size, a.Hashes.SHA256); ok {
 		found.add(blocklistPrefix+list, KindMalware)
-		out.Decided = true
-		return out, nil
+		a.Corrected.mark(found)
+		if found.Infected {
+			out.Decided = true
+			return out, nil
+		}
 	}
 	// A program with a RAR appended is never left to clamd alone, which does not open what the RAR holds.
 	if reason == "" && isProgram(d.Type) && len(d.RAROffsets) > 0 {
@@ -121,6 +124,7 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 	// or below the limit is walked is not known until it has been looked into, after this.
 	if reason != "" || chunked || (kind != "" && large) || out.Split != nil {
 		p.engineHash(found, size, a.Hashes)
+		a.Corrected.mark(found)
 	}
 	if found.Infected {
 		out.Decided = true
@@ -143,6 +147,7 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 		if walked && !large {
 			out.Split = splitOf(s)
 			p.engineHash(found, size, a.Hashes)
+			a.Corrected.mark(found)
 			if found.Infected {
 				out.Decided = true
 				return out, nil
@@ -165,6 +170,7 @@ func (p *Pipeline) Prepare(ctx context.Context, a Artefact) (Prepared, error) {
 		found.reject(reason, text)
 		out.Decided = true
 	}
+	a.Corrected.mark(found)
 	return out, nil
 }
 
