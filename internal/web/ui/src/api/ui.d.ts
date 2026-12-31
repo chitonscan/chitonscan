@@ -955,6 +955,8 @@ export interface components {
             size?: number | null;
             placement: string;
             caution: boolean;
+            /** @description The result an administrator corrected this scan to; outcome does not change */
+            correctedTo?: string;
             /** Format: date-time */
             receivedAt: string;
             /** Format: date-time */
@@ -1005,6 +1007,23 @@ export interface components {
             /** Format: date-time */
             at: string;
         };
+        FileAction: {
+            /** @enum {string} */
+            action: "retag" | "move" | "delete" | "keep" | "stays" | "none";
+            /** @description The destination of a move: its url or path */
+            to?: string;
+        };
+        /** @description For an administrator, what each action would do to the file of a completed scan now */
+        FileActions: {
+            clean: components["schemas"]["FileAction"];
+            pua: components["schemas"]["FileAction"];
+            infected: components["schemas"]["FileAction"];
+            unsure: components["schemas"]["FileAction"];
+            /** @description There is a file that can be deleted */
+            delete: boolean;
+            /** @description Another scan names the same file, so a move copies it and a delete leaves it */
+            shared: boolean;
+        };
         Caution: {
             reason: string;
             /** @description Present when true: its reason was corrected for this content before the scan */
@@ -1049,6 +1068,9 @@ export interface components {
             /** @description The result an administrator corrected this scan to; outcome does not change */
             correctedTo?: string | null;
             correction?: components["schemas"]["Correction"];
+            fileActions?: components["schemas"]["FileActions"];
+            /** @description Present when true: something is recorded against the content for later scans */
+            released?: boolean;
             placedTo?: string | null;
             placementReason?: string | null;
             /** Format: date-time */
@@ -1656,7 +1678,10 @@ export interface operations {
             query?: {
                 /** @description A group's id, or for an administrator none, for the scans of no group */
                 group?: string;
+                /** @description The result the row shows: correctedTo where set, unsure counting as clean, and outcome otherwise */
                 outcome?: string;
+                /** @description A location's name */
+                storage?: string;
                 /** @description Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case; with a control character it is refused */
                 q?: string;
                 /** @description The cursor of the last row of the previous page */

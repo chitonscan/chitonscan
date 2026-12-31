@@ -250,10 +250,10 @@ describe('Scans', () => {
       vi.fn(
         (url: string) =>
           new Promise<Response>((resolve) => {
-            open.push({
-              url,
-              answer: () => resolve(new Response(JSON.stringify(pages(url)), { status: 200, headers: { 'Content-Type': 'application/json' } })),
-            });
+            const reply = (body: unknown) => resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+            // The storage filter's choices are not rows: they are answered at once, with none.
+            if (url.startsWith('/ui/api/storage')) reply([]);
+            else open.push({ url, answer: () => reply(pages(url)) });
           }),
       ),
     );
@@ -765,7 +765,7 @@ describe('ScanDetail', () => {
       },
     });
     render(ScanDetail, { id: 's1' });
-    expect(await screen.findByText(/^Corrected to Clean by alice on /)).toBeInTheDocument();
+    expect(await screen.findByText(/^Infected, corrected to Clean by alice on /)).toBeInTheDocument();
     expect(screen.getByText('a test file')).toBeInTheDocument();
     // The scan's own findings stay as they were.
     expect(screen.queryByText('Corrected')).toBeNull();

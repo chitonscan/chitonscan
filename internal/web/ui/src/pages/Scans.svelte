@@ -23,10 +23,13 @@
   let next = $state<string | undefined>();
   let group = $state('');
   let outcome = $state('');
+  let storage = $state('');
+  // The names of the locations the storage filter offers; with none, it is not shown.
+  let locations = $state<string[]>([]);
   let search = $state('');
   // What the rows shown were asked for: the form's fields as they were when Show was pressed. Reading the rows again, and
   // older ones, asks for these, so that text typed since is not mixed in.
-  let shown = { group: '', outcome: '', q: '' };
+  let shown = { group: '', outcome: '', storage: '', q: '' };
   let error = $state<unknown>(null);
   let loaded = $state(false);
   // An administrator sees every scan, so their names and filter are of every group, not only those they belong to.
@@ -64,7 +67,7 @@
       // What is being read is not what is asked for now: it is given up, and this read does not wait.
       epoch++;
       loadingMore = false;
-      shown = { group, outcome, q: search.trim() };
+      shown = { group, outcome, storage, q: search.trim() };
       reading?.abort();
       readingOlder?.abort();
       clearTimeout(timer);
@@ -153,9 +156,19 @@
     }
   }
 
+  async function loadLocations() {
+    try {
+      const all = await get<{ name: string }[]>(admin ? '/ui/api/admin/storage' : '/ui/api/storage');
+      locations = all.map((x) => x.name);
+    } catch {
+      // Without its choices the filter is not shown; the list says what is wrong with the service.
+    }
+  }
+
   onMount(() => {
     void load();
     if (admin) void loadGroups();
+    void loadLocations();
     const stopEvents = watch(
       () => want(gather),
       () => want(0),
@@ -204,6 +217,15 @@
       {#each ['clean', 'infected', 'pua', 'rejected', 'failed'] as o (o)}<option value={o}>{o}</option>{/each}
     </select>
   </label>
+  {#if locations.length}
+    <label>
+      Storage
+      <select bind:value={storage}>
+        <option value="">All</option>
+        {#each locations as name (name)}<option value={name}>{name}</option>{/each}
+      </select>
+    </label>
+  {/if}
   <label>
     Search
     <input type="search" name="q" maxlength="100" autocomplete="off" bind:value={search} />

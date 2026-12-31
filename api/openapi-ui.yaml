@@ -154,7 +154,8 @@ paths:
       summary: The scans the user may see, newest first; for an administrator, every scan
       parameters:
       - {name: group, in: query, description: "A group's id, or for an administrator none, for the scans of no group", schema: {type: string}}
-      - {name: outcome, in: query, schema: {type: string}}
+      - {name: outcome, in: query, description: 'The result the row shows: correctedTo where set, unsure counting as clean, and outcome otherwise', schema: {type: string}}
+      - {name: storage, in: query, description: "A location's name", schema: {type: string, maxLength: 200}}
       - {name: q, in: query, description: 'Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case; with a control character it is refused', schema: {type: string, maxLength: 100}}
       - {name: before, in: query, description: The cursor of the last row of the previous page, schema: {type: string}}
       - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
@@ -721,6 +722,7 @@ components:
         size: {type: integer, format: int64, nullable: true}
         placement: {type: string}
         caution: {type: boolean}
+        correctedTo: {type: string, description: "The result an administrator corrected this scan to; outcome does not change"}
         receivedAt: {type: string, format: date-time}
         completedAt: {type: string, format: date-time, nullable: true}
         metadata: {type: object, nullable: true, additionalProperties: {type: string}, description: 'What the file belongs to, as the submission gave it. In the list it holds only repository, component, version and digest, whichever of them the scan has; in the detail it holds everything.'}
@@ -775,6 +777,25 @@ components:
         by: {type: string}
         note: {type: string}
         at: {type: string, format: date-time}
+    FileAction:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: {type: string, enum: [retag, move, delete, keep, stays, none]}
+        to: {type: string, description: "The destination of a move: its url or path"}
+    FileActions:
+      type: object
+      additionalProperties: false
+      required: [clean, pua, infected, unsure, delete, shared]
+      description: "For an administrator, what each action would do to the file of a completed scan now"
+      properties:
+        clean: {$ref: '#/components/schemas/FileAction'}
+        pua: {$ref: '#/components/schemas/FileAction'}
+        infected: {$ref: '#/components/schemas/FileAction'}
+        unsure: {$ref: '#/components/schemas/FileAction'}
+        delete: {type: boolean, description: "There is a file that can be deleted"}
+        shared: {type: boolean, description: "Another scan names the same file, so a move copies it and a delete leaves it"}
     Caution:
       type: object
       additionalProperties: false
@@ -822,6 +843,8 @@ components:
         cautions: {$ref: '#/components/schemas/Cautions'}
         correctedTo: {type: string, nullable: true, description: "The result an administrator corrected this scan to; outcome does not change"}
         correction: {$ref: '#/components/schemas/Correction'}
+        fileActions: {$ref: '#/components/schemas/FileActions'}
+        released: {type: boolean, description: "Present when true: something is recorded against the content for later scans"}
         placedTo: {type: string, nullable: true}
         placementReason: {type: string, nullable: true}
         heldUntil: {type: string, format: date-time, nullable: true}

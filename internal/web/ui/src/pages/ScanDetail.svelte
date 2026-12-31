@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { ScanDetail } from '../api/types';
   import Cautions from '../components/Cautions.svelte';
+  import CorrectScan from '../components/CorrectScan.svelte';
   import HeldUpload from '../components/HeldUpload.svelte';
   import PasswordPrompt from '../components/PasswordPrompt.svelte';
   import ProblemText from '../components/ProblemText.svelte';
@@ -17,6 +18,11 @@
 
   const resultNames: Record<string, string> = { clean: 'Clean', pua: 'PUA', infected: 'Infected', unsure: 'Unsure' };
 
+  // The result a scan had before any correction, as its notice names it.
+  const outcomeNames: Record<string, string> = { ...resultNames, rejected: 'Rejected', failed: 'Failed' };
+  const original = (s: ScanDetail['scan']) =>
+    (outcomeNames[s.outcome ?? ''] ?? words(s.outcome)) + (s.caution ? ' with a caution' : '');
+
   let d = $state<ScanDetail | null>(null);
   let error = $state<unknown>(null);
   let cancelling = $state(false);
@@ -24,7 +30,9 @@
   let confirm = $state(false);
   let cancelError = $state<unknown>(null);
   const scan = $derived(d?.scan);
-  const label = $derived(scan ? (scan.state === 'completed' ? (scan.outcome ?? 'completed') : scan.state) : '');
+  const label = $derived(
+    scan ? (scan.correctedTo ?? (scan.state === 'completed' ? (scan.outcome ?? 'completed') : scan.state)) : '',
+  );
 
   async function load() {
     try {
@@ -106,14 +114,17 @@
         </div>
         <ProblemText error={cancelError} />
       {/if}
+      {#if d.fileActions && session.me?.isAdmin}
+        <CorrectScan {d} changed={placed} />
+      {/if}
     </div>
     <StateBadge scan={scan} large />
   </div>
 
   {#if d.correction}
-    <div class="notice">
+    <div class="notice correction">
       {#if d.correctedTo}
-        <p>Corrected to {resultNames[d.correctedTo] ?? d.correctedTo} by {d.correction.by} on {when(d.correction.at)}.</p>
+        <p>{original(scan)}, corrected to {resultNames[d.correctedTo] ?? d.correctedTo} by {d.correction.by} on {when(d.correction.at)}.</p>
       {:else}
         <p>Corrected findings and cautions below were accepted by {d.correction.by} on {when(d.correction.at)}.</p>
       {/if}

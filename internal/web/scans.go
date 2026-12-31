@@ -68,7 +68,8 @@ func metadataOf(m map[string]string) *map[string]string {
 func scanOf(r records.Scan, prog map[string]queue.Progress) Scan {
 	out := Scan{Id: r.ID, State: ScanState(r.State), Outcome: r.Outcome, Reason: r.Reason, Via: r.Via,
 		Submitter: r.Submitter, GroupId: r.GroupID, FileName: r.FileName, Size: r.Size, Placement: r.Placement,
-		Caution: r.Caution, ReceivedAt: r.ReceivedAt, CompletedAt: r.CompletedAt, Metadata: metadataOf(r.Metadata)}
+		Caution: r.Caution, CorrectedTo: r.CorrectedTo, ReceivedAt: r.ReceivedAt, CompletedAt: r.CompletedAt,
+		Metadata: metadataOf(r.Metadata)}
 	if p, ok := prog[r.ID]; ok && r.State != stateCompleted {
 		if p.Phase == queue.PhaseAwaitingPassword {
 			out.State = stateAwaitingPassword
@@ -120,7 +121,7 @@ func (s *Server) listScans(w http.ResponseWriter, r *http.Request, p identity.Pr
 		return err
 	}
 	q := records.ListQuery{UserID: p.UserID, Group: r.URL.Query().Get("group"), Outcome: r.URL.Query().Get("outcome"),
-		All: p.IsAdmin, Search: r.URL.Query().Get("q"), Limit: limit + 1}
+		Storage: r.URL.Query().Get("storage"), All: p.IsAdmin, Search: r.URL.Query().Get("q"), Limit: limit + 1}
 	if utf8.RuneCountInString(q.Search) > 100 {
 		return problem.With(problem.Schema, "q is at most 100 characters")
 	}
@@ -128,6 +129,9 @@ func (s *Server) listScans(w http.ResponseWriter, r *http.Request, p identity.Pr
 	// with a NUL, which would read as a database outage.
 	if strings.ContainsFunc(q.Search, unicode.IsControl) {
 		return problem.With(problem.Schema, "q has no control character")
+	}
+	if utf8.RuneCountInString(q.Storage) > 200 || strings.ContainsFunc(q.Storage, unicode.IsControl) {
+		return problem.With(problem.Schema, "storage is a location's name")
 	}
 	if b := r.URL.Query().Get("before"); b != "" {
 		if q.Before, err = decodeCursor(b); err != nil {
@@ -229,6 +233,9 @@ func (s *Server) detail(r *http.Request, p identity.Principal, row *records.Scan
 	out.CorrectedTo = row.CorrectedTo
 	if out.Correction, err = correctionOf(row); err != nil {
 		return ScanDetail{}, fmt.Errorf("web: scan %s: correction: %w", row.ID, err)
+	}
+	if err := s.correctable(r.Context(), p, row, &out); err != nil {
+		return ScanDetail{}, err
 	}
 	canCancel := row.State != stateCompleted && s.Identity.CanAct(p, ref)
 	out.CanCancel = &canCancel

@@ -49,6 +49,36 @@ func (e DestinationTo) Valid() bool {
 	}
 }
 
+// Defines values for FileActionAction.
+const (
+	FileActionActionDelete FileActionAction = "delete"
+	FileActionActionKeep   FileActionAction = "keep"
+	FileActionActionMove   FileActionAction = "move"
+	FileActionActionNone   FileActionAction = "none"
+	FileActionActionRetag  FileActionAction = "retag"
+	FileActionActionStays  FileActionAction = "stays"
+)
+
+// Valid indicates whether the value is a known member of the FileActionAction enum.
+func (e FileActionAction) Valid() bool {
+	switch e {
+	case FileActionActionDelete:
+		return true
+	case FileActionActionKeep:
+		return true
+	case FileActionActionMove:
+		return true
+	case FileActionActionNone:
+		return true
+	case FileActionActionRetag:
+		return true
+	case FileActionActionStays:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MemberSource.
 const (
 	Local MemberSource = "local"
@@ -87,16 +117,16 @@ func (e OfferedLocationClean) Valid() bool {
 
 // Defines values for OfferedLocationFlow.
 const (
-	Move OfferedLocationFlow = "move"
-	Tag  OfferedLocationFlow = "tag"
+	OfferedLocationFlowMove OfferedLocationFlow = "move"
+	OfferedLocationFlowTag  OfferedLocationFlow = "tag"
 )
 
 // Valid indicates whether the value is a known member of the OfferedLocationFlow enum.
 func (e OfferedLocationFlow) Valid() bool {
 	switch e {
-	case Move:
+	case OfferedLocationFlowMove:
 		return true
-	case Tag:
+	case OfferedLocationFlowTag:
 		return true
 	default:
 		return false
@@ -439,6 +469,31 @@ type Enrolment struct {
 	Uri    string `json:"uri"`
 }
 
+// FileAction defines model for FileAction.
+type FileAction struct {
+	Action FileActionAction `json:"action"`
+
+	// To The destination of a move: its url or path
+	To *string `json:"to,omitempty"`
+}
+
+// FileActionAction defines model for FileAction.Action.
+type FileActionAction string
+
+// FileActions For an administrator, what each action would do to the file of a completed scan now
+type FileActions struct {
+	Clean FileAction `json:"clean"`
+
+	// Delete There is a file that can be deleted
+	Delete   bool       `json:"delete"`
+	Infected FileAction `json:"infected"`
+	Pua      FileAction `json:"pua"`
+
+	// Shared Another scan names the same file, so a move copies it and a delete leaves it
+	Shared bool       `json:"shared"`
+	Unsure FileAction `json:"unsure"`
+}
+
 // Finding defines model for Finding.
 type Finding struct {
 	// Corrected Present when true: its signature was corrected for this content before the scan
@@ -628,9 +683,12 @@ type RecoveryCodes struct {
 type Scan struct {
 	Caution     bool       `json:"caution"`
 	CompletedAt *time.Time `json:"completedAt"`
-	FileName    *string    `json:"fileName"`
-	GroupId     *string    `json:"groupId"`
-	Id          string     `json:"id"`
+
+	// CorrectedTo The result an administrator corrected this scan to; outcome does not change
+	CorrectedTo *string `json:"correctedTo,omitempty"`
+	FileName    *string `json:"fileName"`
+	GroupId     *string `json:"groupId"`
+	Id          string  `json:"id"`
 
 	// Metadata What the file belongs to, as the submission gave it. In the list it holds only repository, component, version and digest, whichever of them the scan has; in the detail it holds everything.
 	Metadata   *map[string]string `json:"metadata"`
@@ -672,14 +730,20 @@ type ScanDetail struct {
 	Coverage   *string     `json:"coverage"`
 
 	// Destinations For a held upload the caller can act on: where each location offered to its submitter would put it
-	Destinations     *[]Destination  `json:"destinations,omitempty"`
-	Detail           *string         `json:"detail"`
-	DetectedType     *string         `json:"detectedType"`
-	Findings         []Finding       `json:"findings"`
-	HeldUntil        *time.Time      `json:"heldUntil"`
-	Mode             *string         `json:"mode"`
-	PlacedTo         *string         `json:"placedTo"`
-	PlacementReason  *string         `json:"placementReason"`
+	Destinations *[]Destination `json:"destinations,omitempty"`
+	Detail       *string        `json:"detail"`
+	DetectedType *string        `json:"detectedType"`
+
+	// FileActions For an administrator, what each action would do to the file of a completed scan now
+	FileActions     *FileActions `json:"fileActions,omitempty"`
+	Findings        []Finding    `json:"findings"`
+	HeldUntil       *time.Time   `json:"heldUntil"`
+	Mode            *string      `json:"mode"`
+	PlacedTo        *string      `json:"placedTo"`
+	PlacementReason *string      `json:"placementReason"`
+
+	// Released Present when true: something is recorded against the content for later scans
+	Released         *bool           `json:"released,omitempty"`
 	Scan             Scan            `json:"scan"`
 	Sha256           *string         `json:"sha256"`
 	SignatureVersion *string         `json:"signatureVersion"`
@@ -897,8 +961,13 @@ type AdminListUsersParams struct {
 // ListScansParams defines parameters for ListScans.
 type ListScansParams struct {
 	// Group A group's id, or for an administrator none, for the scans of no group
-	Group   *string `form:"group,omitempty" json:"group,omitempty"`
+	Group *string `form:"group,omitempty" json:"group,omitempty"`
+
+	// Outcome The result the row shows: correctedTo where set, unsure counting as clean, and outcome otherwise
 	Outcome *string `form:"outcome,omitempty" json:"outcome,omitempty"`
+
+	// Storage A location's name
+	Storage *string `form:"storage,omitempty" json:"storage,omitempty"`
 
 	// Q Keeps the scans whose file name, or whose metadata repository, component or version, contains it, in any case; with a control character it is refused
 	Q *string `form:"q,omitempty" json:"q,omitempty"`

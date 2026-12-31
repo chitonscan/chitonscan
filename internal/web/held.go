@@ -19,7 +19,11 @@ import (
 )
 
 // placementHeld is the placement of an upload kept for its user.
-const placementHeld = "held"
+const (
+	placementHeld    = "held"
+	placementPending = "pending"
+	placementDone    = "done"
+)
 
 // outcomeOf is the result a held upload's destination follows. A scan with no outcome, which is a lost one, is
 // failed, and goes where a failed one does.
