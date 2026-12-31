@@ -319,6 +319,21 @@ func TestUploadsToTheirResult(t *testing.T) {
 	walkedZstd, walkedXZ := upload(decoded(t, eicarZstd)), upload(decoded(t, eicarZstdXZ))
 	formats := map[string]string{walkedClean: "zip", walkedInfected: "zip", walkedZstd: "zstd", walkedXZ: "xz"}
 
+	// An entry's name is the file's own bytes, and may hold what the database's text does not. Compressed with
+	// Zstandard, the test file is found only in the entry, so the finding has its name.
+	named := map[string][]string{}
+	for _, name := range []string{"ei\x00car.zst", "ei\xffcar.zst"} {
+		id := upload(zipped(t, name, decoded(t, eicarZstd)))
+		named[id], formats[id] = []string{"ei\uFFFDcar.zst"}, "zip"
+	}
+	for id, location := range named {
+		row := completed(t, rows, qc, id)
+		if row.Outcome == nil || *row.Outcome != queue.OutcomeInfected || len(row.Findings) != 1 ||
+			!slices.Equal(row.Findings[0].Location, location) {
+			t.Errorf("an entry named %q: outcome %v, findings %+v", location, row.Outcome, row.Findings)
+		}
+	}
+
 	for id, want := range map[string]string{walkedClean: queue.OutcomeClean, walkedInfected: queue.OutcomeInfected,
 		walkedZstd: queue.OutcomeInfected, walkedXZ: queue.OutcomeInfected,
 		infected: queue.OutcomeInfected, clean: queue.OutcomeClean,

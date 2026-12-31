@@ -105,7 +105,7 @@ func (s *Store) Event(ctx context.Context, id, event string, detail any) error {
 	j := []byte("{}")
 	if detail != nil {
 		var err error
-		if j, err = json.Marshal(detail); err != nil {
+		if j, err = document(detail); err != nil {
 			return fmt.Errorf("records: event %s: %w", id, err)
 		}
 	}
@@ -151,7 +151,7 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) (received
 			cautions = $17::jsonb
 		WHERE id = $1 AND state <> 'completed'
 		RETURNING received_at`,
-		id, c.Outcome, c.Reason, c.Detail, c.Mode, c.Coverage, c.SignatureVersion, c.DetectedType, c.Size, sha,
+		id, c.Outcome, c.Reason, text(c.Detail), c.Mode, c.Coverage, c.SignatureVersion, c.DetectedType, c.Size, sha,
 		c.Caution, reasons, c.CallbackPending, c.CallbackUntil, c.Placement, c.PlacedTo,
 		jsonb(c.Cautions)).Scan(&receivedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -165,11 +165,11 @@ func (s *Store) Complete(ctx context.Context, id string, c Completion) (received
 	}
 	rows := make([][]any, len(c.Findings))
 	for i, f := range c.Findings {
-		loc := f.Location
-		if loc == nil {
-			loc = []string{}
+		loc := make([]string, len(f.Location)) // empty, not nil, which would be NULL
+		for n, name := range f.Location {
+			loc[n] = text(name)
 		}
-		rows[i] = []any{id, i, f.Signature, f.Kind, f.Severity, loc}
+		rows[i] = []any{id, i, text(f.Signature), f.Kind, f.Severity, loc}
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"scan_findings"},
 		[]string{"scan_id", "n", "signature", "kind", "severity", "location"}, pgx.CopyFromRows(rows)); err != nil {
