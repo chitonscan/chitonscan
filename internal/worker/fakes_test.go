@@ -802,6 +802,7 @@ func (r recordsOf) SetPlacement(_ context.Context, id string, p records.Placemen
 	r.placements = append(r.placements, p)
 	s.Placement = p.State
 	s.HeldUntil = p.HeldUntil
+	s.PlacementReason = &p.Reason
 	if p.State == placementDone || p.State == placementDiscard || p.State == placementDeleted {
 		s.StoredAt = p.StoredAt
 	}

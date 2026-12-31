@@ -22,8 +22,9 @@ const (
 // reasonShared is why a delete left a file: another scan names it too.
 const reasonShared = "shared"
 
-// change makes a correction's or a delete's placement. The task's At is the upload as it was when the change was
-// asked for. Nothing here holds an upload or queues a callback: a change that cannot be made leaves the file as it is.
+// change makes a correction's or a delete's placement. A tag or a delete acts on the file the row names; the task's At,
+// read before the row was claimed, is only the old file of a move. Nothing here holds an upload or queues a callback: a
+// change that cannot be made leaves the file as it is.
 func (w *Worker) change(ctx context.Context, row *records.Scan, t placeTask) error {
 	now, ok, err := stored(row)
 	if err != nil {
@@ -34,19 +35,19 @@ func (w *Worker) change(ctx context.Context, row *records.Scan, t placeTask) err
 	}
 	switch t.Kind {
 	case storage.PlaceTag:
-		if err := w.Locations.Tag(ctx, t.At, t.Tags); err != nil {
+		if err := w.Locations.Tag(ctx, now, t.Tags); err != nil {
 			return w.changeFailed(ctx, row, err)
 		}
 		return w.changed(ctx, row, t, &now, "")
 	case storage.PlaceDelete:
-		shared, err := w.shares(ctx, row, t.At)
+		shared, err := w.shares(ctx, row, now)
 		if err != nil {
 			return err
 		}
 		if shared {
 			return w.changed(ctx, row, t, &now, reasonShared)
 		}
-		if err := w.Locations.Delete(ctx, t.At); err != nil {
+		if err := w.remove(ctx, row, now); err != nil {
 			return w.changeFailed(ctx, row, err)
 		}
 		return w.changed(ctx, row, t, nil, "")
@@ -57,9 +58,17 @@ func (w *Worker) change(ctx context.Context, row *records.Scan, t placeTask) err
 }
 
 // changeMove copies the upload to its new destination, records the copy, and only then deletes the old file. Run again
-// after the copy was recorded, it has only the old file to delete.
+// after the copy was recorded, it has only the old file to delete. A row that names neither the old file nor the copy
+// has changed since the task was made, and nothing is done.
 func (w *Worker) changeMove(ctx context.Context, row *records.Scan, t placeTask, now storage.At) error {
-	if storage.SameFile(now, t.At) { // not yet recorded
+	recorded := !storage.SameFile(now, t.At)
+	if recorded && !storage.IsCopy(now, t.To, t.Name, row.ID) {
+		return w.abandon(ctx, row, storage.ReasonOriginChanged)
+	}
+	if !recorded {
+		if err := w.Locations.Unchanged(ctx, t.At, hashesOf(row)); err != nil {
+			return w.changeFailed(ctx, row, err)
+		}
 		src := func(ctx context.Context) (io.ReadCloser, error) { return w.Locations.Open(ctx, t.At, t.Size) }
 		to, err := w.Locations.Move(ctx, src, t.To, t.Name, row.ID, storage.Hashes{SHA256: t.SHA256, Size: t.Size})
 		if err != nil {
@@ -82,7 +91,7 @@ func (w *Worker) changeMove(ctx context.Context, row *records.Scan, t placeTask,
 		return err
 	}
 	if !shared {
-		if err := w.Locations.Delete(ctx, t.At); err != nil {
+		if err := w.remove(ctx, row, t.At); err != nil {
 			// The upload is at its new place, which the row names: only the old file is left behind.
 			reason, ok := storage.ReasonOf(err)
 			if !ok || storage.Retryable(err) {
@@ -92,6 +101,23 @@ func (w *Worker) changeMove(ctx context.Context, row *records.Scan, t placeTask,
 		}
 	}
 	return w.changed(ctx, row, t, &now, "")
+}
+
+// hashesOf is what the row recorded of its content; a row with none matches no file.
+func hashesOf(row *records.Scan) storage.Hashes {
+	h := storage.Hashes{Size: -1}
+	if row.SHA256 != nil && row.Size != nil {
+		h.SHA256, h.Size = *row.SHA256, *row.Size
+	}
+	return h
+}
+
+// remove deletes the file at at, unless a volume now holds other content there.
+func (w *Worker) remove(ctx context.Context, row *records.Scan, at storage.At) error {
+	if err := w.Locations.Unchanged(ctx, at, hashesOf(row)); err != nil {
+		return err
+	}
+	return w.Locations.Delete(ctx, at)
 }
 
 // shares is whether another scan of the content names the file at at.

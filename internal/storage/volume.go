@@ -94,6 +94,21 @@ func deleteVolume(at At) error {
 	return nil
 }
 
+// unchangedVolume is nil when the file at at still has h's size and SHA-256, or is gone.
+func unchangedVolume(at At, h Hashes) error {
+	root, err := openVolume(at.Path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := sameFile(root, at.Name, h); errors.Is(err, errTaken) {
+		return fail(ReasonOriginChanged, err)
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
 // probeVolume is whether the directory is there.
 func probeVolume(s config.Storage) bool {
 	fi, err := os.Stat(s.Path)

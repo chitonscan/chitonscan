@@ -23,6 +23,7 @@ type Locations interface {
 		storage.At, error)
 	Tag(ctx context.Context, at storage.At, t storage.Tags) error
 	Delete(ctx context.Context, at storage.At) error
+	Unchanged(ctx context.Context, at storage.At, h storage.Hashes) error
 	Reader(at storage.At, size int64) storage.Reader
 	Open(ctx context.Context, at storage.At, size int64) (io.ReadCloser, error)
 	Probe(ctx context.Context, volumes bool) map[string]bool

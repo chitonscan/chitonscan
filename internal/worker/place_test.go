@@ -68,6 +68,8 @@ func (p *places) Delete(_ context.Context, at storage.At) error {
 	return nil
 }
 
+func (p *places) Unchanged(context.Context, storage.At, storage.Hashes) error { return nil }
+
 func (p *places) Reader(storage.At, int64) storage.Reader {
 	return keptReader{memReader(p.data), p}
 }

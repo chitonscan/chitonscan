@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,7 +93,8 @@ func (c *changing) row(id string, at storage.At, change string) {
 	sum := sha256.Sum256([]byte(changedContent))
 	b, _ := json.Marshal(at)
 	row := &records.Scan{ID: id, Via: "ui", State: "completed", Outcome: ptr(queue.OutcomeClean),
-		SHA256: ptr(hex.EncodeToString(sum[:])), StoredAt: b, Placement: placementDone}
+		SHA256: ptr(hex.EncodeToString(sum[:])), Size: ptr(int64(len(changedContent))), StoredAt: b,
+		Placement: placementDone}
 	if change != "" {
 		row.Placement, row.PlacementChange = placementPending, ptr(change)
 	}
@@ -228,5 +230,114 @@ func TestLostPlacementOfCorrectedContent(t *testing.T) {
 	}
 	if got := e.f.scans["s"].Placement; got != placementHeld {
 		t.Errorf("placement %q, want held", got)
+	}
+}
+
+func (c *changing) write(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(c.dir, name), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (c *changing) holds(t *testing.T, name, content string) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(c.dir, name)) //nolint:gosec // a file the test made
+	if err != nil || string(got) != content {
+		t.Errorf("%s: %q, %v, want %q", name, got, err, content)
+	}
+}
+
+func (c *changing) endedChanged(t *testing.T, what string) {
+	t.Helper()
+	row := c.f.scans["s"]
+	if row.Placement != placementDone || row.PlacementReason == nil || *row.PlacementReason != storage.ReasonOriginChanged {
+		t.Errorf("%s: %q, reason %v", what, row.Placement, row.PlacementReason)
+	}
+}
+
+// Other content under the same name on a volume survives a delete and a correction, whether of the same size or not.
+func TestChangeOfAReplacedFile(t *testing.T) {
+	for _, change := range []string{records.ChangeCorrect, records.ChangeDelete} {
+		for _, other := range []string{"HELLO", "something else"} {
+			c := newChanging(t, change)
+			c.write(t, "old/f.bin", other)
+			if err := c.w.Place(t.Context(), "s", c.task); err != nil {
+				t.Fatalf("%s, %q: %v", change, other, err)
+			}
+			c.holds(t, "old/f.bin", other)
+			if got := c.left(t); !slices.Equal(got, []string{"old/f.bin"}) {
+				t.Errorf("%s, %q: files %q", change, other, got)
+			}
+			c.endedChanged(t, change+" "+other)
+		}
+	}
+
+	// Replaced after a move recorded its copy and before the old file was deleted.
+	c := newChanging(t, records.ChangeCorrect)
+	c.write(t, "new/f.bin", changedContent)
+	b, err := json.Marshal(storage.At{Path: filepath.Join(c.dir, "new"), Name: "f.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.f.scans["s"].StoredAt = b
+	c.write(t, "old/f.bin", "HELLO")
+	if err := c.w.Place(t.Context(), "s", c.task); err != nil {
+		t.Fatal(err)
+	}
+	c.holds(t, "old/f.bin", "HELLO")
+	c.holds(t, "new/f.bin", changedContent)
+	c.endedChanged(t, "after the record")
+}
+
+// A task whose At is out of date never deletes or tags the file it names: a delete and a tag act on the row's file, and
+// a move, whose row names neither its old file nor its copy, changes nothing.
+func TestChangeWithAnOutOfDateTask(t *testing.T) {
+	stale := func(t *testing.T, change string) *changing {
+		c := newChanging(t, change)
+		c.write(t, "old/g.bin", changedContent)
+		b, err := json.Marshal(storage.At{Path: filepath.Join(c.dir, "old"), Name: "g.bin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.f.scans["s"].StoredAt = b
+		return c
+	}
+
+	c := stale(t, records.ChangeDelete)
+	if err := c.w.Place(t.Context(), "s", c.task); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.left(t); !slices.Equal(got, []string{"old/f.bin"}) || c.f.scans["s"].Placement != placementDeleted {
+		t.Errorf("delete: files %q, %q", got, c.f.scans["s"].Placement)
+	}
+
+	c = stale(t, records.ChangeCorrect)
+	before := string(c.f.scans["s"].StoredAt)
+	if err := c.w.Place(t.Context(), "s", c.task); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.left(t); !slices.Equal(got, []string{"old/f.bin", "old/g.bin"}) || string(c.f.scans["s"].StoredAt) != before {
+		t.Errorf("move: files %q, row %s", got, c.f.scans["s"].StoredAt)
+	}
+	c.endedChanged(t, "move")
+
+	e := newEnv(t)
+	p := e.withLocations()
+	at := storage.At{URL: "http://s3/b", Credentials: "keys", Name: "report.pdf", ETag: "e1"}
+	task := placeTask{Change: records.ChangeCorrect}
+	task.Kind, task.Location, task.At = storage.PlaceTag, "tagged", at
+	payload, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.f.scans["s"] = &records.Scan{ID: "s", State: "completed", Placement: placementPending,
+		PlacementChange: ptr(records.ChangeCorrect),
+		StoredAt:        json.RawMessage(`{"url":"http://s3/b","credentials":"keys","name":"now.pdf","etag":"e2"}`)}
+	if err := e.w.Place(t.Context(), "s", payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.tagged) != 1 || !strings.HasPrefix(p.tagged[0], "now.pdf ") {
+		t.Errorf("tagged %q", p.tagged)
 	}
 }
