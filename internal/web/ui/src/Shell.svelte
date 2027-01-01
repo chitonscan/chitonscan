@@ -49,6 +49,14 @@
   );
   // At phone width the menu is closed until asked for, and closes again on going to a page.
   let open = $state(false);
+  let menuButton: HTMLButtonElement | undefined = $state();
+  let menu: HTMLElement | undefined = $state();
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !open) return;
+    // Closing hides the menu, and with it whatever in it has the focus.
+    if (menu?.contains(document.activeElement)) menuButton?.focus();
+    open = false;
+  }
   $effect(() => {
     void route.path;
     open = false;
@@ -78,11 +86,11 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && (open = false)} />
+<svelte:window {onkeydown} />
 
 <div class="shell">
 <header class="top">
-  <button class="menu" aria-label="Menu" aria-expanded={open} aria-controls="side-nav" onclick={() => (open = !open)}>
+  <button bind:this={menuButton} class="menu" aria-label="Menu" aria-expanded={open} aria-controls="side-nav" onclick={() => (open = !open)}>
     <NavIcon name="menu" />
   </button>
   <a class="brand" href="/"><Logo />ChitonScan</a>
@@ -94,20 +102,23 @@
   </div>
 </header>
 
-<nav id="side-nav" class={['side-nav', { open }]} aria-label="Main">
-  {#each sections as s (s.title)}
-    <p>{s.title}</p>
-    <ul aria-label={s.title}>
-      {#each s.links as l (l.href)}
-        <li>
-          <a href={l.href} aria-current={current(l.href) ? 'page' : undefined} onclick={() => (open = false)}>
-            <NavIcon name={l.icon} />{l.label}
-          </a>
-        </li>
-      {/each}
-    </ul>
-  {/each}
-</nav>
+<div class="side">
+  <nav bind:this={menu} id="side-nav" class={['side-nav', { open }]} aria-label="Main">
+    {#each sections as s (s.title)}
+      <p>{s.title}</p>
+      <ul aria-label={s.title}>
+        {#each s.links as l (l.href)}
+          <li>
+            <a href={l.href} aria-current={current(l.href) ? 'page' : undefined} onclick={() => (open = false)}>
+              <NavIcon name={l.icon} />{l.label}
+            </a>
+          </li>
+        {/each}
+      </ul>
+    {/each}
+  </nav>
+  <footer class="version muted">ChitonScan {me?.version}</footer>
+</div>
 
 <main>
   {#if route.path === '/'}
@@ -134,5 +145,4 @@
   {/if}
 </main>
 
-<footer class="version muted">ChitonScan {me?.version}</footer>
 </div>

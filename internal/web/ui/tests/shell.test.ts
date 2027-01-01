@@ -39,6 +39,16 @@ describe('the menu', () => {
     expect(screen.getByRole('link', { name: 'Scans' })).not.toHaveAttribute('aria-current');
   });
 
+  it('gives the focus back to its button when Escape closes it from a link', async () => {
+    session.me = me() as never;
+    render(Shell);
+    const button = screen.getByRole('button', { name: 'Menu' });
+    await fireEvent.click(button);
+    screen.getByRole('link', { name: 'Upload' }).focus();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(button).toHaveFocus();
+  });
+
   it('opens from its button, and closes on a page chosen or Escape', async () => {
     session.me = me() as never;
     render(Shell);

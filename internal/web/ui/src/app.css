@@ -92,13 +92,17 @@ p { margin: 0 0 12px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Shell */
-.shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: auto 1fr auto; grid-template-areas: 'top top' 'nav main' 'version main'; min-height: 100vh; }
-header.top { grid-area: top; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 8px 20px; min-height: 68px; border-bottom: 1px solid var(--header-rule); }
+/* The header and the side column stay in view while the page scrolls; the column is as tall as what the header leaves. */
+.shell { --header: 69px; display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: var(--header) 1fr; grid-template-areas: 'top top' 'side main'; min-height: 100vh; }
+html:has(.shell) { scroll-padding-top: 69px; }
+header.top { grid-area: top; position: sticky; top: 0; z-index: 1; background: var(--page); display: flex; align-items: center; gap: 8px 24px; padding: 8px 20px; min-height: 68px; border-bottom: 1px solid var(--header-rule); }
 header.top .brand { display: inline-flex; align-items: center; gap: 12px; color: var(--heading); font-family: var(--font-head); font-weight: 700; font-size: 19px; text-decoration: none; min-height: var(--target); }
 header.top .brand svg { width: 28px; height: 28px; flex: none; }
 header.top .menu { display: none; width: var(--target); padding: 0; }
-header.top .who { display: flex; align-items: center; gap: 12px; margin-left: auto; }
-.side-nav { grid-area: nav; padding: 16px 12px; border-right: 1px solid var(--header-rule); }
+header.top .who { display: flex; align-items: center; gap: 12px; margin-left: auto; min-width: 0; }
+header.top .who .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side { grid-area: side; position: sticky; top: var(--header); align-self: start; display: flex; flex-direction: column; height: calc(100vh - var(--header)); border-right: 1px solid var(--header-rule); }
+.side-nav { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 12px; }
 .side-nav p { margin: 16px 0 4px; padding: 0 12px; color: var(--faint); font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 .side-nav p:first-child { margin-top: 0; }
 .side-nav ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
@@ -109,7 +113,7 @@ header.top .who { display: flex; align-items: center; gap: 12px; margin-left: au
 .avatar { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--avatar); color: var(--accent-hover); font-size: 13px; font-weight: 600; }
 main { max-width: 1360px; margin: 0 auto; padding: 40px 32px 64px; }
 .shell > main { grid-area: main; width: 100%; }
-footer.version { grid-area: version; align-self: end; position: sticky; bottom: 0; padding: 16px 24px; border-right: 1px solid var(--header-rule); font-size: 12px; }
+footer.version { padding: 16px 24px; font-size: 12px; }
 .banner { background: var(--pua-fill); border-bottom: 1px solid var(--pua-line); color: var(--pua); padding: 10px 16px; text-align: center; }
 
 /* Cards and layout */
@@ -312,13 +316,16 @@ details.raw pre { margin: 8px 0 0; padding: 16px; overflow-x: auto; border: 1px 
 
 @media (max-width: 760px) {
   main { padding: 24px 16px 48px; }
+  /* At phone width nothing stays put: the menu goes above the page and the version under it. */
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr auto; grid-template-areas: 'top' 'nav' 'main' 'version'; }
-  header.top { gap: 8px 12px; }
+  html:has(.shell) { scroll-padding-top: 0; }
+  header.top { position: static; flex-wrap: wrap; gap: 8px 12px; }
+  .side { display: contents; }
   header.top .menu { display: inline-flex; }
   header.top .who .name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .side-nav { display: none; border-right: 0; border-bottom: 1px solid var(--header-rule); }
+  .side-nav { grid-area: nav; display: none; border-bottom: 1px solid var(--header-rule); }
   .side-nav.open { display: block; }
-  footer.version { position: static; padding: 0 16px 16px; border-right: 0; }
+  footer.version { grid-area: version; padding: 0 16px 16px; }
   header.top { padding: 8px 16px; }
   h1 { font-size: 30px; }
   .result-banner { padding: 20px; }
