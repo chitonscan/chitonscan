@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,7 +161,8 @@ func TestStoppedCorrections(t *testing.T) {
 	}
 }
 
-// With two scans naming one file, deleting or correcting one leaves the other's file.
+// With two scans naming one file, deleting or correcting one leaves the other's file. A delete takes its scan off the
+// file, and a correction's move takes it to the copy.
 func TestChangeOfASharedFile(t *testing.T) {
 	for _, other := range []string{placementDone, placementHeld} {
 		for _, change := range []string{records.ChangeCorrect, records.ChangeDelete} {
@@ -174,8 +176,9 @@ func TestChangeOfASharedFile(t *testing.T) {
 			want := []string{"new/f.bin", "old/f.bin"}
 			if change == records.ChangeDelete {
 				want = []string{"old/f.bin"}
-				if row.Placement != placementDone || len(row.StoredAt) == 0 || c.f.placements[0].Reason != reasonShared {
-					t.Errorf("%s: a left file is still named: %+v", other, c.f.placements)
+				if row.Placement != placementDeleted || len(row.StoredAt) != 0 || row.PlacementChange != nil ||
+					row.PlacementReason == nil || *row.PlacementReason != records.ReasonShared {
+					t.Errorf("%s: the scan is not off the file: %+v", other, row)
 				}
 			}
 			if got := c.left(t); !slices.Equal(got, want) {
@@ -183,6 +186,73 @@ func TestChangeOfASharedFile(t *testing.T) {
 			}
 		}
 	}
+}
+
+// sharedPair is two scans that name one file, each claimed for a delete.
+func sharedPair(t *testing.T) *changing {
+	t.Helper()
+	c := newChanging(t, records.ChangeDelete)
+	c.row("other", storage.At{Path: filepath.Join(c.dir, "old"), Name: "f.bin"}, records.ChangeDelete)
+	return c
+}
+
+// offFile is that both scans are deleted and name no file, and that the file is gone.
+func (c *changing) offFile(t *testing.T, what string) {
+	t.Helper()
+	for _, id := range []string{"s", "other"} {
+		if row := c.f.scans[id]; row.Placement != placementDeleted || len(row.StoredAt) != 0 {
+			t.Errorf("%s: %s is %q, naming %s", what, id, row.Placement, row.StoredAt)
+		}
+	}
+	if got := c.left(t); len(got) != 0 {
+		t.Errorf("%s: files %q are left", what, got)
+	}
+}
+
+func TestDeletesOfASharedFile(t *testing.T) {
+	t.Run("in turn", func(t *testing.T) {
+		c := sharedPair(t)
+		must(t, c.w.Place(t.Context(), "s", c.task))
+		if got := c.left(t); !slices.Equal(got, []string{"old/f.bin"}) {
+			t.Fatalf("after the first: %q", got)
+		}
+		must(t, c.w.Place(t.Context(), "other", c.task))
+		c.offFile(t, "after the second")
+	})
+	t.Run("at once", func(t *testing.T) {
+		for range 50 {
+			c := sharedPair(t)
+			var wg sync.WaitGroup
+			for _, id := range []string{"s", "other"} {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if err := c.w.Place(t.Context(), id, c.task); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			wg.Wait()
+			c.offFile(t, "at once")
+		}
+	})
+	t.Run("a removal that fails", func(t *testing.T) {
+		c := sharedPair(t)
+		must(t, c.w.Place(t.Context(), "s", c.task))
+		path := filepath.Join(c.dir, "old", "f.bin")
+		// Other content in its place: the file is not removed.
+		must(t, os.WriteFile(path, []byte("other"), 0o600))
+		must(t, c.w.Place(t.Context(), "other", c.task))
+		row := c.f.scans["other"]
+		if row.Placement != placementDone || len(row.StoredAt) == 0 || row.PlacementReason == nil {
+			t.Fatalf("the last scan no longer names the file: %+v", row)
+		}
+		// Delete again, with the file as it was.
+		must(t, os.WriteFile(path, []byte(changedContent), 0o600))
+		row.Placement, row.PlacementChange = placementPending, ptr(records.ChangeDelete)
+		must(t, c.w.Place(t.Context(), "other", c.task))
+		c.offFile(t, "tried again")
+	})
 }
 
 // A lost correction or delete, with the task gone or a copy no one took, is done with its reason: the file stays where
@@ -339,5 +409,12 @@ func TestChangeWithAnOutOfDateTask(t *testing.T) {
 	}
 	if len(p.tagged) != 1 || !strings.HasPrefix(p.tagged[0], "now.pdf ") {
 		t.Errorf("tagged %q", p.tagged)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

@@ -82,7 +82,7 @@ describe('Correct and delete', () => {
       'The file is copied to s3://builds/clean; the old one is left, because another scan uses it.',
     ]);
     expect((await said('PUA')).slice(1)).toEqual(['An earlier release of this content is removed.', "The file can't be changed and stays as it is."]);
-    expect((await said('Infected')).at(-1)).toBe('The file is left, because another scan uses it.');
+    expect((await said('Infected')).at(-1)).toBe('This scan gives up the file, and another scan still uses it.');
     expect((await said('Unsure')).at(-1)).toBe('There is no file to change.');
   });
 
@@ -133,6 +133,13 @@ describe('the notice of a corrected scan', () => {
 
 describe('the scan list', () => {
   const completed = (over: Record<string, unknown>) => scan({ state: 'completed', outcome: 'infected', fileName: 'a.tar', caution: true, ...over });
+
+  it('says on the scan page that a shared file was kept', async () => {
+    serve({ 'GET /ui/api/scans/s1': { body: detail({ placementReason: 'shared', fileActions: actions({ delete: false }) }) } });
+    render(ScanDetail, { id: 's1' });
+    expect(await screen.findByText('The file was kept, because another scan was using it.')).toBeInTheDocument();
+    expect(screen.queryByText('(shared)', { exact: false })).toBeNull();
+  });
 
   it('shows a corrected result, and filters by the storage chosen', async () => {
     const calls = serve({

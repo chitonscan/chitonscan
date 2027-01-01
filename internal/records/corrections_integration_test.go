@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 )
 
 const content = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
@@ -129,5 +131,122 @@ func TestSharesFile(t *testing.T) {
 	must(t, err)
 	if !got {
 		t.Error("a held upload of a tag location names its file")
+	}
+}
+
+// A shared file is given up by one scan at a time, so that the last to delete it removes it.
+func TestGiveUp(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	const at = `{"path":"/g","name":"f"}`
+	give := func(id string) bool {
+		t.Helper()
+		given, err := e.worker.GiveUp(ctx, id, content, json.RawMessage(at), "deleted")
+		must(t, err)
+		return given
+	}
+	first, second := e.scanned(t, at, "pending"), e.scanned(t, at, "done")
+	if !give(first) {
+		t.Fatal("another scan names the file")
+	}
+	row, err := e.web.Get(ctx, first)
+	must(t, err)
+	if row.Placement != "deleted" || row.StoredAt != nil || row.PlacementChange != nil ||
+		str(row.PlacementReason) != ReasonShared {
+		t.Errorf("given up: %+v", row)
+	}
+	if give(second) {
+		t.Error("nothing else names the file")
+	}
+	if row, err = e.web.Get(ctx, second); err != nil || row.StoredAt == nil || row.Placement != "done" {
+		t.Errorf("the last one: %+v, %v", row, err)
+	}
+	must(t, e.worker.SetPlacement(ctx, second, Placement{State: "deleted"}))
+
+	// Of two at once, exactly one takes its scan off.
+	for range 20 {
+		ids := []string{e.scanned(t, at, "pending"), e.scanned(t, at, "pending")}
+		given := make([]bool, len(ids))
+		errs := make([]error, len(ids))
+		var wg sync.WaitGroup
+		for i, id := range ids {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				given[i], errs[i] = e.worker.GiveUp(ctx, id, content, json.RawMessage(at), "deleted")
+			}()
+		}
+		wg.Wait()
+		must(t, errors.Join(errs...))
+		if given[0] == given[1] {
+			t.Fatalf("two at once: given up %v", given)
+		}
+		for i, id := range ids {
+			if !given[i] {
+				must(t, e.worker.SetPlacement(ctx, id, Placement{State: "deleted"}))
+			}
+		}
+	}
+}
+
+// A move that has recorded its copy, while a delete of the other scan is under way, waits for the delete and sees that
+// the other no longer names the old file.
+func TestMoveWaitsForAGiveUp(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	const at, moved = `{"path":"/m","name":"f"}`, `{"path":"/new","name":"f"}`
+	deleting, moving := e.scanned(t, at, "pending"), e.scanned(t, at, "pending")
+	waiting := func(what, query string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			var n int
+			must(t, e.worker.pool.QueryRow(ctx, query).Scan(&n))
+			if n > 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal(what + " is not waiting")
+			}
+		}
+	}
+
+	// The row lock holds GiveUp open: it has the content's lock and has looked, and cannot yet change its row.
+	hold, err := e.worker.pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = hold.Rollback(ctx) }()
+	_, err = hold.Exec(ctx, "SELECT 1 FROM scans WHERE id = $1 FOR UPDATE", deleting)
+	must(t, err)
+
+	var wg sync.WaitGroup
+	var given, shared bool
+	var giveErr, sharesErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		given, giveErr = e.worker.GiveUp(ctx, deleting, content, json.RawMessage(at), "deleted")
+	}()
+	waiting("GiveUp", `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+		AND wait_event_type = 'Lock' AND query LIKE 'UPDATE scans SET placement = $4%'`)
+
+	must(t, e.worker.SetStored(ctx, moving, json.RawMessage(moved)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shared, sharesErr = e.worker.SharesFileLocked(ctx, moving, content, json.RawMessage(at))
+	}()
+	waiting("the move's check", `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
+	select {
+	case <-done:
+		t.Fatal("the move did not wait")
+	default:
+	}
+
+	must(t, hold.Commit(ctx))
+	wg.Wait()
+	<-done
+	must(t, errors.Join(giveErr, sharesErr))
+	if !given || shared {
+		t.Errorf("given up %t, shared %t: the old file must be the move's to delete", given, shared)
 	}
 }

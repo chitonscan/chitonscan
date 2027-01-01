@@ -489,7 +489,7 @@ type FileActions struct {
 	Infected FileAction `json:"infected"`
 	Pua      FileAction `json:"pua"`
 
-	// Shared Another scan names the same file, so a move copies it and a delete leaves it
+	// Shared Another scan names the same file, so a move copies it, and a delete only takes this scan off it
 	Shared bool       `json:"shared"`
 	Unsure FileAction `json:"unsure"`
 }
