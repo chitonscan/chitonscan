@@ -866,9 +866,31 @@ func (r recordsOf) SetStored(_ context.Context, id string, at json.RawMessage) e
 	return nil
 }
 
-func (r recordsOf) SharesFile(_ context.Context, id, sha string, at json.RawMessage) (bool, error) {
+func (r recordsOf) SharesFileLocked(_ context.Context, id, sha string, at json.RawMessage) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.sharesLocked(id, sha, at)
+}
+
+// GiveUp is one step here as it is in the database: the lock is held over the check and the change.
+func (r recordsOf) GiveUp(_ context.Context, id, sha string, at json.RawMessage, placement string) (bool, error) {
+	if err := r.failure("GiveUp"); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	shared, err := r.sharesLocked(id, sha, at)
+	row := r.scans[id]
+	if err != nil || !shared || row == nil {
+		return false, err
+	}
+	reason := records.ReasonShared
+	row.Placement, row.PlacementReason, row.PlacementChange = placement, &reason, nil
+	row.PlacedTo, row.HeldUntil, row.StoredAt = nil, nil, nil
+	return true, nil
+}
+
+func (r recordsOf) sharesLocked(id, sha string, at json.RawMessage) (bool, error) {
 	var want storage.At
 	if err := json.Unmarshal(at, &want); err != nil {
 		return false, err

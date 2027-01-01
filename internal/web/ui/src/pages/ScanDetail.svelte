@@ -168,7 +168,8 @@
         {#if d.signatureVersion}<dt>Signatures</dt><dd>{d.signatureVersion}</dd>{/if}
         <dt>Placement</dt>
         <dd>
-          {words(scan.placement)}{#if d.placedTo}: {d.placedTo}{/if}{#if d.placementReason}{' '}({words(d.placementReason)}){/if}
+          {words(scan.placement)}{#if d.placedTo}: {d.placedTo}{/if}{#if d.placementReason && d.placementReason !== 'shared'}{' '}({words(d.placementReason)}){/if}
+          {#if d.placementReason === 'shared'}<div class="muted">The file was kept, because another scan was using it.</div>{/if}
           {#if d.heldUntil}<div class="muted">Held until {when(d.heldUntil)}</div>{/if}
         </dd>
       </dl>

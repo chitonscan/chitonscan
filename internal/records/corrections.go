@@ -191,19 +191,68 @@ func (s *Store) AbandonChange(ctx context.Context, id, reason string) error {
 	return nil
 }
 
+// sharesFile is whether a scan other than $1, of the content $2, names the file at $3.
+const sharesFile = `EXISTS (SELECT 1 FROM scans
+	WHERE sha256 = $2 AND state = 'completed' AND id <> $1 AND placement IN ('done', 'pending', 'held')
+		AND stored_at->>'name' = $3::jsonb->>'name'
+		AND stored_at->>'url' IS NOT DISTINCT FROM $3::jsonb->>'url'
+		AND stored_at->>'path' IS NOT DISTINCT FROM $3::jsonb->>'path')`
+
 // SharesFile reports whether another scan of the content names the same file as storedAt.
 func (s *Store) SharesFile(ctx context.Context, id, sha256 string, storedAt json.RawMessage) (bool, error) {
 	var shared bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scans
-		WHERE sha256 = $2 AND state = 'completed' AND id <> $1 AND placement IN ('done', 'pending', 'held')
-			AND stored_at->>'name' = $3::jsonb->>'name'
-			AND stored_at->>'url' IS NOT DISTINCT FROM $3::jsonb->>'url'
-			AND stored_at->>'path' IS NOT DISTINCT FROM $3::jsonb->>'path')`,
-		id, sha256, string(storedAt)).Scan(&shared)
+	err := s.pool.QueryRow(ctx, "SELECT "+sharesFile, id, sha256, string(storedAt)).Scan(&shared)
 	if err != nil {
 		return false, fmt.Errorf("records: shares file %s: %w", id, err)
 	}
 	return shared, nil
+}
+
+// SharesFileLocked is SharesFile under the lock GiveUp takes, for a move that has recorded its copy and is about to
+// delete the old file: it waits for a GiveUp under way, which may have seen this scan still naming that file.
+func (s *Store) SharesFileLocked(ctx context.Context, id, sha256 string, storedAt json.RawMessage) (shared bool,
+	err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockContent(ctx, tx, sha256); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, "SELECT "+sharesFile, id, sha256, string(storedAt)).Scan(&shared)
+	})
+	if err != nil {
+		return false, fmt.Errorf("records: shares file %s: %w", id, err)
+	}
+	return shared, nil
+}
+
+// lockContent makes the transaction take its turn among those that decide who names a file of this content. A
+// statement after it sees what the one before committed.
+func lockContent(ctx context.Context, tx pgx.Tx, sha256 string) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", sha256)
+	return err
+}
+
+// ReasonShared is why a scan's file was kept: another scan was using it.
+const ReasonShared = "shared"
+
+// GiveUp takes a scan off a file that another scan names, for a delete, and says whether it did: the row then names no
+// file, has the placement given, and any change claimed for it has ended. The lock makes two calls for one content take
+// turns, so that both cannot find the other and leave a file nobody names.
+func (s *Store) GiveUp(ctx context.Context, id, sha256 string, storedAt json.RawMessage, placement string) (given bool,
+	err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockContent(ctx, tx, sha256); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE scans SET placement = $4, placement_reason = $5, placement_change = NULL,
+			placed_to = NULL, held_until = NULL, stored_at = NULL WHERE id = $1 AND `+sharesFile,
+			id, sha256, string(storedAt), placement, ReasonShared)
+		given = tag.RowsAffected() == 1
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("records: give up %s: %w", id, err)
+	}
+	return given, nil
 }
 
 // Corrections is what is recorded for a content; the zero Corrected when nothing is.
