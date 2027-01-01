@@ -67,6 +67,41 @@ test('the version is shown when signed in, also at phone width, and not on the s
   await signOut(page);
 });
 
+test('the side column stays in view while a long page scrolls', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 600 });
+  await signIn(page, seed.bob);
+  await expect(page.getByRole('heading', { name: 'Scans' })).toBeVisible();
+  // Longer than the window, whatever the seed holds.
+  await page.locator('main').evaluate((m: HTMLElement) => (m.style.minHeight = '3000px'));
+  await page.mouse.wheel(0, 1200);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(1000);
+  await expect(page.getByRole('link', { name: 'Scans', exact: true })).toBeInViewport({ ratio: 1 });
+  const version = page.getByText(/^ChitonScan (v\d|\(devel\))/);
+  await expect(version).toBeInViewport({ ratio: 1 });
+  const box = (await version.boundingBox())!;
+  expect(box.y + box.height).toBeGreaterThan(590); // at the foot
+  await signOut(page);
+});
+
+test('in a short window the links scroll and the version does not cover them', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 300 });
+  await signIn(page, seed.bob);
+  const nav = page.getByRole('navigation', { name: 'Main' });
+  const version = page.getByText(/^ChitonScan (v\d|\(devel\))/);
+  await expect(version).toBeInViewport({ ratio: 1 });
+  expect(await nav.evaluate((n) => n.scrollHeight > n.clientHeight)).toBe(true);
+  const apart = async () => {
+    const links = (await nav.boundingBox())!;
+    expect(links.y + links.height).toBeLessThanOrEqual((await version.boundingBox())!.y);
+  };
+  await apart();
+  const last = nav.getByRole('link').last();
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await apart();
+  await signOut(page);
+});
+
 test('a wrong password is refused and nothing else is shown', async ({ page }) => {
   await signIn(page, { Username: seed.bob.Username, Password: 'not the password' });
   await expect(page.getByRole('alert')).toBeVisible();
