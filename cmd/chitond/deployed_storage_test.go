@@ -4,7 +4,8 @@
 // result; an API upload may name a location; encrypted archives wait for a password, and a wrong one ends the scan
 // Rejected, which goes to the unsure destination; a cancelled upload is held until its user places it; a group's
 // administrator may not change where a location is; and a scan that waits for a password ends Failed when its user
-// loses the group. A move to a volume is made by the copy worker. It runs the sign-in project (startIdentityStack) with a
+// loses the group. A move to a volume is made by the copy worker, and an administrator's corrections and deletes act on
+// the files (deployed_corrections_test.go). It runs the sign-in project (startIdentityStack) with a
 // bucket, locations and keys of its own, in a compose project of its own, so none of the deployed tests may run
 // together.
 //
@@ -527,6 +528,9 @@ func TestDeployedStorage(t *testing.T) {
 		onVolume(name, content)
 		empty(id)
 	}
+
+	// 8 to 11, while the removal of check 6 is still showing at the provider.
+	correctionsOfUploads(t, st, tester, done)
 
 	// 6. The scan of the user who was removed ends Failed, permission_revoked, and its password is refused.
 	var last shown
